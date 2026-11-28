@@ -77,19 +77,13 @@ async def _process_due_reminders(db: AsyncSession):
         return
 
     window_start, window_end = reminder_window(config, local_now())
-    due = await get_due_reminders(db, window_start=window_start, window_end=window_end)
-    if not due:
+    booking_ids = await get_due_reminders(
+        db, window_start=window_start, window_end=window_end
+    )
+    if not booking_ids:
         return
 
-    logger.info("Booking reminder scheduler found %s due booking(s)", len(due))
-
-    # Snapshot the ids as plain ints before doing any work. `Session.rollback()`
-    # expires every instance in the session — it does that even under
-    # `expire_on_commit=False`, which only governs commit — so holding ORM
-    # objects across iterations would mean the first lost claim silently turned
-    # every later `booking.id` into a lazy refresh, which raises MissingGreenlet
-    # under async SQLAlchemy and would abandon the rest of the batch.
-    booking_ids = [booking.id for booking in due]
+    logger.info("Booking reminder scheduler found %s due booking(s)", len(booking_ids))
 
     for booking_id in booking_ids:
         try:

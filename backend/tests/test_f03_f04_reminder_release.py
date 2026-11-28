@@ -207,7 +207,7 @@ async def test_cancellation_before_final_handoff_skips_the_provider():
                 ),
                 patch.object(
                     booking_reminder, "get_due_reminders",
-                    new=AsyncMock(return_value=[cancelled]),
+                    new=AsyncMock(return_value=[cancelled.id]),
                 ),
                 patch.object(
                     booking_reminder, "claim_reminder",
@@ -290,14 +290,11 @@ async def test_unknown_outcome_is_not_auto_resent():
                 db, booking_id, token, outcome=DeliveryOutcome.UNKNOWN
             )
             await db.commit()
-            assert booking_id not in [
-                b.id
-                for b in await booking_service.get_due_reminders(
-                    db,
-                    window_start=local_now(),
-                    window_end=local_now() + timedelta(days=8),
-                )
-            ]
+            assert booking_id not in await booking_service.get_due_reminders(
+                db,
+                window_start=local_now(),
+                window_end=local_now() + timedelta(days=8),
+            )
     finally:
         await _cleanup(Session, booking_id, citizen_id, admin_id)
         await engine.dispose()
@@ -316,14 +313,11 @@ async def test_temporary_failure_retries_after_the_backoff():
             await db.commit()
 
             async def due_ids():
-                return [
-                    b.id
-                    for b in await booking_service.get_due_reminders(
-                        db,
-                        window_start=local_now(),
-                        window_end=local_now() + timedelta(days=8),
-                    )
-                ]
+                return await booking_service.get_due_reminders(
+                    db,
+                    window_start=local_now(),
+                    window_end=local_now() + timedelta(days=8),
+                )
 
             assert booking_id not in await due_ids()
 
@@ -440,7 +434,7 @@ async def test_refused_staff_resend_keeps_the_earlier_confirmed_delivery():
                 window_start=local_now(),
                 window_end=local_now() + timedelta(days=8),
             )
-            assert booking_id not in [b.id for b in due]
+            assert booking_id not in due
     finally:
         await _cleanup(Session, booking_id, citizen_id, None)
         await engine.dispose()
@@ -465,6 +459,104 @@ async def test_citizen_cancel_releases_lease_and_fails_the_final_gate():
             _sent, _failed, claimed = await _state(Session, booking_id)
             assert claimed is None
             assert await booking_service.verify_reminder_lease(db, booking_id, token) is False
+    finally:
+        await _cleanup(Session, booking_id, citizen_id, None)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_reminder_attempt_id_is_reused_until_an_outcome_is_recorded():
+    """A crashed attempt retries under the same provider key (F10)."""
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    booking_id, citizen_id, _ = await _seed(Session)
+    try:
+        async with Session() as db:
+            token1 = await booking_service.claim_reminder(db, booking_id)
+            await db.commit()
+            assert token1 is not None
+            first = (
+                await db.execute(
+                    select(Booking.reminder_attempt_id).where(Booking.id == booking_id)
+                )
+            ).scalar_one()
+            assert first
+
+            # Simulate a crash after the provider call: the lease expires with
+            # no outcome recorded.
+            await db.execute(
+                update(Booking)
+                .where(Booking.id == booking_id)
+                .values(
+                    reminder_claimed_at=func.now()
+                    - func.make_interval(
+                        0, 0, 0, 0, 0, 0, booking_service.REMINDER_CLAIM_TTL_SECONDS + 1
+                    )
+                )
+            )
+            await db.commit()
+
+            token2 = await booking_service.claim_reminder(db, booking_id)
+            await db.commit()
+            assert token2 is not None
+            second = (
+                await db.execute(
+                    select(Booking.reminder_attempt_id).where(Booking.id == booking_id)
+                )
+            ).scalar_one()
+            assert second == first
+
+            # A definite failure releases the id, so the next attempt gets a
+            # fresh provider key.
+            await booking_service.fail_reminder(db, booking_id, token2)
+            await db.execute(
+                update(Booking)
+                .where(Booking.id == booking_id)
+                .values(
+                    reminder_failed_at=func.now()
+                    - func.make_interval(
+                        0, 0, 0, 0, 0, 0, booking_service.REMINDER_RETRY_DELAY_SECONDS + 1
+                    )
+                )
+            )
+            await db.commit()
+
+            token3 = await booking_service.claim_reminder(db, booking_id)
+            await db.commit()
+            assert token3 is not None
+            third = (
+                await db.execute(
+                    select(Booking.reminder_attempt_id).where(Booking.id == booking_id)
+                )
+            ).scalar_one()
+            assert third and third != first
+    finally:
+        await _cleanup(Session, booking_id, citizen_id, None)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_finalize_unknown_writes_both_markers_on_a_real_db():
+    """The real finalize UPDATE sets sent + failed and releases the lease (F06)."""
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    booking_id, citizen_id, _ = await _seed(Session)
+    try:
+        async with Session() as db:
+            token = await booking_service.claim_reminder(db, booking_id)
+            await db.commit()
+            assert token is not None
+
+            ok = await booking_service.finalize_reminder(
+                db, booking_id, token, outcome=DeliveryOutcome.UNKNOWN
+            )
+            await db.commit()
+            assert ok is True
+
+        sent, failed, claimed = await _state(Session, booking_id)
+        assert sent is not None
+        assert failed is not None
+        assert claimed is None
     finally:
         await _cleanup(Session, booking_id, citizen_id, None)
         await engine.dispose()

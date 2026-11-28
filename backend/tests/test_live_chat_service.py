@@ -593,7 +593,9 @@ class TestBroadcastFanOutUnreadResolution:
         )
         db = MagicMock()
         service = MagicMock()
-        service.get_unread_count = AsyncMock(return_value=3)
+        service.get_unread_counts_for_admins = AsyncMock(
+            return_value={1: 3, 2: 3, 3: 3}
+        )
 
         ws = self._make_ws_stub([1, 2, 3])
         with patch.object(
@@ -615,9 +617,9 @@ class TestBroadcastFanOutUnreadResolution:
                 db=db,
             )
 
-        assert service.get_unread_count.await_count == 3
-        for call in service.get_unread_count.await_args_list:
-            assert call.kwargs.get("user") is user
+        assert service.get_unread_counts_for_admins.await_count == 1
+        assert service.get_unread_counts_for_admins.await_args.kwargs["admin_ids"] == [1, 2, 3]
+        assert service.get_unread_counts_for_admins.await_args.kwargs["user"] is user
         assert ws.send_to_admin.await_count == 3
         payload = ws.send_to_admin.await_args_list[0].args[1]
         assert payload["type"] == "conversation_update"
@@ -631,7 +633,7 @@ class TestBroadcastFanOutUnreadResolution:
         user = SimpleNamespace(id=11)
         db = MagicMock()
         service = MagicMock()
-        service.get_unread_count = AsyncMock(return_value=5)
+        service.get_unread_counts_for_admins = AsyncMock(return_value={1: 5, 2: 5})
         resolve = AsyncMock(return_value=user)
 
         ws = self._make_ws_stub([1, 2])
@@ -653,9 +655,8 @@ class TestBroadcastFanOutUnreadResolution:
             )
 
         assert resolve.await_count == 1
-        assert service.get_unread_count.await_count == 2
-        for call in service.get_unread_count.await_args_list:
-            assert call.kwargs.get("user") is user
+        assert service.get_unread_counts_for_admins.await_count == 1
+        assert service.get_unread_counts_for_admins.await_args.kwargs["user"] is user
         assert ws.send_to_admin.await_count == 2
 
     @pytest.mark.asyncio
@@ -664,7 +665,7 @@ class TestBroadcastFanOutUnreadResolution:
 
         db = MagicMock()
         service = MagicMock()
-        service.get_unread_count = AsyncMock()
+        service.get_unread_counts_for_admins = AsyncMock()
         resolve = AsyncMock()
 
         ws = self._make_ws_stub([])
@@ -686,5 +687,38 @@ class TestBroadcastFanOutUnreadResolution:
             )
 
         assert resolve.await_count == 0
-        assert service.get_unread_count.await_count == 0
+        assert service.get_unread_counts_for_admins.await_count == 0
         assert ws.send_to_admin.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_unread_counts_for_admins_is_one_mget_and_bounded_queries(monkeypatch):
+    """The webhook fan-out must not do per-admin DB work (F22)."""
+    from app.services.live_chat_service import live_chat_service
+    from app.services.live_chat_service import unread as unread_module
+
+    monkeypatch.setattr(
+        unread_module.redis_client,
+        "mget",
+        AsyncMock(
+            return_value=[
+                "2026-09-27T00:00:00+00:00",
+                None,
+                "2026-09-27T00:00:00+00:00",
+            ]
+        ),
+    )
+    db = MagicMock()
+    db.scalar = AsyncMock(return_value=7)
+    result = MagicMock()
+    result.all.return_value = [("1", 2), ("3", 2)]
+    db.execute = AsyncMock(return_value=result)
+
+    counts = await live_chat_service.get_unread_counts_for_admins(
+        "Uabc123", ["1", "2", "3"], db, user=SimpleNamespace(id=11)
+    )
+
+    assert counts == {"1": 2, "2": 7, "3": 2}
+    assert unread_module.redis_client.mget.await_count == 1
+    assert db.scalar.await_count == 1
+    assert db.execute.await_count == 1

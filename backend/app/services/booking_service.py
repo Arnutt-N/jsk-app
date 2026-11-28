@@ -12,6 +12,7 @@ from datetime import date, datetime, time, timedelta
 from enum import Enum
 from inspect import isawaitable
 from typing import AbstractSet, Mapping, Optional, Sequence
+from uuid import uuid4
 
 from sqlalchemy import ColumnElement, DateTime, func, or_, select, text, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -587,8 +588,12 @@ def reminder_window(config: BookingConfig, now: datetime) -> tuple:
 
 async def get_due_reminders(
     db: AsyncSession, *, window_start: datetime, window_end: datetime, limit: int = 100
-) -> Sequence[Booking]:
-    """Confirmed, unsent, unclaimed bookings due in the window.
+) -> list[int]:
+    """IDs of confirmed, unsent, unclaimed bookings due in the window.
+
+    Discovery only needs the ids: the scheduler reloads each winning booking
+    (with its user) after the claim. Selecting full rows plus an eager user here
+    would be discarded work (F20).
 
     A definite failure is retried only after a short backoff so a temporary
     provider refusal does not stop reminders for the rest of the lease window.
@@ -598,11 +603,7 @@ async def get_due_reminders(
     appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
 
     result = await db.execute(
-        select(Booking)
-        # The reminder push resolves its LINE target through booking.user, and a
-        # lazy load there would raise MissingGreenlet under async SQLAlchemy
-        # rather than merely being slow.
-        .options(selectinload(Booking.user))
+        select(Booking.id)
         .where(
             Booking.status == BookingStatus.CONFIRMED,
             Booking.reminder_sent_at.is_(None),
@@ -619,7 +620,7 @@ async def get_due_reminders(
         .order_by(Booking.booking_date, Booking.booking_time)
         .limit(limit)
     )
-    return result.scalars().all()
+    return list(result.scalars().all())
 
 
 async def load_booking_for_reminder(
@@ -708,6 +709,9 @@ async def claim_reminder_for_staff(
         .values(
             reminder_claimed_at=func.now(),
             reminder_failed_at=None,
+            # Reuse a pending attempt's id so a provider retry dedupes; a fresh
+            # attempt after a recorded outcome gets a new id (F10).
+            reminder_attempt_id=func.coalesce(Booking.reminder_attempt_id, str(uuid4())),
         )
         .returning(Booking.reminder_claimed_at)
     )
@@ -742,7 +746,10 @@ async def claim_reminder(db: AsyncSession, booking_id: int) -> Optional[datetime
             _lease_is_stale(),
             appointment_at > local_now(),
         )
-        .values(reminder_claimed_at=func.now())
+        .values(
+            reminder_claimed_at=func.now(),
+            reminder_attempt_id=func.coalesce(Booking.reminder_attempt_id, str(uuid4())),
+        )
         .returning(Booking.reminder_claimed_at)
     )
     return result.scalar_one_or_none()
@@ -771,6 +778,7 @@ async def finalize_reminder(
             reminder_sent_at=func.now(),
             reminder_failed_at=func.now() if outcome is DeliveryOutcome.UNKNOWN else None,
             reminder_claimed_at=None,
+            reminder_attempt_id=None,
         )
     )
     return result.rowcount == 1
@@ -786,7 +794,7 @@ async def clear_reminder_claim(
             Booking.id == booking_id,
             Booking.reminder_claimed_at == token,
         )
-        .values(reminder_claimed_at=None)
+        .values(reminder_claimed_at=None, reminder_attempt_id=None)
     )
 
 
@@ -801,7 +809,11 @@ async def fail_reminder(
             Booking.reminder_claimed_at == token,
             Booking.reminder_sent_at.is_(None),
         )
-        .values(reminder_failed_at=func.now(), reminder_claimed_at=None)
+        .values(
+            reminder_failed_at=func.now(),
+            reminder_claimed_at=None,
+            reminder_attempt_id=None,
+        )
     )
 
 
@@ -826,6 +838,6 @@ async def clear_reminder_outcome(
     result = await db.execute(
         update(Booking)
         .where(Booking.id == booking_id, Booking.reminder_claimed_at == token)
-        .values(**values, reminder_claimed_at=None)
+        .values(**values, reminder_claimed_at=None, reminder_attempt_id=None)
     )
     return result.rowcount == 1

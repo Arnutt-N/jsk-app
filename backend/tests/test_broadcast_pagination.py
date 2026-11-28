@@ -18,7 +18,7 @@ async def test_stale_sending_second_page_uses_database_paging(monkeypatch):
         raising=False,
     )
     monkeypatch.setattr(
-        admin_broadcast.BroadcastResponse, "model_validate", lambda row: row,
+        admin_broadcast.BroadcastListItem, "model_validate", lambda row: row,
     )
     monkeypatch.setattr(
         admin_broadcast, "BroadcastListResponse", lambda **kwargs: SimpleNamespace(**kwargs)
@@ -34,3 +34,12 @@ async def test_stale_sending_second_page_uses_database_paging(monkeypatch):
     assert [row.id for row in result.items] == list(range(50, 70))
     assert result.total == 70
     assert result.skip == 50
+
+
+def test_broadcast_list_item_omits_heavy_detail_fields():
+    """The list projection must not serialize content or the audience filter (F23)."""
+    fields = admin_broadcast.BroadcastListItem.model_fields
+    assert "content" not in fields
+    assert "target_filter" not in fields
+    assert "id" in fields
+    assert "status" in fields

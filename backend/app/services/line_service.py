@@ -248,18 +248,16 @@ class LineService:
             ),
         )
 
-    async def push_messages(self, line_user_id: str, messages: list):
-        """
-        Push messages to a user proactively (no reply token needed).
-        Used for Live Chat operator messages.
-        
-        Args:
-            line_user_id: LINE user ID
-            messages: List of LINE message objects (TextMessage, FlexMessage, etc.)
+    async def push_messages(self, line_user_id: str, messages: list, retry_key: str | None = None):
+        """Push messages to a user proactively (no reply token needed).
+
+        ``retry_key`` is a stable per-attempt id (F10). LINE dedupes a retried
+        push under the same key, so a crash after the provider accepted the
+        first request does not deliver the reminder twice.
         """
         if not messages:
             return
-        
+
         # LINE API limit: max 5 messages per push
         await self._call_with_circuit(
             "push_messages",
@@ -267,7 +265,8 @@ class LineService:
                 PushMessageRequest(
                     to=line_user_id,
                     messages=messages[:5]
-                )
+                ),
+                x_line_retry_key=retry_key,
             ),
         )
 

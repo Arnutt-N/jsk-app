@@ -60,6 +60,12 @@ class Booking(Base):
     # staff resend clears the marker to request a fresh attempt.
     reminder_failed_at = Column(DateTime(timezone=True), nullable=True)
 
+    # Stable id for one reminder attempt, reused as the LINE retry key while the
+    # attempt is pending. A crash after the provider accepted the push therefore
+    # retries under the same key (no duplicate) until the outcome is recorded;
+    # finalize/fail/clear release it so the next attempt gets a new id (F10).
+    reminder_attempt_id = Column(String(64), nullable=True)
+
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
 
     assigned_staff_id = Column(

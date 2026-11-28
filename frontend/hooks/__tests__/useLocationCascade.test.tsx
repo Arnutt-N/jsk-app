@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 
@@ -44,10 +44,14 @@ function Harness(): ReactNode {
       <button onClick={() => { void state.selectDistrict('1', [district(1)]) }}>district-1</button>
       <button onClick={() => { void state.selectDistrict('', [district(1)]) }}>district-clear</button>
       <button onClick={state.reset}>reset</button>
+      <button onClick={state.retryDistricts}>retry-districts</button>
+      <button onClick={state.retrySubDistricts}>retry-subdistricts</button>
       <span data-testid="districts">{state.districts.map((d) => d.DISTRICT_THAI).join(',')}</span>
       <span data-testid="subdistricts">{state.subDistricts.map((s) => s.SUB_DISTRICT_THAI).join(',')}</span>
       <span data-testid="loading-districts">{String(state.loadingDistricts)}</span>
       <span data-testid="loading-subdistricts">{String(state.loadingSubDistricts)}</span>
+      <span data-testid="district-error">{state.districtError ?? ''}</span>
+      <span data-testid="subdistrict-error">{state.subDistrictError ?? ''}</span>
     </div>
   )
 }
@@ -145,6 +149,79 @@ describe('useLocationCascade stale responses', () => {
       await pending.promise
     })
     expect(screen.getByTestId('subdistricts').textContent).toBe('')
+    expect(screen.getByTestId('loading-subdistricts').textContent).toBe('false')
+  })
+
+  it('keeps the latest result when the same province is selected again (A → B → A)', async () => {
+    const firstA = deferred<District[]>()
+    const b = deferred<District[]>()
+    const lastA = deferred<District[]>()
+    mocks.fetchDistricts
+      .mockImplementationOnce(() => firstA.promise)
+      .mockImplementationOnce(() => b.promise)
+      .mockImplementationOnce(() => lastA.promise)
+    render(<Harness />)
+
+    click('province-1')
+    click('province-2')
+    click('province-1')
+
+    await act(async () => {
+      lastA.resolve([district(21)])
+      await lastA.promise
+    })
+    expect(screen.getByTestId('districts').textContent).toBe('D21')
+
+    await act(async () => {
+      b.resolve([district(20)])
+      await b.promise
+    })
+    await act(async () => {
+      firstA.resolve([district(10)])
+      await firstA.promise
+    })
+    expect(screen.getByTestId('districts').textContent).toBe('D21')
+    expect(screen.getByTestId('loading-districts').textContent).toBe('false')
+  })
+
+  it('surfaces the latest district failure and retries it without resetting the form', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.fetchDistricts
+      .mockRejectedValueOnce(new Error('โหลดรายชื่ออำเภอไม่สำเร็จ'))
+      .mockResolvedValueOnce([district(5)])
+    render(<Harness />)
+
+    click('province-1')
+    await waitFor(() =>
+      expect(screen.getByTestId('district-error').textContent).toBe('โหลดรายชื่ออำเภอไม่สำเร็จ'),
+    )
+    expect(screen.getByTestId('districts').textContent).toBe('')
+    expect(screen.getByTestId('loading-districts').textContent).toBe('false')
+
+    click('retry-districts')
+    await waitFor(() => expect(screen.getByTestId('districts').textContent).toBe('D5'))
+    expect(screen.getByTestId('district-error').textContent).toBe('')
+    expect(mocks.fetchDistricts).toHaveBeenLastCalledWith(1)
+    expect(screen.getByTestId('loading-districts').textContent).toBe('false')
+  })
+
+  it('surfaces the latest sub-district failure and retries it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.fetchSubDistricts
+      .mockRejectedValueOnce(new Error('โหลดรายชื่อตำบลไม่สำเร็จ'))
+      .mockResolvedValueOnce([subdistrict(7)])
+    render(<Harness />)
+
+    click('district-1')
+    await waitFor(() =>
+      expect(screen.getByTestId('subdistrict-error').textContent).toBe('โหลดรายชื่อตำบลไม่สำเร็จ'),
+    )
+    expect(screen.getByTestId('loading-subdistricts').textContent).toBe('false')
+
+    click('retry-subdistricts')
+    await waitFor(() => expect(screen.getByTestId('subdistricts').textContent).toBe('S7'))
+    expect(screen.getByTestId('subdistrict-error').textContent).toBe('')
+    expect(mocks.fetchSubDistricts).toHaveBeenLastCalledWith(1)
     expect(screen.getByTestId('loading-subdistricts').textContent).toBe('false')
   })
 })

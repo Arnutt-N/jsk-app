@@ -262,8 +262,8 @@ def test_send_message_rest_broadcasts_message_and_conversation_update(test_clien
             "app.api.v1.endpoints.admin_live_chat.live_chat_service.get_conversation_detail",
             new=AsyncMock(),
         ) as mock_detail, patch(
-            "app.services.message_intake.live_chat_service.get_unread_count",
-            new=AsyncMock(return_value=3),
+            "app.services.message_intake.live_chat_service.get_unread_counts_for_admins",
+            new=AsyncMock(return_value={"7": 3, "8": 3}),
         ) as mock_unread, patch(
             "app.services.message_intake.ws_manager.get_connected_admin_ids",
             return_value=["7", "8"],
@@ -292,7 +292,7 @@ def test_send_message_rest_broadcasts_message_and_conversation_update(test_clien
         mock_recent.assert_not_awaited()
         mock_identity.assert_awaited_once()
         mock_detail.assert_not_awaited()
-        assert mock_unread.await_count == 2
+        assert mock_unread.await_count == 1
         mock_in_room.assert_not_awaited()
         mock_mark_read.assert_not_awaited()
         mock_room_broadcast.assert_awaited_once()

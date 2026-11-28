@@ -115,7 +115,7 @@ async def test_failed_reminder_is_excluded_from_later_passes():
                 window_start=local_now(),
                 window_end=local_now() + timedelta(days=7),
             )
-            assert booking_id not in [row.id for row in due]
+            assert booking_id not in due
             assert await booking_service.claim_reminder(db, booking_id) is None
     finally:
         await _cleanup(Session, booking_id, user_id)
@@ -183,7 +183,7 @@ async def test_live_lease_is_excluded_from_due_query():
                 window_start=now,
                 window_end=now + timedelta(days=1),
             )
-            assert all(b.id != booking_id for b in due)
+            assert booking_id not in due
     finally:
         await _cleanup(Session, booking_id, user_id)
         await engine.dispose()
@@ -206,7 +206,7 @@ async def test_cancellation_after_claim_is_seen_on_reload_and_blocks_reminder():
             due = await booking_service.get_due_reminders(
                 db, window_start=now, window_end=now + timedelta(days=8)
             )
-            assert any(b.id == booking_id for b in due)
+            assert booking_id in due
 
             token = await booking_service.claim_reminder(db, booking_id)
             await db.commit()

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
 import { Card, CardContent } from '@/components/ui/Card';
@@ -77,53 +77,38 @@ export default function BroadcastDetailPage() {
     const [deleteModal, setDeleteModal] = useState(false);
     const [resolveOutcome, setResolveOutcome] = useState<'completed' | 'failed' | null>(null);
 
+    const requestRef = useRef(0);
+
     const fetchBroadcast = useCallback(async () => {
+        // The newest call owns the detail, error and loading indicator; a
+        // superseded item or action refresh is dropped on arrival.
+        const req = ++requestRef.current;
         setLoading(true);
         setFetchError(null);
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${broadcastId}`);
             if (!res.ok) throw new Error('Not found');
             const data = await res.json();
+            if (requestRef.current !== req) return;
             setBroadcast(data);
             return data.status as string;
         } catch (err) {
+            if (requestRef.current !== req) return;
             logger.error(err);
             setFetchError('ไม่สามารถโหลดข้อมูล Broadcast ได้');
         } finally {
-            setLoading(false);
+            if (requestRef.current === req) setLoading(false);
         }
     }, [API_BASE, broadcastId]);
 
     useEffect(() => {
-
-
-        let cancelled = false;
-
-
         const run = async () => {
-
-
             await fetchBroadcast();
-
-
-            if (cancelled) return;
-
-
         };
-
-
         void run();
-
-
         return () => {
-
-
-            cancelled = true;
-
-
+            requestRef.current += 1;
         };
-
-
     }, [fetchBroadcast]);
 
     const handleSend = async () => {

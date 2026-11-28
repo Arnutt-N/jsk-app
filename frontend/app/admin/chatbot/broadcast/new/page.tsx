@@ -48,6 +48,33 @@ const TYPE_OPTIONS: { type: MessageType; label: string; desc: string; icon: Reac
     { type: 'object_ref', label: 'Reply Object', desc: 'ใช้ template ที่มีอยู่แล้ว', icon: <Package className="w-8 h-8" /> },
 ];
 
+interface CampaignState {
+    id: number;
+    status: string;
+    scheduled_at: string | null;
+}
+
+const STATUS_LABELS: Record<string, string> = {
+    draft: 'แบบร่าง',
+    scheduled: 'ตั้งเวลาแล้ว',
+    sending: 'กำลังส่ง',
+    completed: 'ส่งแล้ว',
+    failed: 'ล้มเหลว',
+    cancelled: 'ยกเลิก',
+    unknown: 'ผลส่งไม่แน่นอน',
+    invalid: 'ข้อมูลไม่ถูกต้อง',
+};
+
+const statusLabel = (status: string) => STATUS_LABELS[status] ?? status;
+
+const sameInstant = (stored: string | null, requested: string) =>
+    stored !== null && new Date(stored).getTime() === new Date(requested).getTime();
+
+async function readErrorDetail(res: Response, fallback: string): Promise<string> {
+    const body = await res.json().catch(() => ({}));
+    return (body as { detail?: string }).detail || fallback;
+}
+
 export default function BroadcastCreatePage() {
     const { toast } = useToast();
     const router = useRouter();
@@ -129,6 +156,113 @@ export default function BroadcastCreatePage() {
     const [preview, setPreview] = useState<{ dry_run: boolean; estimated_recipients: number | null; messages_valid: boolean } | null>(null);
     const [dryRunning, setDryRunning] = useState(false);
 
+    const loadCampaign = async (id: number): Promise<CampaignState> => {
+        const res = await fetch(`${API_BASE}/admin/broadcasts/${id}`);
+        if (!res.ok) throw new Error('ไม่สามารถตรวจสอบสถานะ Broadcast ได้');
+        return await res.json();
+    };
+
+    // The create body carries operation_id, so a replay returns the campaign
+    // the server already stored when only the response was lost.
+    const createCampaign = async (body: ReturnType<typeof buildCreateBody>): Promise<CampaignState> => {
+        const post = () => fetch(`${API_BASE}/admin/broadcasts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        let failure: unknown;
+        let res: Response | null = null;
+        try {
+            res = await post();
+        } catch (err) {
+            failure = err;
+        }
+        if (res) {
+            if (res.ok) {
+                try {
+                    return await res.json();
+                } catch (err) {
+                    failure = err;
+                }
+            } else {
+                const detail = await readErrorDetail(res, 'Failed to create');
+                if (res.status < 500) throw new Error(detail);
+                failure = new Error(detail);
+            }
+        }
+        const retry = await post();
+        if (!retry.ok) throw failure;
+        return await retry.json();
+    };
+
+    const scheduleCampaign = async (
+        id: number,
+        scheduledAt: string,
+    ): Promise<{ campaign: CampaignState; reconciled: boolean }> => {
+        let failure: unknown;
+        try {
+            const res = await fetch(`${API_BASE}/admin/broadcasts/${id}/schedule`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ scheduled_at: scheduledAt }),
+            });
+            if (res.ok) {
+                try {
+                    return { campaign: await res.json(), reconciled: false };
+                } catch (err) {
+                    failure = err;
+                }
+            } else {
+                failure = new Error(await readErrorDetail(res, 'ตั้งเวลาไม่สำเร็จ'));
+            }
+        } catch (err) {
+            failure = err;
+        }
+        // A lost response and a rejection after the server already scheduled
+        // both end here: read the stored campaign instead of guessing.
+        const stored = await loadCampaign(id);
+        if (stored.status === 'scheduled' && sameInstant(stored.scheduled_at, scheduledAt)) {
+            return { campaign: stored, reconciled: true };
+        }
+        if (stored.status !== 'draft') {
+            throw new Error(`สถานะล่าสุด: ${statusLabel(stored.status)}`);
+        }
+        throw failure instanceof Error ? failure : new Error('ตั้งเวลาไม่สำเร็จ');
+    };
+
+    const sendCampaign = async (
+        id: number,
+    ): Promise<{ campaign: CampaignState; reconciled: boolean }> => {
+        let failure: unknown;
+        try {
+            const res = await fetch(`${API_BASE}/admin/broadcasts/${id}/send`, { method: 'POST' });
+            if (res.ok) {
+                try {
+                    return { campaign: await res.json(), reconciled: false };
+                } catch (err) {
+                    failure = err;
+                }
+            } else {
+                failure = new Error(await readErrorDetail(res, 'Failed to send'));
+            }
+        } catch (err) {
+            failure = err;
+        }
+        // Any status past draft means a send was already accepted.
+        const stored = await loadCampaign(id);
+        if (stored.status !== 'draft') return { campaign: stored, reconciled: true };
+        throw failure instanceof Error ? failure : new Error('Failed to send');
+    };
+
+    const notifyStoredStatus = (status: string) => {
+        const variant = status === 'failed' || status === 'invalid'
+            ? 'error'
+            : status === 'unknown'
+                ? 'warning'
+                : 'success';
+        toast({ variant, title: 'ดำเนินการแล้ว', description: `สถานะล่าสุด: ${statusLabel(status)}` });
+    };
+
     const handleDryRun = async () => {
         setDryRunning(true);
         try {
@@ -158,15 +292,8 @@ export default function BroadcastCreatePage() {
     const handleSaveDraft = async () => {
         setSaving(true);
         try {
-            const body = buildCreateBody();
-            const res = await fetch(`${API_BASE}/admin/broadcasts`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-            });
-            if (!res.ok) throw new Error('Failed to save');
-            const data = await res.json();
-            router.push(`/admin/chatbot/broadcast/${data.id}`);
+            const created = await createCampaign(buildCreateBody());
+            router.push(`/admin/chatbot/broadcast/${created.id}`);
         } catch (err) {
             logger.error(err);
             toast({ variant: 'error', title: 'บันทึกไม่สำเร็จ', description: 'กรุณาลองใหม่' });
@@ -178,20 +305,9 @@ export default function BroadcastCreatePage() {
     const handleSaveAndSend = async () => {
         setSaving(true);
         try {
-            const body = buildCreateBody();
-            const createRes = await fetch(`${API_BASE}/admin/broadcasts`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-            });
-            if (!createRes.ok) throw new Error('Failed to create');
-            const created = await createRes.json();
-
-            const sendRes = await fetch(`${API_BASE}/admin/broadcasts/${created.id}/send`, { method: 'POST' });
-            if (!sendRes.ok) {
-                const err = await sendRes.json();
-                throw new Error(err.detail || 'Failed to send');
-            }
+            const created = await createCampaign(buildCreateBody());
+            const { campaign, reconciled } = await sendCampaign(created.id);
+            if (reconciled) notifyStoredStatus(campaign.status);
             router.push('/admin/chatbot/broadcast');
         } catch (err: unknown) {
             logger.error(err);
@@ -205,28 +321,13 @@ export default function BroadcastCreatePage() {
         if (!scheduledAtIso) { toast({ variant: 'warning', title: 'กรุณาเลือกวันและเวลาที่ต้องการส่ง' }); return; }
         setSaving(true);
         try {
-            const body = buildCreateBody();
-            const createRes = await fetch(`${API_BASE}/admin/broadcasts`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-            });
-            if (!createRes.ok) throw new Error('Failed to create');
-            const created = await createRes.json();
-
-            const schedRes = await fetch(`${API_BASE}/admin/broadcasts/${created.id}/schedule`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ scheduled_at: scheduledAtIso }),
-            });
-            if (!schedRes.ok) {
-                const errBody = await schedRes.json().catch(() => ({}));
-                throw new Error(errBody.detail || 'ตั้งเวลาไม่สำเร็จ');
-            }
+            const created = await createCampaign(buildCreateBody());
+            const { campaign, reconciled } = await scheduleCampaign(created.id, scheduledAtIso);
+            if (reconciled) notifyStoredStatus(campaign.status);
             router.push('/admin/chatbot/broadcast');
         } catch (err) {
             logger.error(err);
-            toast({ variant: 'error', title: 'ตั้งเวลาไม่สำเร็จ', description: 'กรุณาลองใหม่' });
+            toast({ variant: 'error', title: 'ตั้งเวลาไม่สำเร็จ', description: err instanceof Error ? err.message : 'กรุณาลองใหม่' });
         } finally {
             setSaving(false);
         }

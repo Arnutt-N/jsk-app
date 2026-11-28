@@ -230,6 +230,7 @@ async def test_recovery_dispatches_valid_row_and_skips_unrecoverable_one(monkeyp
         handled.extend(events)
 
     monkeypatch.setattr(webhook_module, "process_webhook_events", fake_process)
+    monkeypatch.setattr(webhook_recovery, "_recover_effects", AsyncMock())
 
     await webhook_recovery._run_once()
 
@@ -255,6 +256,7 @@ async def test_recovery_skips_fresh_receipt_within_grace(monkeypatch):
         handled.extend(events)
 
     monkeypatch.setattr(webhook_module, "process_webhook_events", fake_process)
+    monkeypatch.setattr(webhook_recovery, "_recover_effects", AsyncMock())
 
     await webhook_recovery._run_once()
 

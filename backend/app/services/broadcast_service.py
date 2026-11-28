@@ -15,6 +15,7 @@ from linebot.v3.messaging import (
 )
 from sqlalchemy import and_, delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.core.date_windows import apply_optional_range
 from app.core.line_client import get_line_bot_api
@@ -26,6 +27,29 @@ logger = logging.getLogger(__name__)
 SEND_ATTEMPT_LIMIT = 3
 STALE_SENDING_SECONDS = 900
 _RETRY_NAMESPACE = uuid.UUID("0f1c2b3a-4d5e-6f70-8192-a3b4c5d6e7f8")
+
+# Indirection so tests can short-circuit the retry backoff without patching the
+# process-wide asyncio.sleep that other subsystems also use (F25).
+_sleep = asyncio.sleep
+
+# Columns the broadcast list view actually renders. A list query must not load
+# (or serialize) `content` and the audience filter, which can hold large
+# recipient arrays (F23).
+_LIST_COLUMNS = (
+    Broadcast.id,
+    Broadcast.title,
+    Broadcast.message_type,
+    Broadcast.target_audience,
+    Broadcast.scheduled_at,
+    Broadcast.sent_at,
+    Broadcast.status,
+    Broadcast.total_recipients,
+    Broadcast.success_count,
+    Broadcast.failure_count,
+    Broadcast.created_by,
+    Broadcast.created_at,
+    Broadcast.updated_at,
+)
 
 
 class BroadcastValidationError(ValueError):
@@ -99,7 +123,7 @@ class BroadcastService:
         start_dt: Optional[datetime] = None,
         end_dt: Optional[datetime] = None,
     ) -> tuple[List[Broadcast], int]:
-        query = select(Broadcast)
+        query = select(Broadcast).options(load_only(*_LIST_COLUMNS))
         count_query = select(func.count(Broadcast.id))
 
         if status:
@@ -241,6 +265,11 @@ class BroadcastService:
             raise ValueError(f"Cannot send broadcast in status {broadcast.status}")
 
         claimed_version = self._version(broadcast)
+        # Build the outbound payload ONCE, before the claim, and send that exact
+        # snapshot. Campaign edits are blocked by the version guard below; a
+        # mutable OBJECT_REF template is frozen at this point instead of being
+        # re-resolved after the claim (F17). This also removes the second
+        # template lookup + build per send.
         messages = await self._build_messages(broadcast, db)
         if not messages:
             await self._mark_invalid(db, broadcast, expected_version=claimed_version)
@@ -282,14 +311,9 @@ class BroadcastService:
                 f"Cannot send broadcast {broadcast.id}: send lease lost"
             )
 
-        # Rebuild after the claim from the claimed version. A stale edit
-        # cannot change the outbound payload once the claim is committed.
-        messages = await self._build_messages(broadcast, db)
-        if not messages:
-            await self._mark_invalid(
-                db, broadcast, lease_owner, expected_version=claimed_version
-            )
-            raise BroadcastValidationError("Broadcast has no valid messages to send")
+        # `messages` was built before the claim and is reused unchanged: the
+        # version guard proves the campaign row still matches, and an OBJECT_REF
+        # template edit cannot alter this already-frozen payload (F17).
 
         provider_attempted: list[bool] = []
         try:
@@ -507,6 +531,7 @@ class BroadcastService:
         ).scalar_one()
         result = await db.execute(
             select(Broadcast)
+            .options(load_only(*_LIST_COLUMNS))
             .where(condition)
             .order_by(Broadcast.updated_at, Broadcast.id)
             .limit(limit)
@@ -689,7 +714,7 @@ class BroadcastService:
                 if definite:
                     return "definite"
                 if attempt_no < SEND_ATTEMPT_LIMIT:
-                    await asyncio.sleep(2 ** (attempt_no - 1))
+                    await _sleep(2 ** (attempt_no - 1))
                 continue
 
             await self._record_attempt(

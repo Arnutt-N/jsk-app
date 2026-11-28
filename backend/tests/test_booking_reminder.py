@@ -72,7 +72,7 @@ def _patches(*, config=None, due=(), claim=True, send=None, load=None, outcome=N
     return (
         patch.object(booking_reminder, "load_booking_config", new=AsyncMock(return_value=config or _config())),
         patch.object(booking_reminder, "local_now", return_value=NOW),
-        patch.object(booking_reminder, "get_due_reminders", new=AsyncMock(return_value=due_list)),
+        patch.object(booking_reminder, "get_due_reminders", new=AsyncMock(return_value=[b.id for b in due_list])),
         patch.object(booking_reminder, "claim_reminder", new=AsyncMock(return_value=TOKEN if claim else None)),
         patch.object(booking_reminder, "load_booking_for_reminder", new=load or AsyncMock(side_effect=_default_load)),
         patch.object(booking_reminder, "send_booking_reminder_outcome", new=AsyncMock(side_effect=_outcome)),

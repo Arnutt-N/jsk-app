@@ -33,12 +33,15 @@ def _describe(booking: Booking) -> str:
     )
 
 
-async def _push_flex(db: AsyncSession, user, alt_text: str, contents: dict) -> bool:
+async def _push_flex(
+    db: AsyncSession, user, alt_text: str, contents: dict, retry_key: str | None = None
+) -> bool:
     """Resolve the push target from the user record and send one Flex bubble.
 
     The LINE id is resolved through the user relationship rather than stored on
     the booking, so this keeps working when storage flips to pseudonym mode.
-    Pure push: the caller checks the channel toggle first.
+    Pure push: the caller checks the channel toggle first. ``retry_key`` pins a
+    reminder attempt so a crash-retry dedupes at the provider (F10).
     """
     raw_line_id = await resolve_raw_for_push(db, user)
     if not raw_line_id:
@@ -49,6 +52,7 @@ async def _push_flex(db: AsyncSession, user, alt_text: str, contents: dict) -> b
     await line_service.push_messages(
         raw_line_id,
         [FlexMessage(alt_text=alt_text, contents=container)],
+        retry_key=retry_key,
     )
     return True
 
@@ -134,6 +138,7 @@ async def send_booking_reminder_outcome(
                     user,
                     alt_text=f"เตือนนัดหมาย {booking.queue_number or ''}".strip(),
                     contents=build_booking_confirmation(booking, title="🔔 เตือนนัดหมาย"),
+                    retry_key=getattr(booking, "reminder_attempt_id", None),
                 )
                 outcomes.append(as_outcome(sent))
             except Exception as exc:

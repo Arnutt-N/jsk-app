@@ -66,7 +66,12 @@ async function reachSubmitStep(container: HTMLElement) {
 }
 
 async function confirmSubmit() {
-  fireEvent.click(screen.getByRole('button', { name: 'ยื่นคำขอ' }));
+  // A failed submit leaves the button disabled until `setSubmitting(false)`
+  // renders. Wait for it, or a click under CI load lands on a disabled button
+  // and the confirm dialog never opens.
+  const submitButton = screen.getByRole('button', { name: 'ยื่นคำขอ' });
+  await waitFor(() => expect(submitButton).toBeEnabled());
+  fireEvent.click(submitButton);
   await waitFor(() => expect(screen.getByRole('button', { name: 'ยืนยันคำขอ' })).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'ยืนยันคำขอ' }));
 }
