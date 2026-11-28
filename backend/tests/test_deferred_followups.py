@@ -77,7 +77,7 @@ async def test_scheduler_unknown_outcome_writes_both_markers(monkeypatch):
     monkeypatch.setattr(booking_reminder, "local_now", lambda: NOW)
     monkeypatch.setattr(
         booking_reminder, "get_due_reminders",
-        AsyncMock(return_value=[_booking()]),
+        AsyncMock(return_value=[_booking().id]),
     )
     monkeypatch.setattr(
         booking_reminder, "claim_reminder", AsyncMock(return_value=TOKEN)

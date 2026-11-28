@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert } from '@/components/ui/Alert'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -90,7 +90,12 @@ export default function AdminBookingsPage() {
   const [walkinOpen, setWalkinOpen] = useState(false)
   const [editing, setEditing] = useState<Booking | null>(null)
 
+  const requestRef = useRef(0)
+
   const load = useCallback(async () => {
+    // The newest call owns the rows, error and loading indicator; older
+    // responses still in flight are dropped on arrival.
+    const req = ++requestRef.current
     // Reversed pair has no backend meaning; DatePresetFilter already tells
     // the user why, so skip the fetch.
     if (isBlocked) {
@@ -100,23 +105,24 @@ export default function AdminBookingsPage() {
     setLoading(true)
     setError(null)
     try {
-      setBookings(
-        await fetchAdminBookings({
-          startDate: dateParams.start_date,
-          endDate: dateParams.end_date,
-          status: statusFilter || undefined,
-          serviceType: serviceTypeFilter || undefined,
-          search: debouncedSearch.trim() || undefined,
-          unassignedOnly: unassignedOnly || undefined,
-          limit: PAGE_SIZE,
-          offset: page * PAGE_SIZE || undefined,
-        }),
-      )
+      const rows = await fetchAdminBookings({
+        startDate: dateParams.start_date,
+        endDate: dateParams.end_date,
+        status: statusFilter || undefined,
+        serviceType: serviceTypeFilter || undefined,
+        search: debouncedSearch.trim() || undefined,
+        unassignedOnly: unassignedOnly || undefined,
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE || undefined,
+      })
+      if (requestRef.current !== req) return
+      setBookings(rows)
     } catch (err) {
+      if (requestRef.current !== req) return
       logger.error('Failed to load bookings:', err)
       setError(err instanceof Error ? err.message : 'โหลดรายการจองไม่สำเร็จ')
     } finally {
-      setLoading(false)
+      if (requestRef.current === req) setLoading(false)
     }
   }, [dateParams, isBlocked, statusFilter, serviceTypeFilter, debouncedSearch, unassignedOnly, page])
 
@@ -131,13 +137,11 @@ export default function AdminBookingsPage() {
   }, [search])
 
   useEffect(() => {
-    let cancelled = false
     const run = async () => {
       await load()
-      if (cancelled) return
     }
     void run()
-    return () => { cancelled = true }
+    return () => { requestRef.current += 1 }
   }, [load])
 
   useEffect(() => {

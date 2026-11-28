@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import Link from 'next/link';
 import { Card, CardContent } from '@/components/ui/Card';
@@ -35,9 +35,7 @@ interface Broadcast {
     id: number;
     title: string;
     message_type: string;
-    content: Record<string, unknown>;
     target_audience: string;
-    target_filter: Record<string, unknown> | null;
     scheduled_at: string | null;
     sent_at: string | null;
     status: string;
@@ -86,7 +84,12 @@ export default function BroadcastListPage() {
 
     const API_BASE = '/api/v1';
 
+    const requestRef = useRef(0);
+
     const fetchBroadcasts = useCallback(async () => {
+        // The newest call owns the rows, error and loading indicator; older
+        // responses still in flight are dropped on arrival.
+        const req = ++requestRef.current;
         if (isDateBlocked) {
             setLoading(false);
             return;
@@ -104,46 +107,26 @@ export default function BroadcastListPage() {
             const res = await fetch(`${API_BASE}/admin/broadcasts?${params.toString()}`);
             if (!res.ok) throw new Error('Failed to fetch broadcasts');
             const data = await res.json();
+            if (requestRef.current !== req) return;
             setBroadcasts(data.items);
             setTotal(data.total);
         } catch (err) {
+            if (requestRef.current !== req) return;
             logger.error(err);
             setFetchError('ไม่สามารถโหลดรายการ Broadcast ได้');
         } finally {
-            setLoading(false);
+            if (requestRef.current === req) setLoading(false);
         }
     }, [API_BASE, statusFilter, dateParams, isDateBlocked, page]);
 
     useEffect(() => {
-
-
-        let cancelled = false;
-
-
         const run = async () => {
-
-
             await fetchBroadcasts();
-
-
-            if (cancelled) return;
-
-
         };
-
-
         void run();
-
-
         return () => {
-
-
-            cancelled = true;
-
-
+            requestRef.current += 1;
         };
-
-
     }, [fetchBroadcasts]);
 
     const handleDelete = async () => {

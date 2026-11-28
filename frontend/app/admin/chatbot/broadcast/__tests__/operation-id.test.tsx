@@ -33,8 +33,14 @@ describe('BroadcastCreatePage operation id', () => {
 
   it('keeps the same operation id on a repeated send after a failed response', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (String(url) === '/api/v1/admin/broadcasts' && init?.method === 'POST') {
-        return jsonResponse({ id: 7 }, 201);
+      const target = String(url);
+      if (target === '/api/v1/admin/broadcasts' && init?.method === 'POST') {
+        return jsonResponse({ id: 7, status: 'draft', scheduled_at: null }, 201);
+      }
+      // After an uncertain send the page reconciles by reading the campaign;
+      // it is still a draft, so the original send error stands.
+      if (target === '/api/v1/admin/broadcasts/7') {
+        return jsonResponse({ id: 7, status: 'draft', scheduled_at: null });
       }
       return jsonResponse({ detail: 'send failed' }, 500);
     });
@@ -49,7 +55,8 @@ describe('BroadcastCreatePage operation id', () => {
     await walkToReview(user);
 
     await user.click(screen.getByRole('button', { name: 'ส่งเลย' }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    // create, send, then one reconciliation read.
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     await user.click(screen.getByRole('button', { name: 'ส่งเลย' }));
 
     await waitFor(() => {

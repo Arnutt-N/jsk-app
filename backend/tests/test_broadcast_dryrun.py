@@ -72,8 +72,7 @@ async def test_agent_cannot_create_broadcast(test_client):
 async def test_retry_exhaustion_persists_failed_tokens(test_client, monkeypatch):
     # mock multicast พังครบ 3 รอบ -> ต้องมี failed-token rows ถูกสร้าง
     # (idempotent: รันซ้ำไม่สร้างซ้ำ) + timezone ข้ามวันยังตรง
-    import asyncio as _asyncio
-
+    import app.services.broadcast_service as bs_module
     from app.models.broadcast import Broadcast, BroadcastStatus, BroadcastType
     from app.models.broadcast_failed_recipient import BroadcastFailedRecipient
     from app.services.broadcast_service import broadcast_service
@@ -91,7 +90,9 @@ async def test_retry_exhaustion_persists_failed_tokens(test_client, monkeypatch)
 
     # api is a lazy @property (no setter) — patch the backing attribute
     monkeypatch.setattr(broadcast_service, "_api", SimpleNamespace(multicast=_boom))
-    monkeypatch.setattr(_asyncio, "sleep", _no_sleep)
+    # Scope the sleep stub to the broadcast service retry; patching the global
+    # asyncio.sleep leaks into every other subsystem under test (F25).
+    monkeypatch.setattr(bs_module, "_sleep", _no_sleep)
     engine = _fresh_engine()
     Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     try:
@@ -107,19 +108,26 @@ async def test_retry_exhaustion_persists_failed_tokens(test_client, monkeypatch)
             await db.commit()
             await db.refresh(b)
             # RED: ก่อน implement send จะไม่ retry 3 รอบ และไม่มี failed rows
-            out = await broadcast_service.send_broadcast(db, b)
-            assert calls["n"] == 1, "a definite refusal must not be retried"
-            assert out.status == BroadcastStatus.FAILED
-            assert out.failure_count and out.failure_count > 0
-            rows = (await db.execute(
-                select(BroadcastFailedRecipient).where(
-                    BroadcastFailedRecipient.broadcast_id == b.id))
-            ).scalars().all()
-            assert len(rows) > 0
-            # cleanup กันพังกลางทาง
-            for r in rows:
-                await db.delete(r)
-            await db.delete(b)
-            await db.commit()
+            try:
+                out = await broadcast_service.send_broadcast(db, b)
+                assert calls["n"] == 1, "a definite refusal must not be retried"
+                assert out.status == BroadcastStatus.FAILED
+                assert out.failure_count and out.failure_count > 0
+                rows = (await db.execute(
+                    select(BroadcastFailedRecipient).where(
+                        BroadcastFailedRecipient.broadcast_id == b.id))
+                ).scalars().all()
+                assert len(rows) > 0
+            finally:
+                # Cleanup runs even when an assertion fails, so a red run does
+                # not leak fixture rows into the shared DB (F25).
+                rows = (await db.execute(
+                    select(BroadcastFailedRecipient).where(
+                        BroadcastFailedRecipient.broadcast_id == b.id))
+                ).scalars().all()
+                for r in rows:
+                    await db.delete(r)
+                await db.delete(b)
+                await db.commit()
     finally:
         await engine.dispose()

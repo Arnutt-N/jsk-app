@@ -31,14 +31,16 @@ async def notify_admins_conversation_update(
     if not admins:
         return
 
-    for admin_id in admins:
-        unread_count = await get_live_chat_service().get_unread_count(
-            line_user_id=line_user_id,
-            admin_id=admin_id,
-            db=db,
-            user=user,
-        )
+    # One MGET + at most two count queries for the whole fan-out, then the
+    # per-admin sends are pure network work (F22).
+    counts = await get_live_chat_service().get_unread_counts_for_admins(
+        line_user_id=line_user_id,
+        admin_ids=admins,
+        db=db,
+        user=user,
+    )
 
+    for admin_id in admins:
         await ws.send_to_admin(admin_id, {
             "type": WSEventType.CONVERSATION_UPDATE.value,
             "payload": {
@@ -51,7 +53,7 @@ async def notify_admins_conversation_update(
                     "created_at": saved_message.created_at.isoformat(),
                 },
                 "last_user_activity_at": saved_message.created_at.isoformat(),
-                "unread_count": unread_count,
+                "unread_count": counts.get(admin_id, 0),
             },
             "timestamp": _utcnow().isoformat(),
         })
@@ -90,14 +92,13 @@ async def notify_admins_message_sent(
         return
 
     user = await resolve_by_line_id(db, line_user_id)
+    counts = await get_live_chat_service().get_unread_counts_for_admins(
+        line_user_id=line_user_id,
+        admin_ids=admins,
+        db=db,
+        user=user,
+    )
     for admin_id in admins:
-        unread_count = await get_live_chat_service().get_unread_count(
-            line_user_id=line_user_id,
-            admin_id=admin_id,
-            db=db,
-            user=user,
-        )
-
         await ws.send_to_admin(admin_id, {
             "type": WSEventType.CONVERSATION_UPDATE.value,
             "payload": {
@@ -109,7 +110,7 @@ async def notify_admins_message_sent(
                     "content": content,
                     "created_at": created_at,
                 },
-                "unread_count": unread_count,
+                "unread_count": counts.get(admin_id, 0),
             },
             "timestamp": _utcnow().isoformat(),
         })

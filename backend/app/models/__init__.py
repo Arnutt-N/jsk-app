@@ -30,6 +30,7 @@ from .tag import Tag, UserTag
 from .taxonomy import TaxonomyCategory, TaxonomyTopic
 from .user import User
 from .user_rich_menu_link import UserRichMenuLink
+from .webhook_effect import WebhookEffect
 from .webhook_event import ReplyDeliveryStatus, WebhookEvent
 from .ws_ticket import WsTicket
 
@@ -74,6 +75,7 @@ __all__ = [
     "UserRichMenuLink",
     "UserTag",
     "WebhookEvent",
+    "WebhookEffect",
     "ReplyDeliveryStatus",
     "WsTicket",
 ]

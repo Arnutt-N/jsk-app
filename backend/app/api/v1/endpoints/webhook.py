@@ -16,6 +16,7 @@ from app.core.line_client import parser
 from app.core.logging_utils import mask_line_id
 from app.core.redis_client import redis_client
 from app.db.session import AsyncSessionLocal
+from app.models.webhook_effect import WebhookEffect
 from app.models.webhook_event import ReplyDeliveryStatus, WebhookEvent
 from app.services.delivery_outcome import DeliveryOutcome
 from app.services.friend_service import friend_service
@@ -274,6 +275,16 @@ async def process_webhook_events(events):
                             row.reply_status = _REPLY_STATUS.get(
                                 reply_outcome, ReplyDeliveryStatus.NONE
                             )
+                        # The internal fan-out has been attempted; clear its
+                        # durable intent so recovery does not replay it (F08).
+                        await status_db.execute(
+                            update(WebhookEffect)
+                            .where(WebhookEffect.dedupe_key == f"{event_id}:inbound")
+                            .values(
+                                processed_at=func.now(),
+                                attempts=WebhookEffect.attempts + 1,
+                            )
+                        )
                         await status_db.commit()
 
                 reply_settled = reply_outcome in (None, DeliveryOutcome.SENT)

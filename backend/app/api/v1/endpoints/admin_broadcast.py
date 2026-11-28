@@ -85,8 +85,28 @@ class BroadcastResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class BroadcastListItem(BaseModel):
+    """List projection: the view never reads content or the audience filter."""
+
+    id: int
+    title: str
+    message_type: str
+    target_audience: str
+    scheduled_at: Optional[datetime] = None
+    sent_at: Optional[datetime] = None
+    status: str
+    total_recipients: int
+    success_count: int
+    failure_count: int
+    created_by: Optional[int] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
 class BroadcastListResponse(BaseModel):
-    items: List[BroadcastResponse]
+    items: List[BroadcastListItem]
     total: int
     skip: int
     limit: int
@@ -139,7 +159,7 @@ async def list_broadcasts(
         db, status=status, skip=skip, limit=limit, start_dt=start_dt, end_dt=end_dt,
     )
     return BroadcastListResponse(
-        items=[BroadcastResponse.model_validate(b) for b in items],
+        items=[BroadcastListItem.model_validate(b) for b in items],
         total=total,
         skip=skip,
         limit=limit,
@@ -254,7 +274,7 @@ async def list_stale_sending(
 ):
     items, total = await broadcast_service.get_stale_sending_page(db, skip=skip, limit=limit)
     return BroadcastListResponse(
-        items=[BroadcastResponse.model_validate(b) for b in items],
+        items=[BroadcastListItem.model_validate(b) for b in items],
         total=total,
         skip=skip,
         limit=limit,

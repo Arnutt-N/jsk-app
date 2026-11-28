@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.session import AsyncSessionLocal
+from app.models.webhook_effect import WebhookEffect
 from app.models.webhook_event import WebhookEvent
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,13 @@ RECOVERY_GRACE_SECONDS = 30
 
 # Poll interval for the recovery loop.
 RECOVERY_INTERVAL_SECONDS = 15
+
+# Cap one purge pass so a large backlog cannot hold a transaction open. The
+# loop runs every RECOVERY_INTERVAL_SECONDS, so successive passes drain it.
+PURGE_BATCH_SIZE = 1000
+
+# Cap one effect-replay pass.
+EFFECT_RECOVERY_BATCH_SIZE = 200
 
 # The event classes the dispatcher routes. Anything else has no inbound effect
 # and is not stored for replay.
@@ -90,8 +98,95 @@ def event_from_payload(event_type: str, payload: dict | None):
 
 
 async def _purge_expired(db: AsyncSession, retention: datetime) -> None:
-    """Drop receipts past the replay horizon so stored payloads stay bounded."""
-    await db.execute(delete(WebhookEvent).where(WebhookEvent.received_at < retention))
+    """Drop one bounded batch of receipts past the replay horizon.
+
+    Deleting the whole history in one statement would hold a long transaction
+    as the table grows; successive polls drain the backlog (F19).
+    """
+    expired_ids = (
+        select(WebhookEvent.event_id)
+        .where(WebhookEvent.received_at < retention)
+        .limit(PURGE_BATCH_SIZE)
+    )
+    await db.execute(
+        delete(WebhookEvent).where(WebhookEvent.event_id.in_(expired_ids))
+    )
+    expired_effects = (
+        select(WebhookEffect.id)
+        .where(WebhookEffect.created_at < retention)
+        .limit(PURGE_BATCH_SIZE)
+    )
+    await db.execute(
+        delete(WebhookEffect).where(WebhookEffect.id.in_(expired_effects))
+    )
+
+
+async def _deliver_effect(db: AsyncSession, effect: WebhookEffect) -> None:
+    """Re-run one durable internal fan-out intent from its stored message."""
+    from app.models.message import Message
+    from app.schemas.ws_events import WSEventType
+    from app.services.message_intake._deps import get_ws_manager
+    from app.services.message_intake.broadcast import notify_admins_conversation_update
+    from app.services.user_identity_service import resolve_by_line_id
+
+    message = await db.get(Message, effect.message_id)
+    if message is None:
+        return
+    user = await resolve_by_line_id(db, effect.line_user_id)
+    if user is None:
+        return
+
+    ws = get_ws_manager()
+    await ws.broadcast_to_room(ws.get_room_id(effect.line_user_id), {
+        "type": WSEventType.NEW_MESSAGE.value,
+        "payload": {
+            "id": message.id,
+            "line_user_id": effect.line_user_id,
+            "direction": "INCOMING",
+            "content": message.content,
+            "message_type": message.message_type,
+            "payload": getattr(message, "payload", None),
+            "sender_role": getattr(message, "sender_role", "USER"),
+            "created_at": message.created_at.isoformat(),
+        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+    await notify_admins_conversation_update(
+        effect.line_user_id, user, message, message.content, db
+    )
+
+
+async def _recover_effects() -> int:
+    """Replay internal fan-out intents a crash left unprocessed (F08)."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=RECOVERY_GRACE_SECONDS)
+    retention = now - timedelta(seconds=settings.WEBHOOK_EVENT_TTL)
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(WebhookEffect)
+                .where(
+                    WebhookEffect.processed_at.is_(None),
+                    WebhookEffect.created_at < cutoff,
+                    WebhookEffect.created_at > retention,
+                )
+                .order_by(WebhookEffect.id)
+                .limit(EFFECT_RECOVERY_BATCH_SIZE)
+            )
+        ).scalars().all()
+
+        delivered = 0
+        for effect in rows:
+            try:
+                await _deliver_effect(db, effect)
+                effect.processed_at = now
+                effect.attempts += 1
+                delivered += 1
+            except Exception as exc:
+                effect.attempts += 1
+                logger.error("Replaying webhook effect %s failed: %s", effect.id, exc)
+        await db.commit()
+        return delivered
 
 
 async def _recover_pending() -> int:
@@ -149,7 +244,9 @@ async def _recover_pending() -> int:
 
 
 async def _run_once() -> int:
-    return await _recover_pending()
+    recovered = await _recover_pending()
+    await _recover_effects()
+    return recovered
 
 
 async def run_recovery_loop():
@@ -157,7 +254,7 @@ async def run_recovery_loop():
     logger.info("Webhook recovery task started")
     while True:
         try:
-            await _recover_pending()
+            await _run_once()
         except Exception as exc:  # noqa: BLE001 -- never die on a bad batch
             logger.error("Webhook recovery error: %s", exc)
         await asyncio.sleep(RECOVERY_INTERVAL_SECONDS)

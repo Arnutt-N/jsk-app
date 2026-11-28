@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -253,5 +253,71 @@ describe('counter actions', () => {
     await user.click(screen.getByRole('button', { name: 'ยกเลิก' }))
 
     expect(await screen.findByText('อัปเดตสถานะไม่สำเร็จ')).toBeInTheDocument()
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+describe('latest-request ownership', () => {
+  async function startTwoRequests() {
+    const older = deferred<Response>()
+    const newer = deferred<Response>()
+    fetchMock = vi.fn((url: string) => {
+      if (String(url).includes('/settings')) return Promise.resolve(jsonResponse({}))
+      return String(url).includes('start_date=2026-09-01') ? newer.promise : older.promise
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<AdminBookingsPage />)
+
+    const listCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/admin/bookings?'))
+    await waitFor(() => expect(listCalls().length).toBe(1))
+
+    // The shared filter only puts dates in the URL once both ends are set.
+    fireEvent.change(screen.getByLabelText('จากวันที่'), { target: { value: '2026-09-01' } })
+    fireEvent.change(screen.getByLabelText('ถึงวันที่'), { target: { value: '2026-09-02' } })
+    await waitFor(() =>
+      expect(listCalls().some(([url]) => String(url).includes('start_date=2026-09-01'))).toBe(true),
+    )
+    return { older, newer }
+  }
+
+  it('keeps the newest rows when an older successful response lands last', async () => {
+    const { older, newer } = await startTwoRequests()
+
+    await act(async () => {
+      newer.resolve(jsonResponse([booking({ id: 2, contact_name: 'ลูกค้าใหม่' })]))
+      await newer.promise
+    })
+    expect(await screen.findByText('ลูกค้าใหม่')).toBeInTheDocument()
+
+    await act(async () => {
+      older.resolve(jsonResponse([booking({ id: 1, contact_name: 'ลูกค้าเก่า' })]))
+      await older.promise
+    })
+    expect(screen.queryByText('ลูกค้าเก่า')).not.toBeInTheDocument()
+    expect(screen.getByText('ลูกค้าใหม่')).toBeInTheDocument()
+  })
+
+  it('ignores an older failure that lands after the newest success', async () => {
+    const { older, newer } = await startTwoRequests()
+
+    await act(async () => {
+      newer.resolve(jsonResponse([booking({ id: 2, contact_name: 'ลูกค้าใหม่' })]))
+      await newer.promise
+    })
+    expect(await screen.findByText('ลูกค้าใหม่')).toBeInTheDocument()
+
+    await act(async () => {
+      older.reject(new Error('network down'))
+      await older.promise.catch(() => {})
+    })
+    expect(screen.queryByText('network down')).not.toBeInTheDocument()
+    expect(screen.getByText('ลูกค้าใหม่')).toBeInTheDocument()
   })
 })

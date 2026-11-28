@@ -124,13 +124,16 @@ def _mask_username(username: str) -> str:
     return (username or "")[:2] + "…"
 
 
-async def _load_admin_user(db: AsyncSession, user_id: int) -> Optional[User]:
-    result = await db.execute(
-        select(User).where(
-            User.id == user_id,
-            User.role.in_(_ADMIN_AUTH_ROLES),
-        )
+async def _load_admin_user(
+    db: AsyncSession, user_id: int, *, for_update: bool = False
+) -> Optional[User]:
+    stmt = select(User).where(
+        User.id == user_id,
+        User.role.in_(_ADMIN_AUTH_ROLES),
     )
+    if for_update:
+        stmt = stmt.with_for_update()
+    result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 
@@ -399,16 +402,9 @@ async def reset_password(
             detail="ส่งคำขอถี่เกินไป กรุณาลองใหม่ภายหลัง",
         )
     now = datetime.now(timezone.utc)
-    claimed = await db.execute(
-        update(PasswordResetToken)
-        .where(
-            PasswordResetToken.token_hash == _hash_reset_token(payload.token),
-            PasswordResetToken.used_at.is_(None),
-            PasswordResetToken.expires_at > now,
-        )
-        .values(used_at=now)
-    )
-    if (claimed.rowcount or 0) == 0:
+    token_hash = _hash_reset_token(payload.token)
+
+    async def _fail_invalid() -> None:
         await create_audit_log(
             db,
             admin_id=None,
@@ -422,19 +418,38 @@ async def reset_password(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="ลิงก์ไม่ถูกต้องหรือหมดอายุแล้ว",
         )
+
     record = (
         await db.execute(
             select(PasswordResetToken).where(
-                PasswordResetToken.token_hash == _hash_reset_token(payload.token)
+                PasswordResetToken.token_hash == token_hash,
+                PasswordResetToken.used_at.is_(None),
+                PasswordResetToken.expires_at > now,
             )
         )
-    ).scalar_one()
-    user = await _load_admin_user(db, record.user_id)
+    ).scalar_one_or_none()
+    if record is None:
+        await _fail_invalid()
+
+    # Lock the account BEFORE claiming the token. The staff reset path locks
+    # the user first as well, so both paths share the same
+    # User -> PasswordResetToken order and cannot deadlock (F18).
+    user = await _load_admin_user(db, record.user_id, for_update=True)
     if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ลิงก์ไม่ถูกต้องหรือหมดอายุแล้ว",
+        await _fail_invalid()
+
+    claimed = await db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.id == record.id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
         )
+        .values(used_at=now)
+    )
+    if (claimed.rowcount or 0) == 0:
+        await _fail_invalid()
+
     user.hashed_password = await get_password_hash_async(payload.new_password)
     await invalidate_credentials(db, user.id)
     await create_audit_log(

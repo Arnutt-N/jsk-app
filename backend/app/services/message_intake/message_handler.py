@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging_utils import mask_line_id
 from app.models.intent import IntentResponse
 from app.models.message import MessageDirection
+from app.models.webhook_effect import WebhookEffect
 from app.schemas.ws_events import WSEventType
 from app.services.line_service import describe_line_message
 from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
@@ -41,6 +42,22 @@ def _utcnow() -> datetime:
 
 def _utcnow_isoformat() -> str:
     return _utcnow().isoformat()
+
+
+def _record_inbound_effect(db: AsyncSession, event, line_user_id: str, message_id) -> None:
+    """Persist the durable intent for this message's internal fan-out (F08).
+
+    Written in the same transaction as the message row, so a crash after the
+    commit but before the outbox drain can be replayed by the recovery loop.
+    """
+    event_id = getattr(event, "webhook_event_id", None)
+    if not event_id or message_id is None:
+        return
+    db.add(WebhookEffect(
+        dedupe_key=f"{event_id}:inbound",
+        line_user_id=line_user_id,
+        message_id=message_id,
+    ))
 
 
 async def handle_message_event(
@@ -115,6 +132,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             commit=False,
             user_id=user.id,
         )
+        _record_inbound_effect(db, event, line_user_id, saved_message.id)
 
         room_id = ws.get_room_id(line_user_id)
         incoming_payload = {
@@ -254,6 +272,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             commit=False,
             user_id=user.id,
         )
+        _record_inbound_effect(db, event, line_user_id, saved_message.id)
 
         room_id = ws.get_room_id(line_user_id)
         incoming_payload = {

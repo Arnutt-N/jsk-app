@@ -618,7 +618,9 @@ async def reset_password(
             detail="Only SUPER_ADMIN can reset passwords",
         )
 
-    result = await db.execute(select(User).where(User.id == user_id))
+    # Lock the account first so this path and the self-service reset both take
+    # User -> PasswordResetToken in the same order (F18).
+    result = await db.execute(select(User).where(User.id == user_id).with_for_update())
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")

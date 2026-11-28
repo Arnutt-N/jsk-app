@@ -231,7 +231,7 @@ async def test_pre_send_ownership_loss_blocks_provider_call():
             due = await booking_service.get_due_reminders(
                 db, window_start=now, window_end=now + timedelta(days=8)
             )
-            assert any(b.id == booking_id for b in due)
+            assert booking_id in due
 
             token = await booking_service.claim_reminder(db, booking_id)
             await db.commit()

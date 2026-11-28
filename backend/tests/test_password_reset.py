@@ -152,7 +152,8 @@ async def test_reset_password_consumes_token_once():
     raw = "test-token-value-1234567890"
     token_hash = hashlib.sha256(raw.encode()).hexdigest()
     record = _token_row(token_hash=token_hash)
-    db = _FakeDB(selects=[1, record, _user_row()])
+    # New order: read the token, lock the user, then claim the token.
+    db = _FakeDB(selects=[record, _user_row(), 1])
 
     with patch.object(
         auth_endpoints.redis_client, "fixed_window_allow", return_value=True

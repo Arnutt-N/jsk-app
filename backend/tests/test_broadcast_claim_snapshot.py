@@ -114,3 +114,27 @@ async def test_send_rejects_version_changed_between_read_and_claim():
             await svc.send_broadcast(db, stale)
 
     send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_payload_is_built_once_before_the_claim_and_reused():
+    """The sent payload is the pre-claim snapshot, not a second build (F17)."""
+    svc = BroadcastService()
+    db = AsyncMock()
+    db.execute.return_value.rowcount = 1
+    stale = _broadcast(1)
+    current = _broadcast(1)
+    current.status = BroadcastStatus.SENDING
+    current.send_lease_owner = "1"
+    built = ["snapshot-message"]
+
+    with (
+        patch.object(svc, "_build_messages", new=AsyncMock(return_value=built)) as build,
+        patch.object(svc, "get_broadcast", new=AsyncMock(return_value=current)),
+        patch.object(svc, "_send_chunk", new=AsyncMock(return_value="accepted")) as send,
+        patch.object(svc, "_finalize", new=AsyncMock()),
+    ):
+        await svc.send_broadcast(db, stale)
+
+    assert build.await_count == 1
+    assert send.await_args.args[2] is built

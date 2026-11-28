@@ -3,7 +3,7 @@ import logging
 from datetime import datetime
 from typing import Any, Union
 
-from sqlalchemy import DateTime, Integer, column, func, select, values
+from sqlalchemy import DateTime, Integer, String, column, func, select, values
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis_client import redis_client
@@ -53,6 +53,82 @@ class UnreadCountsMixin:
         if read_at:
             unread_stmt = unread_stmt.where(Message.created_at > read_at)
         return (await db.scalar(unread_stmt)) or 0
+
+    async def get_unread_counts_for_admins(
+        self,
+        line_user_id: str,
+        admin_ids: list[str],
+        db: AsyncSession,
+        user: Any = None,
+    ) -> dict[str, int]:
+        """Unread counts for one conversation across many admins.
+
+        Replaces the per-admin loop in the webhook fan-out: one Redis MGET and
+        at most two count queries, independent of how many staff are connected
+        (F22). Admins without a read marker see the full incoming count.
+        """
+        admin_ids = list(admin_ids)
+        if not admin_ids:
+            return {}
+
+        if user is None:
+            user = await resolve_by_line_id(db, line_user_id)
+        owner_id = user.id if user else None
+
+        read_keys = [
+            ConnectionManager.build_read_key(str(admin_id), line_user_id)
+            for admin_id in admin_ids
+        ]
+        raw_markers = await redis_client.mget(read_keys)
+
+        total = (
+            await db.scalar(
+                select(func.count(Message.id)).where(
+                    child_filter(Message, line_user_id, owner_id),
+                    Message.direction == MessageDirection.INCOMING,
+                )
+            )
+        ) or 0
+
+        counts: dict[str, int] = {}
+        marker_rows: list[tuple[str, datetime]] = []
+        for admin_id, raw_marker in zip(admin_ids, raw_markers):
+            if raw_marker:
+                try:
+                    marker_rows.append((str(admin_id), datetime.fromisoformat(raw_marker)))
+                    continue
+                except ValueError:
+                    pass
+            counts[admin_id] = int(total)
+
+        if marker_rows:
+            marker = (
+                values(
+                    column("admin_id", String()),
+                    column("read_at", DateTime(timezone=True)),
+                    name="admin_read_markers",
+                )
+                .data(marker_rows)
+                .alias("admin_read_markers")
+            )
+            result = await db.execute(
+                select(
+                    marker.c.admin_id,
+                    func.count(Message.id).label("unread_count"),
+                )
+                .select_from(Message, marker)
+                .where(
+                    child_filter(Message, line_user_id, owner_id),
+                    Message.direction == MessageDirection.INCOMING,
+                    Message.created_at > marker.c.read_at,
+                )
+                .group_by(marker.c.admin_id)
+            )
+            by_admin = {str(key): int(value) for key, value in result.all()}
+            for admin_id, _read_at in marker_rows:
+                counts[admin_id] = by_admin.get(admin_id, 0)
+
+        return counts
 
     async def get_unread_counts(
         self,

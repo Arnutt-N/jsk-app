@@ -88,8 +88,12 @@ export default function LiffServiceRequestV2() {
         subDistricts,
         loadingDistricts,
         loadingSubDistricts,
+        districtError,
+        subDistrictError,
         selectedProvinceId,
         selectedDistrictId,
+        retryDistricts,
+        retrySubDistricts,
     } = cascade
 
     const [taxonomy, setTaxonomy] = useState<TaxonomyTable | null>(null)
@@ -489,9 +493,15 @@ export default function LiffServiceRequestV2() {
                                     label: d.DISTRICT_THAI,
                                 }))}
                                 placeholder="-- เลือก --"
-                                state={fieldErrors.district ? 'error' : 'default'}
+                                state={districtError || fieldErrors.district ? 'error' : 'default'}
                                 required
                             />
+                            {districtError && (
+                                <p className="text-red-500 text-[10px] mt-1">
+                                    {districtError}{' '}
+                                    <button type="button" onClick={retryDistricts} className="font-medium underline" aria-label="ลองโหลดรายชื่ออำเภออีกครั้ง">ลองใหม่</button>
+                                </p>
+                            )}
                             {fieldErrors.district && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.district}</p>}
                         </div>
                         <div>
@@ -509,8 +519,14 @@ export default function LiffServiceRequestV2() {
                                     label: s.SUB_DISTRICT_THAI,
                                 }))}
                                 placeholder="-- เลือก --"
-                                state={fieldErrors.sub_district ? 'error' : 'default'}
+                                state={subDistrictError || fieldErrors.sub_district ? 'error' : 'default'}
                             />
+                            {subDistrictError && (
+                                <p className="text-red-500 text-[10px] mt-1">
+                                    {subDistrictError}{' '}
+                                    <button type="button" onClick={retrySubDistricts} className="font-medium underline" aria-label="ลองโหลดรายชื่อตำบลอีกครั้ง">ลองใหม่</button>
+                                </p>
+                            )}
                             {fieldErrors.sub_district && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.sub_district}</p>}
                         </div>
                     </div>
