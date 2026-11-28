@@ -165,8 +165,19 @@ async def _claim_event(db: AsyncSession, event_id: str) -> Optional[datetime]:
     return token
 
 
-async def _finalize_event(db: AsyncSession, event_id: str, token: datetime) -> bool:
-    """Mark the claimed event applied only while this worker still owns it."""
+async def _finalize_event(
+    db: AsyncSession, event_id: str, token: datetime, *, reply_pending: bool = False
+) -> bool:
+    """Mark the claimed event applied only while this worker still owns it.
+
+    When the handler queued a LINE reply, the reply is sent *after* this
+    commit (the outbox drains only post-commit). Pre-recording UNKNOWN means a
+    crash before the send outcome is written leaves an honest "uncertain"
+    status instead of the default "no reply attempted" (F08).
+    """
+    values = {"inbound_applied_at": func.now(), "inbound_claimed_at": None}
+    if reply_pending:
+        values["reply_status"] = ReplyDeliveryStatus.UNKNOWN
     result = await db.execute(
         update(WebhookEvent)
         .where(
@@ -174,13 +185,21 @@ async def _finalize_event(db: AsyncSession, event_id: str, token: datetime) -> b
             WebhookEvent.inbound_applied_at.is_(None),
             WebhookEvent.inbound_claimed_at == token,
         )
-        .values(inbound_applied_at=func.now(), inbound_claimed_at=None)
+        .values(**values)
         .returning(WebhookEvent.event_id)
     )
     win = result.scalar_one_or_none()
     if hasattr(win, "__await__"):
         win = await win  # AsyncMock db in unit tests.
     return win is not None
+
+
+def _box_has_reply(box) -> bool:
+    """True when the outbox will attempt a LINE reply (typed or legacy)."""
+    return bool(box) and any(
+        (not isinstance(item, OutboxItem)) or item.kind == OutboxKind.REPLY
+        for item in box
+    )
 
 
 async def process_webhook_events(events):
@@ -245,7 +264,9 @@ async def process_webhook_events(events):
                     await handle_unfollow_event(event, db)
 
                 if event_id:
-                    won = await _finalize_event(db, event_id, claim_token)
+                    won = await _finalize_event(
+                        db, event_id, claim_token, reply_pending=_box_has_reply(box)
+                    )
                     if not won:
                         await db.rollback()
                         logger.warning("Webhook event %s lease lost before finalize", event_id)
