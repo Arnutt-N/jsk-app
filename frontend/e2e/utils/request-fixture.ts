@@ -92,12 +92,16 @@ export async function cleanupRequestFixtures(page: Page): Promise<number[]> {
 // Automatic teardown: any spec that imports this helper gets its fixture rows
 // removed at the end of every test, including one that ends in an assertion
 // failure. The registry keeps failed ids so a retry can still remove them.
-test.afterEach(async ({ page }, testInfo) => {
-  const failed = await cleanupRequestFixtures(page)
-  if (failed.length) {
-    testInfo.annotations.push({
-      type: 'fixture-cleanup-failed',
-      description: `request ids: ${failed.join(', ')}`,
-    })
-  }
-})
+// Guarded out of Vitest, which also imports this module for its unit tests and
+// rejects a Playwright hook in that context.
+if (!process.env.VITEST) {
+  test.afterEach(async ({ page }, testInfo) => {
+    const failed = await cleanupRequestFixtures(page)
+    if (failed.length) {
+      testInfo.annotations.push({
+        type: 'fixture-cleanup-failed',
+        description: `request ids: ${failed.join(', ')}`,
+      })
+    }
+  })
+}
