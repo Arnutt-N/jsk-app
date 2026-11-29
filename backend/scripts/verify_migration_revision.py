@@ -18,10 +18,10 @@ LOG_WORDS = {"info", "warning", "warn", "error", "debug", "critical", "rev"}
 def extract_revisions(text: str) -> list[str]:
     """Return revision IDs from Alembic `current` output.
 
-    A revision line starts with a bare alnum token ("a3b4c5d6e7f8 (head)").
-    Revision IDs here are not always hex ("z2a3b4c5d6e7" is valid), so accept
-    any lowercase alnum token containing a digit. Log lines start with a word
-    such as "INFO" or carry no digit, so they are ignored.
+    A revision line starts with a bare token ("a3b4c5d6e7f8 (head)" or
+    "20261129_03_bk_rem (head)"). Revision IDs are not always hex, so accept
+    lowercase alphanumeric segments separated by underscores when containing a
+    digit. Log lines start with a word such as "INFO" or carry no digit.
     """
     clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
     revisions: list[str] = []
@@ -32,7 +32,7 @@ def extract_revisions(text: str) -> list[str]:
         token = parts[0].lower()
         if token in LOG_WORDS or len(token) < 6 or not any(c.isdigit() for c in token):
             continue
-        if re.fullmatch(r"[0-9a-z]+", token):
+        if re.fullmatch(r"[0-9a-z]+(?:_[0-9a-z]+)*", token):
             revisions.append(token)
     return revisions
 
@@ -62,7 +62,9 @@ def self_test() -> int:
     for text, expected_ok in cases:
         ok, _ = verify(text, "a3b4c5d6e7f8")
         assert ok is expected_ok, f"unexpected result for {text!r}"
-    print(f"self-test passed: {len(cases)} cases")
+    ok_u, _ = verify("INFO Context\n20261129_03_bk_rem (head)\n", "20261129_03_bk_rem")
+    assert ok_u is True, "unexpected result for underscore revision id"
+    print(f"self-test passed: {len(cases) + 1} cases")
     return 0
 
 
