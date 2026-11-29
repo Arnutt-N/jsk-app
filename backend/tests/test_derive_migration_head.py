@@ -1,9 +1,9 @@
 from pathlib import Path
 
 import pytest
+
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-
 from scripts.derive_migration_head import find_head, revision_graph
 
 

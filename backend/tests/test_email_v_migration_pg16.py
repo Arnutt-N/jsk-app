@@ -7,13 +7,13 @@ import uuid
 from pathlib import Path
 
 import pytest
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from app.core.config import settings
 from app.core.email import EMAIL_WHITESPACE_SQL, email_matches, normalize_email
 from app.models.broadcast import Broadcast  # noqa: F401
