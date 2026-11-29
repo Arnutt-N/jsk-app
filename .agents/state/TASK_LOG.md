@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 354 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 355 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-11-29 13:03 — claude_code (claude-fable-5 / anthropic) — completed
+
+Closed all 25 findings from project-log-md/codex/jskapp-codebase-review-20261128.md across 4 merged PRs (#384 3d134a0, #385 4c1e174, #386 cb6ad54, #387 97effe4). Backend: webhook recovery rehydrates real SDK events + claim lease split + terminal error marker + durable webhook_effects with crash-safe replay + reply-UNKNOWN pre-record; booking DATE filters, atomic settings, reminder attempt-id LINE retry key, citizen-cancel lease release + final status/time/lease gate; broadcast schedule-time content snapshot; password-reset lock order; email whitespace policy; dashboard 12-month window; batched live-chat unread; broadcast list projection. Frontend: broadcast retry reconciliation, latest-request guards, location error/retry. Added migrations n5o6p7q8r9s0, o6p7q8r9s0t1, p7q8r9s0t1u2, u1u2v3w4x5y6 (local DB at head). Full backend suite 1927 passed 0 failed; CI green on all 4 PRs. main=97effe4 synced.
+
+- Checkpoint: `.agents/state/checkpoints/handover-claude_code-20261129-1303.json`
+- Summary: `project-log-md/claude_code/session-summary-20261129-1303.md`
+
+---
 
 ### 2026-11-28 17:57 — claude_code (claude-fable-5 / anthropic) — completed
 
