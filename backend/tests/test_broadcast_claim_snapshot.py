@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from linebot.v3.messaging import TextMessage
 
 from app.models.broadcast import BroadcastStatus, BroadcastType
 from app.services.broadcast_service import BroadcastClaimConflict, BroadcastService
@@ -138,3 +139,94 @@ async def test_payload_is_built_once_before_the_claim_and_reused():
 
     assert build.await_count == 1
     assert send.await_args.args[2] is built
+
+
+def _snapshot_broadcast(version, snapshot):
+    bc = _broadcast(version)
+    bc.scheduled_content_snapshot = snapshot
+    return bc
+
+
+@pytest.mark.asyncio
+async def test_schedule_stores_a_content_snapshot():
+    svc = BroadcastService()
+    db = AsyncMock()
+    captured = {}
+
+    async def _execute(stmt):
+        compiled = stmt.compile()
+        captured["sql"] = str(compiled)
+        captured["params"] = list(compiled.params.values())
+        return SimpleNamespace(rowcount=1)
+
+    db.execute.side_effect = _execute
+    db.refresh = AsyncMock()
+
+    with patch.object(svc, "_build_messages", new=AsyncMock(return_value=[TextMessage(text="msg")])) as build:
+        await svc.schedule_broadcast(
+            db, _broadcast(1), scheduled_at=__import__("datetime").datetime(
+                2030, 1, 1, tzinfo=__import__("datetime").timezone.utc
+            )
+        )
+
+    build.assert_awaited_once()
+    assert "scheduled_content_snapshot" in captured["sql"]
+    assert [{"type": "text", "text": "msg"}] in captured["params"]
+
+
+@pytest.mark.asyncio
+async def test_scheduled_send_replays_the_snapshot_not_a_rebuild():
+    svc = BroadcastService()
+    db = AsyncMock()
+    db.execute.return_value.rowcount = 1
+    scheduled = _snapshot_broadcast(1, [{"type": "text", "text": "approved"}])
+    current = _snapshot_broadcast(1, [{"type": "text", "text": "approved"}])
+    current.status = BroadcastStatus.SENDING
+    current.send_lease_owner = "1"
+
+    with (
+        patch.object(svc, "_build_messages", new=AsyncMock(return_value=["rebuilt"])) as build,
+        patch.object(svc, "get_broadcast", new=AsyncMock(return_value=current)),
+        patch.object(svc, "_send_chunk", new=AsyncMock(return_value="accepted")) as send,
+        patch.object(svc, "_finalize", new=AsyncMock()),
+    ):
+        await svc.send_broadcast(db, scheduled)
+
+    build.assert_not_awaited()
+    sent = send.await_args.args[2]
+    assert len(sent) == 1
+    assert sent[0].text == "approved"
+
+
+@pytest.mark.asyncio
+async def test_draft_send_without_a_snapshot_still_builds():
+    svc = BroadcastService()
+    db = AsyncMock()
+    db.execute.return_value.rowcount = 1
+    draft = _broadcast(1)
+    draft.scheduled_content_snapshot = None
+    current = _broadcast(1)
+    current.status = BroadcastStatus.SENDING
+    current.send_lease_owner = "1"
+
+    with (
+        patch.object(svc, "_build_messages", new=AsyncMock(return_value=["built"])) as build,
+        patch.object(svc, "get_broadcast", new=AsyncMock(return_value=current)),
+        patch.object(svc, "_send_chunk", new=AsyncMock(return_value="accepted")),
+        patch.object(svc, "_finalize", new=AsyncMock()),
+    ):
+        await svc.send_broadcast(db, draft)
+
+    build.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancel_clears_the_snapshot():
+    svc = BroadcastService()
+    db = AsyncMock()
+    db.execute.return_value.rowcount = 1
+    bc = _snapshot_broadcast(1, [{"type": "text", "text": "x"}])
+
+    await svc.cancel_broadcast(db, bc)
+
+    assert bc.scheduled_content_snapshot is None
