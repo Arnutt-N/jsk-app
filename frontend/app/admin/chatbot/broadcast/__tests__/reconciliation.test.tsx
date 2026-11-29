@@ -135,4 +135,74 @@ describe('BroadcastCreatePage reconciliation after a lost response', () => {
     expect(stored).toMatchObject({ id: 7, status: 'sending' });
     expect(await screen.findByText(/สถานะล่าสุด/)).toBeInTheDocument();
   });
+
+  it('recognizes a schedule that already progressed to completed when scheduled_at matches', async () => {
+    let stored: Campaign | null = null;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target === '/api/v1/admin/broadcasts' && init?.method === 'POST') {
+        return jsonResponse({ id: 8, status: 'draft', scheduled_at: null }, 201);
+      }
+      if (target === '/api/v1/admin/broadcasts/8/schedule') {
+        const body = JSON.parse(String(init?.body));
+        stored = { id: 8, status: 'completed', scheduled_at: body.scheduled_at };
+        throw new TypeError('response lost after background execution');
+      }
+      if (target === '/api/v1/admin/broadcasts/8') {
+        return jsonResponse(stored);
+      }
+      throw new Error(`unexpected request ${target}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <ToastProvider>
+        <BroadcastCreatePage />
+      </ToastProvider>,
+    );
+    const user = userEvent.setup();
+    await walkToReview(user);
+
+    fireEvent.change(screen.getByLabelText('วันที่ตั้งเวลาส่ง'), { target: { value: '2026-12-01' } });
+    fireEvent.change(screen.getByLabelText('เวลาที่ต้องการส่ง'), { target: { value: '10:00' } });
+    await user.click(screen.getByRole('button', { name: 'ตั้งเวลาส่ง' }));
+
+    await waitFor(() =>
+      expect(routerMock.push).toHaveBeenCalledWith('/admin/chatbot/broadcast'),
+    );
+    expect(await screen.findByText(/ตั้งเวลาส่งแล้ว และระบบเริ่มดำเนินการแล้ว/)).toBeInTheDocument();
+  });
+
+  it('does not treat a scheduled or cancelled campaign as an immediate send success', async () => {
+    for (const staleStatus of ['scheduled', 'cancelled']) {
+      routerMock.push.mockClear();
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        const target = String(url);
+        if (target === '/api/v1/admin/broadcasts' && init?.method === 'POST') {
+          return jsonResponse({ id: 9, status: 'draft', scheduled_at: null }, 201);
+        }
+        if (target === '/api/v1/admin/broadcasts/9/send') {
+          return jsonResponse({ detail: 'send conflict' }, 409);
+        }
+        if (target === '/api/v1/admin/broadcasts/9') {
+          return jsonResponse({ id: 9, status: staleStatus, scheduled_at: '2026-12-01T03:00:00Z' });
+        }
+        throw new Error(`unexpected request ${target}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { unmount } = render(
+        <ToastProvider>
+          <BroadcastCreatePage />
+        </ToastProvider>,
+      );
+      const user = userEvent.setup();
+      await walkToReview(user);
+      await user.click(screen.getByRole('button', { name: 'ส่งเลย' }));
+
+      expect(await screen.findByText(/ไม่สามารถส่งทันทีได้/)).toBeInTheDocument();
+      expect(routerMock.push).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
 });

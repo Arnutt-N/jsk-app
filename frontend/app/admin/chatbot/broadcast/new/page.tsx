@@ -25,6 +25,13 @@ import { DateTimePickerTH } from '@/components/ui/DateTimePickerTH';
 import { isoToHM } from '@/lib/utils';
 import { logger } from '@/lib/logger';
 import { LINE_MAX_TEXT_UTF16_UNITS, validateAndBuildBroadcastContent } from './validation';
+import {
+    type CampaignState,
+    type ReconciledAction,
+    buildReconciledToast,
+    reconcileScheduleResult,
+    reconcileSendResult,
+} from './reconcile';
 
 type MessageType = 'text' | 'image' | 'flex' | 'object_ref';
 
@@ -48,28 +55,6 @@ const TYPE_OPTIONS: { type: MessageType; label: string; desc: string; icon: Reac
     { type: 'flex', label: 'Flex Message', desc: 'ส่ง Flex Message ด้วย JSON', icon: <Code2 className="w-8 h-8" /> },
     { type: 'object_ref', label: 'Reply Object', desc: 'ใช้ template ที่มีอยู่แล้ว', icon: <Package className="w-8 h-8" /> },
 ];
-
-interface CampaignState {
-    id: number;
-    status: string;
-    scheduled_at: string | null;
-}
-
-const STATUS_LABELS: Record<string, string> = {
-    draft: 'แบบร่าง',
-    scheduled: 'ตั้งเวลาแล้ว',
-    sending: 'กำลังส่ง',
-    completed: 'ส่งแล้ว',
-    failed: 'ล้มเหลว',
-    cancelled: 'ยกเลิก',
-    unknown: 'ผลส่งไม่แน่นอน',
-    invalid: 'ข้อมูลไม่ถูกต้อง',
-};
-
-const statusLabel = (status: string) => STATUS_LABELS[status] ?? status;
-
-const sameInstant = (stored: string | null, requested: string) =>
-    stored !== null && new Date(stored).getTime() === new Date(requested).getTime();
 
 async function readErrorDetail(res: Response, fallback: string): Promise<string> {
     const body = await res.json().catch(() => ({}));
@@ -199,7 +184,7 @@ export default function BroadcastCreatePage() {
     const scheduleCampaign = async (
         id: number,
         scheduledAt: string,
-    ): Promise<{ campaign: CampaignState; reconciled: boolean }> => {
+    ): Promise<ReconciledAction> => {
         let failure: unknown;
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${id}/schedule`, {
@@ -209,7 +194,7 @@ export default function BroadcastCreatePage() {
             });
             if (res.ok) {
                 try {
-                    return { campaign: await res.json(), reconciled: false };
+                    return { outcome: 'scheduled', campaign: await res.json(), reconciled: false };
                 } catch (err) {
                     failure = err;
                 }
@@ -219,27 +204,19 @@ export default function BroadcastCreatePage() {
         } catch (err) {
             failure = err;
         }
-        // A lost response and a rejection after the server already scheduled
-        // both end here: read the stored campaign instead of guessing.
         const stored = await loadCampaign(id);
-        if (stored.status === 'scheduled' && sameInstant(stored.scheduled_at, scheduledAt)) {
-            return { campaign: stored, reconciled: true };
-        }
-        if (stored.status !== 'draft') {
-            throw new Error(`สถานะล่าสุด: ${statusLabel(stored.status)}`);
-        }
-        throw failure instanceof Error ? failure : new Error('ตั้งเวลาไม่สำเร็จ');
+        return reconcileScheduleResult(stored, scheduledAt, failure);
     };
 
     const sendCampaign = async (
         id: number,
-    ): Promise<{ campaign: CampaignState; reconciled: boolean }> => {
+    ): Promise<ReconciledAction> => {
         let failure: unknown;
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${id}/send`, { method: 'POST' });
             if (res.ok) {
                 try {
-                    return { campaign: await res.json(), reconciled: false };
+                    return { outcome: 'sent_progressed', campaign: await res.json(), reconciled: false };
                 } catch (err) {
                     failure = err;
                 }
@@ -249,19 +226,12 @@ export default function BroadcastCreatePage() {
         } catch (err) {
             failure = err;
         }
-        // Any status past draft means a send was already accepted.
         const stored = await loadCampaign(id);
-        if (stored.status !== 'draft') return { campaign: stored, reconciled: true };
-        throw failure instanceof Error ? failure : new Error('Failed to send');
+        return reconcileSendResult(stored, failure);
     };
 
-    const notifyStoredStatus = (status: string) => {
-        const variant = status === 'failed' || status === 'invalid'
-            ? 'error'
-            : status === 'unknown'
-                ? 'warning'
-                : 'success';
-        toast({ variant, title: 'ดำเนินการแล้ว', description: `สถานะล่าสุด: ${statusLabel(status)}` });
+    const notifyReconciled = (action: ReconciledAction) => {
+        toast(buildReconciledToast(action));
     };
 
     const handleDryRun = async () => {
@@ -335,8 +305,8 @@ export default function BroadcastCreatePage() {
         setSaving(true);
         try {
             const created = await createCampaign(buildCreateBody());
-            const { campaign, reconciled } = await sendCampaign(created.id);
-            if (reconciled) notifyStoredStatus(campaign.status);
+            const result = await sendCampaign(created.id);
+            if (result.reconciled) notifyReconciled(result);
             router.push('/admin/chatbot/broadcast');
         } catch (err: unknown) {
             logger.error(err);
@@ -355,8 +325,8 @@ export default function BroadcastCreatePage() {
         setSaving(true);
         try {
             const created = await createCampaign(buildCreateBody());
-            const { campaign, reconciled } = await scheduleCampaign(created.id, scheduledAtIso);
-            if (reconciled) notifyStoredStatus(campaign.status);
+            const result = await scheduleCampaign(created.id, scheduledAtIso);
+            if (result.reconciled) notifyReconciled(result);
             router.push('/admin/chatbot/broadcast');
         } catch (err) {
             logger.error(err);

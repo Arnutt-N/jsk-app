@@ -95,5 +95,8 @@ graphify-out-fe/
 # vite cache from running vitest with --root .
 .vite/
 
-# Agent session logs — local handoff artifacts, not source
+# Agent session logs - local handoff artifacts, not source
 project-log-md/
+
+# E2E fixture cleanup ledgers
+.e2e-artifacts/

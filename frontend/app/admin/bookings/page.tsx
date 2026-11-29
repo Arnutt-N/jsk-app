@@ -12,6 +12,7 @@ import { CalendarDays, BellRing, ChevronLeft, ChevronRight, LayoutList, Pencil, 
 import { ViewerHide, useIsViewer } from '@/components/admin/ViewerHide';
 import { logger } from '@/lib/logger'
 import { formatThaiDate } from '@/lib/format-date'
+import { type CapturedQueryScope, shouldApplyQueryRefresh } from '@/lib/query-epoch'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { AssignModal } from '@/components/admin/AssignModal'
 import { DatePresetFilter } from '@/components/admin/DatePresetFilter'
@@ -97,6 +98,18 @@ export default function AdminBookingsPage() {
   const [editing, setEditing] = useState<Booking | null>(null)
 
   const requestRef = useRef(0)
+  const activeQueryKey = JSON.stringify({
+    startDate: dateParams.start_date ?? null,
+    endDate: dateParams.end_date ?? null,
+    statusFilter,
+    serviceTypeFilter,
+    search: debouncedSearch.trim(),
+    unassignedOnly,
+    page,
+  })
+  const queryEpochRef = useRef(0)
+  const queryScopeRef = useRef<CapturedQueryScope>({ epoch: 0, key: activeQueryKey })
+  const latestLoadRef = useRef<() => Promise<void>>(async () => {})
 
   const load = useCallback(async () => {
     // The newest call owns the rows, error and loading indicator; older
@@ -143,12 +156,17 @@ export default function AdminBookingsPage() {
   }, [search])
 
   useEffect(() => {
+    latestLoadRef.current = load
+    queryScopeRef.current = { epoch: queryEpochRef.current, key: activeQueryKey }
     const run = async () => {
       await load()
     }
     void run()
-    return () => { requestRef.current += 1 }
-  }, [load])
+    return () => {
+      requestRef.current += 1
+      queryEpochRef.current += 1
+    }
+  }, [load, activeQueryKey])
 
   useEffect(() => {
     const loadSettings = async () => {
@@ -618,7 +636,14 @@ export default function AdminBookingsPage() {
           initialDate={customStart && customStart === customEnd ? customStart : ''}
           emailEnabled={emailEnabled}
           onClose={() => setWalkinOpen(false)}
-          onCreated={() => void load()}
+          onCreated={() => {
+            const capturedScope = { ...queryScopeRef.current }
+            if (shouldApplyQueryRefresh(queryScopeRef.current, capturedScope)) {
+              void load()
+            } else {
+              void latestLoadRef.current()
+            }
+          }}
         />
       )}
       <EditContactDialog
@@ -668,14 +693,18 @@ export default function AdminBookingsPage() {
       {assignEnabled && assigning !== null && (
         <AssignModal
           isOpen
-          onClose={() => setAssigning(null)}
+          onClose={() => {
+            if (updatingId === null) setAssigning(null)
+          }}
           onAssign={(staffId) => handleAssign(assigning.id, staffId)}
           currentAssigneeId={assigning.assigned_staff_id ?? undefined}
         />
       )}
       <ConfirmDialog
         isOpen={unassigning !== null}
-        onClose={() => setUnassigning(null)}
+        onClose={() => {
+          if (updatingId === null) setUnassigning(null)
+        }}
         onConfirm={() => {
           if (unassigning) void handleUnassign(unassigning)
         }}

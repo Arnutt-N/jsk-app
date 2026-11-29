@@ -41,6 +41,8 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 1,
   fullyParallel: false,
 
+  // Local runs omit E2E_RUN_ID unless passed; default partitions artifacts safely.
+  globalTeardown: require.resolve('./e2e/global-teardown'),
   reporter: process.env.CI
     ? [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]]
     : [['list']],
