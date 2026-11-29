@@ -37,8 +37,13 @@ def counting_settings(monkeypatch):
 
 @pytest.fixture
 def cold_cache(monkeypatch):
+    async def _no_remote_version():
+        return None
+
     monkeypatch.setattr(booking_settings, "_cached_config", None)
     monkeypatch.setattr(booking_settings, "_cached_at", 0.0)
+    monkeypatch.setattr(booking_settings, "_cached_version", None)
+    monkeypatch.setattr(booking_settings.booking_config_cache, "get_remote_version", _no_remote_version)
     return booking_settings
 
 
