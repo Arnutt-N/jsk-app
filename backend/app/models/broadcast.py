@@ -1,6 +1,6 @@
 from enum import Enum
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy import Enum as SQLAlchemyEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
@@ -62,6 +62,15 @@ class Broadcast(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     creator = relationship("User", foreign_keys=[created_by])
+
+    __table_args__ = (
+        Index(
+            "ix_broadcasts_scheduled_due",
+            "scheduled_at",
+            "id",
+            postgresql_where=text("status = 'SCHEDULED' AND scheduled_at IS NOT NULL"),
+        ),
+    )
 
 
 class BroadcastSendAttempt(Base):

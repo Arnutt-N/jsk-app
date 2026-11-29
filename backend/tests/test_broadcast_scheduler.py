@@ -44,7 +44,7 @@ async def test_process_due_sends_and_writes_system_audit_log():
     with patch.object(
         broadcast_scheduler.broadcast_service,
         "get_due_scheduled",
-        new=AsyncMock(return_value=[bc]),
+        new=AsyncMock(return_value=[bc.id]),
     ), patch.object(
         broadcast_scheduler.broadcast_service,
         "get_broadcast",
@@ -78,7 +78,7 @@ async def test_process_due_send_failure_does_not_propagate():
     with patch.object(
         broadcast_scheduler.broadcast_service,
         "get_due_scheduled",
-        new=AsyncMock(return_value=[bc]),
+        new=AsyncMock(return_value=[bc.id]),
     ), patch.object(
         broadcast_scheduler.broadcast_service,
         "send_broadcast",
@@ -111,7 +111,7 @@ async def test_process_due_continues_after_one_failure():
     with patch.object(
         broadcast_scheduler.broadcast_service,
         "get_due_scheduled",
-        new=AsyncMock(return_value=[bad, good]),
+        new=AsyncMock(return_value=[bad.id, good.id]),
     ), patch.object(
         broadcast_scheduler.broadcast_service,
         "get_broadcast",

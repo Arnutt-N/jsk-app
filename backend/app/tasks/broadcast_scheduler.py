@@ -47,11 +47,8 @@ async def _process_due_broadcasts(db: AsyncSession):
 
     logger.info("Scheduler found %s due broadcast(s)", len(due))
 
-    # Snapshot plain IDs before any per-item rollback. Session.rollback()
-    # expires ORM objects even with expire_on_commit=False, so later
-    # `broadcast.id` reads would trigger an async lazy load (MissingGreenlet)
-    # and abandon the rest of the batch.
-    broadcast_ids = [broadcast.id for broadcast in due]
+    # Plain IDs survive per-item rollback without triggering async lazy loads.
+    broadcast_ids = [b.id if hasattr(b, "id") else int(b) for b in due]
 
     for broadcast_id in broadcast_ids:
         try:

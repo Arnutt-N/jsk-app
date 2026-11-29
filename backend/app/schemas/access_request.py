@@ -3,6 +3,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.email import normalize_email
 from app.core.security import assert_bcrypt_compatible
 from app.models.access_request import AccessRequestStatus
 from app.models.user import UserRole
@@ -18,9 +19,10 @@ class AccessRequestCreate(BaseModel):
     @field_validator("email")
     @classmethod
     def _check_email_format(cls, v: Optional[str]) -> Optional[str]:
-        if v is not None and not _EMAIL_RE.match(v):
+        normalized = normalize_email(v)
+        if normalized is not None and not _EMAIL_RE.match(normalized):
             raise ValueError("รูปแบบอีเมลไม่ถูกต้อง")
-        return v
+        return normalized
     phone_number: Optional[str] = Field(None, max_length=30)
     requested_role: UserRole = UserRole.AGENT
     reason: Optional[str] = Field(None, max_length=1000)
@@ -41,7 +43,7 @@ class AccessRequestCreate(BaseModel):
             raise ValueError("ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร")
         return v
 
-    @field_validator("email", "phone_number", "reason")
+    @field_validator("phone_number", "reason")
     @classmethod
     def _strip_optional(cls, v: Optional[str]) -> Optional[str]:
         if v is None:

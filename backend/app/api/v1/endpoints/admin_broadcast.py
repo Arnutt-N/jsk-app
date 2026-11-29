@@ -1,5 +1,4 @@
 from datetime import date, datetime
-from types import SimpleNamespace
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -55,6 +54,7 @@ class BroadcastDryRunResponse(BaseModel):
     message_type: str
     estimated_recipients: Optional[int] = None  # None = ผู้ติดตามทั้งหมด
     messages_valid: bool
+    validation_error: Optional[str] = None
 
 
 class BroadcastUpdate(BaseModel):
@@ -195,15 +195,17 @@ async def create_broadcast(
     current_admin: User = Depends(require_permission(KEY_MANAGE_BROADCAST)),
 ):
     if payload.dry_run:
-        # dry-run preview: no DB write, no audit, no provider call.
-        # _build_messages() expects a Broadcast ORM row (broadcast_service.py
-        # :111) — SimpleNamespace with the 4 fields it touches (id only used
-        # in an OBJECT_REF log warning; id=0 is safe).
-        preview = SimpleNamespace(
-            id=0, title=payload.title,
-            message_type=payload.message_type, content=payload.content,
-        )
-        messages = await broadcast_service._build_messages(preview, db)
+        validation_error = None
+        messages = []
+        try:
+            messages = await broadcast_service.validate_draft_payload(
+                db,
+                title=payload.title,
+                message_type=payload.message_type,
+                content=payload.content,
+            )
+        except BroadcastValidationError as exc:
+            validation_error = str(exc)
         estimated = None
         if payload.target_audience != "all":
             estimated = len((payload.target_filter or {}).get("user_ids", []))
@@ -216,7 +218,8 @@ async def create_broadcast(
                 title=payload.title,
                 message_type=payload.message_type.value,
                 estimated_recipients=estimated,
-                messages_valid=bool(messages),
+                messages_valid=bool(messages) and validation_error is None,
+                validation_error=validation_error,
             ).model_dump(mode="json"),
         )
 
@@ -225,6 +228,16 @@ async def create_broadcast(
         existing = await _find_by_operation_id(db, payload.operation_id)
         if existing is not None:
             return BroadcastResponse.model_validate(_replay_broadcast(existing, payload, current_admin.id))
+
+    try:
+        await broadcast_service.validate_draft_payload(
+            db,
+            title=payload.title,
+            message_type=payload.message_type,
+            content=payload.content,
+        )
+    except BroadcastValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # NOTE: broadcast_service commits internally (shared service, out of this
     # PRD's touch scope) -- the audit row below is a second, immediately-
@@ -307,6 +320,16 @@ async def update_broadcast(
         raise HTTPException(status_code=400, detail="Can only update drafts")
 
     update_data = payload.model_dump(exclude_unset=True)
+    if "message_type" in update_data or "content" in update_data or "title" in update_data:
+        try:
+            await broadcast_service.validate_draft_payload(
+                db,
+                title=update_data.get("title", broadcast.title),
+                message_type=update_data.get("message_type", broadcast.message_type),
+                content=update_data.get("content", broadcast.content),
+            )
+        except BroadcastValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         broadcast = await broadcast_service.update_broadcast(db, broadcast, **update_data)
     except BroadcastClaimConflict as e:

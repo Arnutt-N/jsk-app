@@ -6,7 +6,7 @@ from typing import NoReturn, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
@@ -19,7 +19,7 @@ from app.core.cookie_auth import (
     issue_csrf_token,
     set_auth_cookies,
 )
-from app.core.email import normalize_email
+from app.core.email import email_matches, normalize_email
 from app.core.rate_limiter import SlidingWindowLimiter
 from app.core.redis_client import redis_client
 from app.core.security import (
@@ -172,7 +172,7 @@ async def _find_admin_by_identifier(
     by_email = await db.execute(
         select(User).where(
             User.role.in_(_ADMIN_AUTH_ROLES),
-            func.lower(func.btrim(User.email)) == email,
+            email_matches(User.email, identifier),
         )
     )
     return by_email.scalars().first()
@@ -290,7 +290,7 @@ async def request_access(
     req = AccessRequest(
         display_name=payload.display_name.strip(),
         username=payload.username.strip(),
-        email=payload.email.strip().lower() if payload.email else None,
+        email=normalize_email(payload.email),
         phone_number=payload.phone_number.strip() if payload.phone_number else None,
         requested_role=payload.requested_role,
         reason=payload.reason.strip() if payload.reason else None,

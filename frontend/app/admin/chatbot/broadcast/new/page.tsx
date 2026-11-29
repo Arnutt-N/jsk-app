@@ -24,6 +24,7 @@ import PageHeader from '@/app/admin/components/PageHeader';
 import { DateTimePickerTH } from '@/components/ui/DateTimePickerTH';
 import { isoToHM } from '@/lib/utils';
 import { logger } from '@/lib/logger';
+import { LINE_MAX_TEXT_UTF16_UNITS, validateAndBuildBroadcastContent } from './validation';
 
 type MessageType = 'text' | 'image' | 'flex' | 'object_ref';
 
@@ -105,37 +106,32 @@ export default function BroadcastCreatePage() {
     const operationIdRef = useRef(crypto.randomUUID());
     const createPayloadRef = useRef('');
 
+    const contentCheck = validateAndBuildBroadcastContent({
+        title: draft.title,
+        message_type: draft.message_type,
+        textContent,
+        imageUrl,
+        imagePreviewUrl,
+        flexJson,
+        flexAltText,
+        objectIdRef,
+    });
+
     const canProceed = (): boolean => {
         switch (step) {
             case 0: return !!draft.message_type;
-            case 1: {
-                if (!draft.title.trim()) return false;
-                if (draft.message_type === 'text') return !!textContent.trim();
-                if (draft.message_type === 'image') return !!imageUrl.trim();
-                if (draft.message_type === 'flex') return !!flexJson.trim();
-                if (draft.message_type === 'object_ref') return !!objectIdRef.trim();
-                return false;
-            }
+            case 1: return contentCheck.valid;
             case 2: return true;
-            case 3: return true;
+            case 3: return contentCheck.valid;
             default: return false;
         }
     };
 
     const buildContent = (): Record<string, unknown> => {
-        switch (draft.message_type) {
-            case 'text': return { text: textContent };
-            case 'image': return { original_url: imageUrl, preview_url: imagePreviewUrl || imageUrl };
-            case 'flex': {
-                try {
-                    return { alt_text: flexAltText || draft.title, flex: JSON.parse(flexJson) };
-                } catch {
-                    return { alt_text: flexAltText || draft.title, flex: {} };
-                }
-            }
-            case 'object_ref': return { object_id: objectIdRef.replace(/^\$/, '') };
-            default: return {};
+        if (!contentCheck.valid || !contentCheck.content) {
+            throw new Error(contentCheck.error || 'ข้อมูลข้อความไม่ถูกต้อง');
         }
+        return contentCheck.content;
     };
 
     const buildCreateBody = () => {
@@ -153,7 +149,12 @@ export default function BroadcastCreatePage() {
         return { ...body, operation_id: operationIdRef.current };
     };
 
-    const [preview, setPreview] = useState<{ dry_run: boolean; estimated_recipients: number | null; messages_valid: boolean } | null>(null);
+    const [preview, setPreview] = useState<{
+        dry_run: boolean;
+        estimated_recipients: number | null;
+        messages_valid: boolean;
+        validation_error?: string | null;
+    } | null>(null);
     const [dryRunning, setDryRunning] = useState(false);
 
     const loadCampaign = async (id: number): Promise<CampaignState> => {
@@ -264,12 +265,23 @@ export default function BroadcastCreatePage() {
     };
 
     const handleDryRun = async () => {
+        if (!contentCheck.valid || !contentCheck.content) {
+            const msg = contentCheck.error || 'กรุณาตรวจสอบเนื้อหาแล้วลองใหม่';
+            setPreview({
+                dry_run: true,
+                estimated_recipients: null,
+                messages_valid: false,
+                validation_error: msg,
+            });
+            toast({ variant: 'error', title: 'ข้อมูลข้อความไม่ถูกต้อง', description: msg });
+            return;
+        }
         setDryRunning(true);
         try {
             const body = {
                 title: draft.title,
                 message_type: draft.message_type,
-                content: buildContent(),
+                content: contentCheck.content,
                 target_audience: draft.target_audience,
                 dry_run: true,
             };
@@ -279,7 +291,16 @@ export default function BroadcastCreatePage() {
                 body: JSON.stringify(body),
             });
             if (!res.ok) throw new Error('dry-run failed');
-            setPreview(await res.json());
+            const data = await res.json();
+            setPreview(data);
+            if (!data.messages_valid) {
+                toast({
+                    variant: 'error',
+                    title: 'ข้อความไม่ผ่านเกณฑ์ของ LINE',
+                    description: data.validation_error || 'กรุณาตรวจสอบเนื้อหาแล้วลองใหม่',
+                });
+                return;
+            }
             toast({ variant: 'success', title: 'ทดลองส่งสำเร็จ', description: 'ข้อความถูกต้อง ไม่มีการสร้างงานจริง' });
         } catch (err) {
             logger.error(err);
@@ -290,19 +311,27 @@ export default function BroadcastCreatePage() {
     };
 
     const handleSaveDraft = async () => {
+        if (!contentCheck.valid || preview?.messages_valid === false) {
+            toast({ variant: 'error', title: 'ข้อมูลข้อความไม่ถูกต้อง', description: preview?.validation_error || contentCheck.error || 'กรุณาตรวจสอบเนื้อหา' });
+            return;
+        }
         setSaving(true);
         try {
             const created = await createCampaign(buildCreateBody());
             router.push(`/admin/chatbot/broadcast/${created.id}`);
         } catch (err) {
             logger.error(err);
-            toast({ variant: 'error', title: 'บันทึกไม่สำเร็จ', description: 'กรุณาลองใหม่' });
+            toast({ variant: 'error', title: 'บันทึกไม่สำเร็จ', description: err instanceof Error ? err.message : 'กรุณาลองใหม่' });
         } finally {
             setSaving(false);
         }
     };
 
     const handleSaveAndSend = async () => {
+        if (!contentCheck.valid || preview?.messages_valid === false) {
+            toast({ variant: 'error', title: 'ข้อมูลข้อความไม่ถูกต้อง', description: preview?.validation_error || contentCheck.error || 'กรุณาตรวจสอบเนื้อหา' });
+            return;
+        }
         setSaving(true);
         try {
             const created = await createCampaign(buildCreateBody());
@@ -318,6 +347,10 @@ export default function BroadcastCreatePage() {
     };
 
     const handleSaveAndSchedule = async () => {
+        if (!contentCheck.valid || preview?.messages_valid === false) {
+            toast({ variant: 'error', title: 'ข้อมูลข้อความไม่ถูกต้อง', description: preview?.validation_error || contentCheck.error || 'กรุณาตรวจสอบเนื้อหา' });
+            return;
+        }
         if (!scheduledAtIso) { toast({ variant: 'warning', title: 'กรุณาเลือกวันและเวลาที่ต้องการส่ง' }); return; }
         setSaving(true);
         try {
@@ -408,7 +441,7 @@ export default function BroadcastCreatePage() {
                                 <label className="block text-sm font-medium text-text-secondary mb-1.5">ชื่อแคมเปญ *</label>
                                 <Input
                                     value={draft.title}
-                                    onChange={(e) => setDraft(d => ({ ...d, title: e.target.value }))}
+                                    onChange={(e) => { setDraft(d => ({ ...d, title: e.target.value })); setPreview(null); }}
                                     placeholder="เช่น แจ้งข่าวสารประจำเดือน"
                                 />
                             </div>
@@ -418,11 +451,16 @@ export default function BroadcastCreatePage() {
                                     <label className="block text-sm font-medium text-text-secondary mb-1.5">เนื้อหาข้อความ *</label>
                                     <Textarea
                                         value={textContent}
-                                        onChange={(e) => setTextContent(e.target.value)}
+                                        onChange={(e) => { setTextContent(e.target.value); setPreview(null); }}
                                         placeholder="พิมพ์ข้อความที่ต้องการส่ง..."
                                         size="lg"
                                     />
-                                    <p className="text-xs text-text-tertiary mt-1">{textContent.length} / 5000 ตัวอักษร</p>
+                                    <p className={`text-xs mt-1 ${textContent.length > LINE_MAX_TEXT_UTF16_UNITS ? 'text-red-500' : 'text-text-tertiary'}`}>
+                                        {textContent.length} / {LINE_MAX_TEXT_UTF16_UNITS} หน่วยอักขระ (UTF-16)
+                                    </p>
+                                    {textContent.length > LINE_MAX_TEXT_UTF16_UNITS && contentCheck.error && (
+                                        <p className="text-xs text-red-500 mt-1">{contentCheck.error}</p>
+                                    )}
                                 </div>
                             )}
 
@@ -432,7 +470,7 @@ export default function BroadcastCreatePage() {
                                         <label className="block text-sm font-medium text-text-secondary mb-1.5">URL รูปภาพ (HTTPS) *</label>
                                         <Input
                                             value={imageUrl}
-                                            onChange={(e) => setImageUrl(e.target.value)}
+                                            onChange={(e) => { setImageUrl(e.target.value); setPreview(null); }}
                                             placeholder="https://example.com/image.jpg"
                                         />
                                     </div>
@@ -440,10 +478,13 @@ export default function BroadcastCreatePage() {
                                         <label className="block text-sm font-medium text-text-secondary mb-1.5">URL รูปภาพตัวอย่าง (ไม่บังคับ)</label>
                                         <Input
                                             value={imagePreviewUrl}
-                                            onChange={(e) => setImagePreviewUrl(e.target.value)}
+                                            onChange={(e) => { setImagePreviewUrl(e.target.value); setPreview(null); }}
                                             placeholder="https://example.com/preview.jpg"
                                         />
                                     </div>
+                                    {(imageUrl || imagePreviewUrl) && !contentCheck.valid && contentCheck.error && (
+                                        <p className="text-xs text-red-500">{contentCheck.error}</p>
+                                    )}
                                     {imageUrl && (
                                         <div className="mt-4">
                                             <p className="text-xs text-text-tertiary mb-2">ตัวอย่าง:</p>
@@ -460,7 +501,7 @@ export default function BroadcastCreatePage() {
                                         <label className="block text-sm font-medium text-text-secondary mb-1.5">Reply Object ID *</label>
                                         <Input
                                             value={objectIdRef}
-                                            onChange={(e) => setObjectIdRef(e.target.value)}
+                                            onChange={(e) => { setObjectIdRef(e.target.value); setPreview(null); }}
                                             placeholder="flex_welcome (ไม่ต้องใส่ $)"
                                         />
                                         <p className="text-xs text-text-tertiary mt-1">ใส่ object_id ของ reply object ที่ต้องการใช้</p>
@@ -474,7 +515,7 @@ export default function BroadcastCreatePage() {
                                         <label className="block text-sm font-medium text-text-secondary mb-1.5">Alt Text</label>
                                         <Input
                                             value={flexAltText}
-                                            onChange={(e) => setFlexAltText(e.target.value)}
+                                            onChange={(e) => { setFlexAltText(e.target.value); setPreview(null); }}
                                             placeholder="ข้อความสำรอง (แสดงเมื่อเปิดดูไม่ได้)"
                                         />
                                     </div>
@@ -482,12 +523,16 @@ export default function BroadcastCreatePage() {
                                         <label className="block text-sm font-medium text-text-secondary mb-1.5">Flex JSON *</label>
                                         <Textarea
                                             value={flexJson}
-                                            onChange={(e) => setFlexJson(e.target.value)}
+                                            onChange={(e) => { setFlexJson(e.target.value); setPreview(null); }}
                                             placeholder='{"type": "bubble", "body": { ... }}'
                                             size="lg"
                                             className="font-mono text-xs"
                                         />
-                                        {flexJson && (() => { try { JSON.parse(flexJson); return <p className="text-xs text-green-600 mt-1">JSON ถูกต้อง</p>; } catch { return <p className="text-xs text-red-500 mt-1">JSON ไม่ถูกต้อง</p>; } })()}
+                                        {(flexJson || flexAltText) && (
+                                            contentCheck.valid
+                                                ? <p className="text-xs text-green-600 mt-1">Flex Payload ถูกต้อง</p>
+                                                : contentCheck.error && <p className="text-xs text-red-500 mt-1">{contentCheck.error}</p>
+                                        )}
                                     </div>
                                 </div>
                             )}
@@ -575,7 +620,6 @@ export default function BroadcastCreatePage() {
                                 </div>
                             </div>
 
-                            {/* Schedule option — shared Thai (พ.ศ.) date + time picker */}
                             <div className="border-t border-gray-100 dark:border-gray-700 pt-6 space-y-4">
                                 <label className="text-xs text-text-tertiary">ตั้งเวลาส่ง (ไม่บังคับ)</label>
                                 <DateTimePickerTH
@@ -596,12 +640,25 @@ export default function BroadcastCreatePage() {
 
                             {/* Dry-run preview */}
                             {preview && (
-                                <div className="rounded-lg border border-brand-200 dark:border-brand-800 bg-brand-50 dark:bg-brand-950/30 p-4 text-sm">
-                                    <p className="font-medium text-brand-700 dark:text-brand-300">ผลทดลองส่ง (dry-run)</p>
+                                <div className={`rounded-lg border p-4 text-sm ${
+                                    preview.messages_valid
+                                        ? 'border-brand-200 dark:border-brand-800 bg-brand-50 dark:bg-brand-950/30'
+                                        : 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30'
+                                }`}>
+                                    <p className={`font-medium ${
+                                        preview.messages_valid
+                                            ? 'text-brand-700 dark:text-brand-300'
+                                            : 'text-red-700 dark:text-red-300'
+                                    }`}>
+                                        ผลทดลองส่ง (dry-run)
+                                    </p>
                                     <ul className="mt-2 space-y-1 text-text-secondary">
-                                        <li>สถานะข้อความ: {preview.messages_valid ? '✓ ถูกต้อง' : '✗ ไม่ถูกต้อง'}</li>
+                                        <li>สถานะข้อความ: {preview.messages_valid ? 'ผ่านการตรวจสอบ' : 'ไม่ผ่านการตรวจสอบ'}</li>
+                                        {preview.validation_error && (
+                                            <li className="text-red-600 dark:text-red-400">{preview.validation_error}</li>
+                                        )}
                                         <li>ผู้รับโดยประมาณ: {preview.estimated_recipients ?? 'ผู้ติดตามทั้งหมด'}</li>
-                                        <li className="text-text-tertiary">ไม่มีการสร้างงานจริง — กด ส่งเลย เพื่อส่งจริง</li>
+                                        <li className="text-text-tertiary">ไม่มีการสร้างงานจริง หากต้องการส่งจริงกรุณากดปุ่มด้านล่าง</li>
                                     </ul>
                                 </div>
                             )}
@@ -611,17 +668,17 @@ export default function BroadcastCreatePage() {
                                 <Button variant="outline" onClick={handleDryRun} disabled={dryRunning || saving} className="gap-2">
                                     {dryRunning ? 'กำลังตรวจสอบ...' : 'ทดลองส่ง'}
                                 </Button>
-                                <Button variant="outline" onClick={handleSaveDraft} disabled={saving} className="gap-2">
+                                <Button variant="outline" onClick={handleSaveDraft} disabled={saving || !contentCheck.valid || preview?.messages_valid === false} className="gap-2">
                                     <FileText className="w-4 h-4" />
                                     {saving ? 'กำลังบันทึก...' : 'บันทึกแบบร่าง'}
                                 </Button>
                                 {scheduleIntent ? (
-                                    <Button onClick={handleSaveAndSchedule} disabled={saving} className="gap-2">
+                                    <Button onClick={handleSaveAndSchedule} disabled={saving || !contentCheck.valid || preview?.messages_valid === false} className="gap-2">
                                         <Clock className="w-4 h-4" />
                                         {saving ? 'กำลังตั้งเวลา...' : 'ตั้งเวลาส่ง'}
                                     </Button>
                                 ) : (
-                                    <Button onClick={handleSaveAndSend} disabled={saving} className="gap-2">
+                                    <Button onClick={handleSaveAndSend} disabled={saving || !contentCheck.valid || preview?.messages_valid === false} className="gap-2">
                                         <Send className="w-4 h-4" />
                                         {saving ? 'กำลังส่ง...' : 'ส่งเลย'}
                                     </Button>
