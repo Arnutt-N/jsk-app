@@ -9,12 +9,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.api.v1.endpoints.webhook import process_webhook_events
-from app.services.outbox import drain_outbox
+from app.services.outbox import drain_outbox, ephemeral, new_outbox, reply
 
 
 @pytest.mark.asyncio
 async def test_drain_returns_zero_when_all_succeed():
-    box = [AsyncMock(), AsyncMock()]
+    box = new_outbox()
+    box.extend([ephemeral(AsyncMock()), ephemeral(AsyncMock())])
 
     failures = await drain_outbox(box)
 
@@ -26,7 +27,8 @@ async def test_drain_returns_failure_count_and_continues():
     first = AsyncMock()
     failing = AsyncMock(side_effect=RuntimeError("boom"))
     last = AsyncMock()
-    box = [first, failing, last]
+    box = new_outbox()
+    box.extend([ephemeral(first), ephemeral(failing), ephemeral(last)])
 
     failures = await drain_outbox(box)  # must not raise
 
@@ -83,7 +85,7 @@ async def test_failed_drain_skips_dedup_marker(monkeypatch, caplog):
         async def boom():
             raise RuntimeError("send down")
 
-        box.append(boom)
+        box.append(reply(boom))
 
     db = AsyncMock()
     db.get = AsyncMock(return_value=None)
@@ -109,7 +111,7 @@ async def test_clean_drain_sets_dedup_marker(monkeypatch, caplog):
     from app.api.v1.endpoints import webhook as webhook_module
 
     async def handle(event, db, box):
-        box.append(AsyncMock())
+        box.append(reply(AsyncMock()))
 
     db = AsyncMock()
     db.get = AsyncMock(return_value=None)

@@ -303,10 +303,6 @@ async def test_command_reply_failure_marks_reply_status_failed(monkeypatch):
             reply_flex=AsyncMock(side_effect=_ApiError(400)),
         ),
     )
-    monkeypatch.setattr(
-        "app.api.v1.endpoints.webhook.drain_outbox",
-        AsyncMock(return_value=1),
-    )
     # Force the tagged path: real drain_outbox_outcomes classifies the failure.
     monkeypatch.setattr(
         "app.api.v1.endpoints.webhook.drain_outbox_outcomes",

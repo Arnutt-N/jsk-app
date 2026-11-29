@@ -31,6 +31,7 @@ export interface Conversation {
   chat_mode: 'BOT' | 'HUMAN';
   session?: Session;
   last_message?: {
+    id?: number;
     content: string;
     created_at: string;
   };

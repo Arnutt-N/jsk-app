@@ -120,6 +120,7 @@ export interface ConversationUpdatePayload {
   session?: Session;
   messages?: Message[];
   last_message?: {
+    id?: number;
     content: string;
     created_at: string;
   };

@@ -8,7 +8,7 @@ import { useLiveChatStore } from '../_store/liveChatStore';
 import { API_BASE } from '../_lib/constants';
 import { mapWsErrorToThai } from '../_lib/wsErrorMessages';
 import { maskLineUserId } from '@/lib/mask';
-import { messagePreview } from './liveChatApi';
+import { isPreviewStale, maxIsoTimestamp, messagePreview } from './liveChatApi';
 
 /**
  * Fail the optimistic message if the WS ack never arrives. Load-bearing magic
@@ -57,6 +57,7 @@ export function useMessageFlow({
   // Pure ref-sync (no setState) keeps React-Compiler's set-state-in-effect happy.
   const messages = useLiveChatStore((s) => s.messages);
   const messagesRef = useRef<Message[]>([]);
+  const seenIdsRef = useRef<Set<number>>(new Set());
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
@@ -74,37 +75,49 @@ export function useMessageFlow({
   }, []);
 
   const handleNewMessage = useCallback((message: Message) => {
-    // Immediately update the sidebar's last_message so the 'recent' sort
-    // reflects new activity without waiting for the conversation_update event.
-    const list = getStore().conversations;
+    const store = getStore();
+    const matchedPendingOptimistic = Boolean(
+      message.temp_id && store.pendingMessages.has(message.temp_id),
+    );
+    const alreadySeenById = message.id > 0 && (
+      seenIdsRef.current.has(message.id)
+      || store.httpKnownMessageIds.has(message.id)
+    );
+    if (message.id > 0) {
+      seenIdsRef.current.add(message.id);
+    }
+
+    if (alreadySeenById && !matchedPendingOptimistic) {
+      return;
+    }
+
+    const list = store.conversations;
     const idx = list.findIndex((c) => c.line_user_id === message.line_user_id);
-    if (idx >= 0) {
+    const existingConv = idx >= 0 ? list[idx] : undefined;
+    const incomingPreview = {
+      id: message.id > 0 ? message.id : undefined,
+      content: messagePreview(message.content, message.message_type),
+      created_at: message.created_at,
+    };
+    const staleForSidebar = isPreviewStale(existingConv?.last_message, incomingPreview);
+
+    if (idx >= 0 && !staleForSidebar) {
       const next = [...list];
       next[idx] = {
         ...next[idx],
-        last_message: {
-          content: messagePreview(message.content, message.message_type),
-          created_at: message.created_at,
-        },
+        last_message: incomingPreview,
         last_user_activity_at: message.direction === 'INCOMING'
-          ? message.created_at
+          ? maxIsoTimestamp(next[idx].last_user_activity_at, message.created_at)
           : next[idx].last_user_activity_at,
       };
       getStore().setConversations(next);
     }
 
     if (message.direction === 'INCOMING') {
-      // Resolve the conversation once (for the mute flag + display name). A
-      // muted conversation gets neither the sound nor the toast.
-      const conversation = getStore().conversations.find(
-        (c) => c.line_user_id === message.line_user_id,
-      );
+      const conversation = existingConv;
       const isMuted = conversation?.is_muted === true;
       if (!isMuted) {
         playNotification();
-        // Fire toast if not viewing this conversation. Resolve the customer's
-        // display name from the live store snapshot (operator_name is wrong on an
-        // INCOMING message); carry lineUserId so the toast can open the room.
         if (message.line_user_id !== selectedIdRef.current) {
           getStore().addNotification({
             title: conversation?.display_name || 'ข้อความใหม่',
@@ -116,17 +129,12 @@ export function useMessageFlow({
         }
       }
     }
+
     if (message.line_user_id !== selectedIdRef.current) return;
-    const currentMessages = messagesRef.current;
-    const exists = currentMessages.some((m) => m.id === message.id || (message.temp_id && m.temp_id === message.temp_id));
-    if (exists) {
-      const next = currentMessages.map((m) => ((m.temp_id && m.temp_id === message.temp_id) ? message : m));
-      getStore().setMessages(next);
+    getStore().upsertOrderedRoomMessage(message);
+    if (!staleForSidebar) {
       acknowledgeVisibleIncoming(message);
-      return;
     }
-    getStore().addMessage(message);
-    acknowledgeVisibleIncoming(message);
   }, [acknowledgeVisibleIncoming, playNotification, selectedIdRef]);
 
   const handleMessageSent = useCallback((message: Message) => {

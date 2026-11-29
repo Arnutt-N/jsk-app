@@ -8,7 +8,8 @@ import pytest
 from app.api.v1.endpoints import webhook as webhook_module
 from app.api.v1.endpoints.webhook import line_webhook, process_webhook_events
 from app.models.webhook_event import ReplyDeliveryStatus, WebhookEvent
-from app.services.outbox import other, reply
+from app.services.delivery_outcome import DeliveryOutcome
+from app.services.outbox import OutboxKind, ephemeral, reply
 
 
 def _event(event_id="evt-f09", text="สวัสดี"):
@@ -150,7 +151,7 @@ async def test_redelivery_after_reply_failure_skips_inbound_and_records_failure(
     failing_send = AsyncMock(side_effect=RuntimeError("LINE down"))
 
     def handle_with_failed_send(event, db, box):
-        box.append(failing_send)
+        box.append(reply(failing_send))
         return handle(event, db, box)
 
     async def drain(box):
@@ -158,12 +159,12 @@ async def test_redelivery_after_reply_failure_skips_inbound_and_records_failure(
             await box[0]()
         except RuntimeError:
             pass
-        return 1
+        return {OutboxKind.REPLY: DeliveryOutcome.NOT_SENT}
 
     monkeypatch.setattr("app.api.v1.endpoints.webhook.AsyncSessionLocal", lambda: db)
     monkeypatch.setattr("app.api.v1.endpoints.webhook.MessageEvent", type(_event()))
     monkeypatch.setattr("app.api.v1.endpoints.webhook.handle_message_event", handle_with_failed_send)
-    monkeypatch.setattr("app.api.v1.endpoints.webhook.drain_outbox", drain)
+    monkeypatch.setattr("app.api.v1.endpoints.webhook.drain_outbox_outcomes", drain)
     monkeypatch.setattr("app.api.v1.endpoints.webhook.redis_client", _redis())
 
     await process_webhook_events([_event("evt-fail")])
@@ -249,7 +250,7 @@ async def test_redis_outage_still_applies_event_once(monkeypatch):
     monkeypatch.setattr("app.api.v1.endpoints.webhook.AsyncSessionLocal", lambda: db)
     monkeypatch.setattr("app.api.v1.endpoints.webhook.MessageEvent", type(_event()))
     monkeypatch.setattr("app.api.v1.endpoints.webhook.handle_message_event", handler)
-    monkeypatch.setattr("app.api.v1.endpoints.webhook.drain_outbox", AsyncMock(return_value=0))
+    monkeypatch.setattr("app.api.v1.endpoints.webhook.drain_outbox_outcomes", AsyncMock(return_value={}))
     redis = _redis()
     redis.set = AsyncMock(return_value=None)
     monkeypatch.setattr("app.api.v1.endpoints.webhook.redis_client", redis)
@@ -273,7 +274,7 @@ async def test_staff_failure_does_not_mark_reply_failed(monkeypatch):
 
     async def handler(event, session, box):
         box.append(reply(AsyncMock()))
-        box.append(other(AsyncMock(side_effect=_ApiError(500))))
+        box.append(ephemeral(AsyncMock(side_effect=_ApiError(500))))
 
     monkeypatch.setattr("app.api.v1.endpoints.webhook.AsyncSessionLocal", lambda: db)
     monkeypatch.setattr("app.api.v1.endpoints.webhook.MessageEvent", type(_event()))

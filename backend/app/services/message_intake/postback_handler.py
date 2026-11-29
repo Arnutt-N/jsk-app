@@ -5,7 +5,7 @@ from functools import partial
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging_utils import mask_line_id
-from app.services.outbox import Outbox, drain_outbox, reply
+from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
 
 from ._deps import get_line_service
 from .commands import handle_check_status
@@ -24,7 +24,7 @@ async def handle_postback_event(event, db: AsyncSession, outbox: Outbox | None =
 
     await get_line_service().show_loading_animation(line_user_id)
 
-    box = outbox if outbox is not None else []
+    box = outbox if outbox is not None else new_outbox()
     if data == "action=track_requests":
         await handle_check_status(line_user_id, event.reply_token, db, outbox=box)
     elif data.startswith("csat|"):
@@ -37,7 +37,7 @@ async def handle_postback_event(event, db: AsyncSession, outbox: Outbox | None =
 
 async def handle_csat_response(line_user_id: str, data: str, reply_token: str, db: AsyncSession, outbox: Outbox | None = None):
     """Handle CSAT survey postback: csat|{session_id}|{score}"""
-    box = outbox if outbox is not None else []
+    box = outbox if outbox is not None else new_outbox()
     try:
         parts = data.split("|")
         if len(parts) != 3:

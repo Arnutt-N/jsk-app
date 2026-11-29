@@ -13,7 +13,38 @@
  *   - `API_BASE` lives in `../_lib/constants` (single source) — import it there.
  */
 import type { CurrentChat, Session } from '../_types';
-import type { ConversationUpdatePayload, PresencePayload } from '@/lib/websocket/types';
+import type { ConversationUpdatePayload, Message, PresencePayload } from '@/lib/websocket/types';
+
+export function compareMessagesChronological(a: Message, b: Message): number {
+  const timeA = Date.parse(a.created_at) || 0;
+  const timeB = Date.parse(b.created_at) || 0;
+  if (timeA !== timeB) return timeA - timeB;
+  if (a.id > 0 && b.id > 0) return a.id - b.id;
+  if (a.id > 0 && b.id <= 0) return -1;
+  if (b.id > 0 && a.id <= 0) return 1;
+  return 0;
+}
+
+export function isPreviewStale(
+  existing: { id?: number; created_at: string } | undefined | null,
+  incoming: { id?: number; created_at: string } | undefined | null,
+): boolean {
+  if (!existing) return false;
+  if (!incoming) return true;
+  const existingMs = Date.parse(existing.created_at) || 0;
+  const incomingMs = Date.parse(incoming.created_at) || 0;
+  if (incomingMs !== existingMs) return incomingMs < existingMs;
+  if (typeof incoming.id === 'number' && typeof existing.id === 'number') {
+    return incoming.id < existing.id;
+  }
+  return false;
+}
+
+export function maxIsoTimestamp(a: string | undefined, b: string | undefined): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return (Date.parse(b) || 0) >= (Date.parse(a) || 0) ? b : a;
+}
 
 /**
  * Move (or insert) the updated conversation to the top of the list in a single
@@ -67,25 +98,31 @@ export const mergeConversationUpdate = (
   existing: CurrentChat | null,
   data: ConversationUpdatePayload,
   unreadCount: number,
-): CurrentChat => ({
-  line_user_id: data.line_user_id,
-  display_name: data.display_name ?? existing?.display_name ?? '',
-  picture_url: data.picture_url ?? existing?.picture_url ?? '',
-  friend_status: existing?.friend_status ?? 'ACTIVE',
-  chat_mode: data.chat_mode ?? existing?.chat_mode ?? 'BOT',
-  session: mergeSession(existing?.session, data.session),
-  last_message: data.last_message ?? existing?.last_message,
-  last_user_activity_at: data.last_user_activity_at ?? existing?.last_user_activity_at,
-  unread_count: unreadCount,
-  tags: data.tags ?? existing?.tags,
-  messages: data.messages ?? existing?.messages,
-  // Preference flags are never carried by a state-sync payload, so they must be
-  // inherited. Dropping them silently un-pins / un-mutes the row — and because
-  // pinned rows sort first, an un-pinned row visibly jumps down the sidebar.
-  is_pinned: existing?.is_pinned,
-  is_muted: existing?.is_muted,
-  is_spam: existing?.is_spam,
-});
+): CurrentChat => {
+  const incomingLastMessage = data.last_message;
+  const resolvedLastMessage = incomingLastMessage && !isPreviewStale(existing?.last_message, incomingLastMessage)
+    ? incomingLastMessage
+    : existing?.last_message;
+  return {
+    line_user_id: data.line_user_id,
+    display_name: data.display_name ?? existing?.display_name ?? '',
+    picture_url: data.picture_url ?? existing?.picture_url ?? '',
+    friend_status: existing?.friend_status ?? 'ACTIVE',
+    chat_mode: data.chat_mode ?? existing?.chat_mode ?? 'BOT',
+    session: mergeSession(existing?.session, data.session),
+    last_message: resolvedLastMessage,
+    last_user_activity_at: maxIsoTimestamp(existing?.last_user_activity_at, data.last_user_activity_at),
+    unread_count: unreadCount,
+    tags: data.tags ?? existing?.tags,
+    messages: data.messages ?? existing?.messages,
+    // Preference flags are never carried by a state-sync payload, so they must be
+    // inherited. Dropping them silently un-pins / un-mutes the row — and because
+    // pinned rows sort first, an un-pinned row visibly jumps down the sidebar.
+    is_pinned: existing?.is_pinned,
+    is_muted: existing?.is_muted,
+    is_spam: existing?.is_spam,
+  };
+};
 
 /**
  * Relative-time label for a message timestamp: 'now', '5m', '3h', 'Yesterday',

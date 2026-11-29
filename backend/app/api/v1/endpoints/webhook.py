@@ -16,7 +16,6 @@ from app.core.line_client import parser
 from app.core.logging_utils import mask_line_id
 from app.core.redis_client import redis_client
 from app.db.session import AsyncSessionLocal
-from app.models.webhook_effect import WebhookEffect
 from app.models.webhook_event import ReplyDeliveryStatus, WebhookEvent
 from app.services.delivery_outcome import DeliveryOutcome
 from app.services.friend_service import friend_service
@@ -24,13 +23,12 @@ from app.services.message_intake.message_handler import handle_message_event as 
 from app.services.message_intake.postback_handler import handle_postback_event
 from app.services.outbox import (
     Outbox,
-    OutboxItem,
     OutboxKind,
-    drain_outbox,
     drain_outbox_outcomes,
     new_outbox,
     reply,
 )
+from app.services.webhook_effect_service import record_live_effect_outcomes
 from app.tasks.webhook_recovery import build_payload
 
 router = APIRouter()
@@ -195,154 +193,157 @@ async def _finalize_event(
 
 
 def _box_has_reply(box) -> bool:
-    """True when the outbox will attempt a LINE reply (typed or legacy)."""
-    return bool(box) and any(
-        (not isinstance(item, OutboxItem)) or item.kind == OutboxKind.REPLY
-        for item in box
-    )
+    """True when the outbox contains an explicit LINE reply item."""
+    return bool(box) and any(item.kind == OutboxKind.REPLY for item in box)
 
 
-async def process_webhook_events(events):
-    """Process webhook events with deduplication support."""
-    async with AsyncSessionLocal() as db:
-        for event in events:
-            cache_key = None
-            lock_key = None
-            lock_token: Optional[str] = None
-            lock_acquired = False
-            try:
-                event_id = getattr(event, 'webhook_event_id', None)
-                if event_id:
-                    cache_key = f"{WEBHOOK_EVENT_KEY_PREFIX}{event_id}"
-                    if await redis_client.exists(cache_key):
-                        logger.info(f"Duplicate webhook event {event_id}, skipping")
-                        continue
-                    lock_key = f"{cache_key}{WEBHOOK_EVENT_LOCK_SUFFIX}"
-                    # Store a per-invocation token (not a constant): the Lua
-                    # compare-and-delete release only deletes the lock when
-                    # the stored token still matches, so a stale holder whose
-                    # TTL expired can never delete another worker's lock.
-                    lock_token = uuid.uuid4().hex
-                    lock_acquired = await redis_client.set(
-                        lock_key,
-                        lock_token,
-                        seconds=settings.WEBHOOK_EVENT_CLAIM_SECONDS,
-                        nx=True,
+async def process_webhook_events(
+    events,
+    *,
+    preclaimed_tokens: dict[str, datetime] | None = None,
+):
+    """Process webhook events with deduplication support and DB-free outbox drain."""
+    for event in events:
+        cache_key = None
+        lock_key = None
+        lock_token: Optional[str] = None
+        lock_acquired = False
+        try:
+            event_id = getattr(event, "webhook_event_id", None)
+            preclaimed_token = (
+                preclaimed_tokens.get(event_id)
+                if preclaimed_tokens and event_id
+                else None
+            )
+            if event_id:
+                cache_key = f"{WEBHOOK_EVENT_KEY_PREFIX}{event_id}"
+                if preclaimed_token is None and await redis_client.exists(cache_key):
+                    logger.info(f"Duplicate webhook event {event_id}, skipping")
+                    continue
+                lock_key = f"{cache_key}{WEBHOOK_EVENT_LOCK_SUFFIX}"
+                lock_token = uuid.uuid4().hex
+                lock_acquired = await redis_client.set(
+                    lock_key,
+                    lock_token,
+                    seconds=settings.WEBHOOK_EVENT_CLAIM_SECONDS,
+                    nx=True,
+                )
+                if lock_acquired is False:
+                    logger.info(
+                        f"Webhook event {event_id} is already being processed, skipping duplicate delivery"
                     )
-                    # Tri-state: False = another worker holds the lock (real
-                    # duplicate delivery → skip); None = Redis unavailable →
-                    # fail OPEN and process (dedup is best-effort; dropping
-                    # every event during a Redis outage would be worse than a
-                    # rare double-process).
-                    if lock_acquired is False:
-                        logger.info(f"Webhook event {event_id} is already being processed, skipping duplicate delivery")
-                        continue
-                    if lock_acquired is None:
-                        logger.warning(f"Redis unavailable - processing webhook event {event_id} without dedup lock")
-
-                # Durable claim: Redis dedup is best-effort. The atomic UPDATE
-                # admits exactly one worker even when Redis is unavailable,
-                # and refuses an event that was already applied.
-                claim_token = None
-                if event_id:
-                    claim_token = await _claim_event(db, event_id)
-                    if claim_token is None:
-                        logger.info("Inbound already applied or claimed for webhook event %s", event_id)
-                        continue
-
-                box = None
-                if isinstance(event, MessageEvent):
-                    box = new_outbox()
-                    await handle_message_event(event, db, box)
-                elif isinstance(event, PostbackEvent):
-                    box = new_outbox()
-                    await handle_postback_event(event, db, box)
-                elif isinstance(event, FollowEvent):
-                    box = new_outbox()
-                    await handle_follow_event(event, db, box)
-                elif isinstance(event, UnfollowEvent):
-                    await handle_unfollow_event(event, db)
-
-                if event_id:
-                    won = await _finalize_event(
-                        db, event_id, claim_token, reply_pending=_box_has_reply(box)
+                    continue
+                if lock_acquired is None:
+                    logger.warning(
+                        f"Redis unavailable - processing webhook event {event_id} without dedup lock"
                     )
-                    if not won:
-                        await db.rollback()
-                        logger.warning("Webhook event %s lease lost before finalize", event_id)
+
+            box: Outbox | None = None
+            async with AsyncSessionLocal() as db:
+                try:
+                    claim_token = preclaimed_token
+                    if event_id and claim_token is None:
+                        claim_token = await _claim_event(db, event_id)
+                    if event_id and claim_token is None:
+                        logger.info(
+                            "Inbound already applied or claimed for webhook event %s",
+                            event_id,
+                        )
                         continue
-                await db.commit()
 
-                outcomes = {}
-                if box:
-                    if any(isinstance(item, OutboxItem) for item in box):
-                        outcomes = await drain_outbox_outcomes(box)
-                    else:
-                        # Legacy untagged callers are preserved: a failure is
-                        # recorded as reply failure for backward compatibility.
-                        failures = await drain_outbox(box)
-                        outcomes = {
-                            OutboxKind.REPLY: (
-                                DeliveryOutcome.NOT_SENT if failures else DeliveryOutcome.SENT
-                            )
-                        }
-                # An empty or internal-only box means no LINE reply was even
-                # attempted; `outcomes` simply has no REPLY key.
-                reply_outcome = outcomes.get(OutboxKind.REPLY)
-                if event_id:
-                    async with AsyncSessionLocal() as status_db:
-                        row = await status_db.get(WebhookEvent, event_id)
-                        if row is not None:
-                            row.reply_status = _REPLY_STATUS.get(
-                                reply_outcome, ReplyDeliveryStatus.NONE
-                            )
-                        # The internal fan-out has been attempted; clear its
-                        # durable intent so recovery does not replay it (F08).
-                        await status_db.execute(
-                            update(WebhookEffect)
-                            .where(WebhookEffect.dedupe_key == f"{event_id}:inbound")
-                            .values(
-                                processed_at=func.now(),
-                                attempts=WebhookEffect.attempts + 1,
-                            )
-                        )
-                        await status_db.commit()
+                    if isinstance(event, MessageEvent):
+                        box = new_outbox()
+                        await handle_message_event(event, db, box)
+                    elif isinstance(event, PostbackEvent):
+                        box = new_outbox()
+                        await handle_postback_event(event, db, box)
+                    elif isinstance(event, FollowEvent):
+                        box = new_outbox()
+                        await handle_follow_event(event, db, box)
+                    elif isinstance(event, UnfollowEvent):
+                        await handle_unfollow_event(event, db)
 
-                reply_settled = reply_outcome in (None, DeliveryOutcome.SENT)
-                if cache_key and reply_settled:
-                    try:
-                        await redis_client.setex(
-                            cache_key,
-                            settings.WEBHOOK_EVENT_TTL,
-                            "1"
+                    if event_id:
+                        won = await _finalize_event(
+                            db,
+                            event_id,
+                            claim_token,
+                            reply_pending=_box_has_reply(box),
                         )
-                        logger.debug(f"Marked event {event_id} as processed")
-                    except (ConnectionError, TimeoutError, OSError) as redis_err:
-                        logger.warning(
-                            "Failed to set dedup marker for event %s (will allow redelivery): %s",
-                            event_id, redis_err,
+                        if not won:
+                            await db.rollback()
+                            logger.warning(
+                                "Webhook event %s lease lost before finalize",
+                                event_id,
+                            )
+                            continue
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+            outcomes = await drain_outbox_outcomes(box) if box else {}
+            reply_outcome = outcomes.get(OutboxKind.REPLY)
+            effect_outcomes = (
+                dict(box.effect_outcomes)
+                if isinstance(box, Outbox) and box.effect_outcomes
+                else {}
+            )
+            effect_claim_tokens = (
+                dict(box.effect_claim_tokens)
+                if isinstance(box, Outbox) and box.effect_claim_tokens
+                else None
+            )
+
+            if event_id:
+                async with AsyncSessionLocal() as status_db:
+                    row = await status_db.get(WebhookEvent, event_id)
+                    if row is not None:
+                        row.reply_status = _REPLY_STATUS.get(
+                            reply_outcome, ReplyDeliveryStatus.NONE
                         )
-                elif cache_key:
-                    # The receipt is already applied, so a redelivery will be
-                    # skipped by the durable claim; it cannot retry this reply.
-                    logger.error(
-                        "delivery_failed for event %s: reply outcome %s (inbound applied, reply not retried on redelivery)",
-                        event_id, reply_outcome,
+                    if effect_outcomes:
+                        await record_live_effect_outcomes(
+                            status_db,
+                            effect_outcomes,
+                            claim_tokens=effect_claim_tokens,
+                        )
+                    await status_db.commit()
+
+            reply_settled = reply_outcome in (None, DeliveryOutcome.SENT)
+            if cache_key and reply_settled:
+                try:
+                    await redis_client.setex(
+                        cache_key,
+                        settings.WEBHOOK_EVENT_TTL,
+                        "1",
                     )
-            except Exception as e:
-                await db.rollback()
-                event_id = getattr(event, 'webhook_event_id', 'unknown')
-                logger.error("Failed to process event %s (%s): %s", event_id, type(event).__name__, e, exc_info=True)
-                continue
-            finally:
-                # Release the lock ONLY when this invocation actually acquired
-                # it: the `continue` paths above (lock lost to another worker,
-                # Redis down) still run the finally block. The Lua
-                # compare-and-delete makes the release atomic: if our TTL
-                # expired and another worker now holds the lock, our stale
-                # token no longer matches and their lock survives.
-                if lock_key and lock_acquired:
-                    await redis_client.release_lock(lock_key, lock_token)
+                    logger.debug(f"Marked event {event_id} as processed")
+                except (ConnectionError, TimeoutError, OSError) as redis_err:
+                    logger.warning(
+                        "Failed to set dedup marker for event %s (will allow redelivery): %s",
+                        event_id,
+                        redis_err,
+                    )
+            elif cache_key:
+                logger.error(
+                    "delivery_failed for event %s: reply outcome %s (inbound applied, reply not retried on redelivery)",
+                    event_id,
+                    reply_outcome,
+                )
+        except Exception as e:
+            event_id = getattr(event, "webhook_event_id", "unknown")
+            logger.error(
+                "Failed to process event %s (%s): %s",
+                event_id,
+                type(event).__name__,
+                e,
+                exc_info=True,
+            )
+            continue
+        finally:
+            if lock_key and lock_acquired:
+                await redis_client.release_lock(lock_key, lock_token)
 
 
 async def handle_message_event(event: MessageEvent, db: AsyncSession, outbox: Outbox | None = None):

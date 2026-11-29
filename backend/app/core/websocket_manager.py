@@ -1,6 +1,8 @@
 """WebSocket connection manager with Redis Pub/Sub support for horizontal scaling."""
+import asyncio
 import json
 import logging
+import math
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -30,6 +32,7 @@ class ConnectionManager:
 
     # Redis Pub/Sub channels
     BROADCAST_CHANNEL = "live_chat:broadcast"
+    SIDEBAR_CHANNEL = "live_chat:sidebar"
     ROOM_CHANNEL_PREFIX = "live_chat:room:"
     READ_KEY_PREFIX = "read"
     REDIS_CONNECTION_PREFIX = "ws:connections"
@@ -61,6 +64,9 @@ class ConnectionManager:
         self.analytics_ws: Set[WebSocket] = set()
         self.analytics_subscribers: Dict[str, int] = {}
         self._pubsub_initialized = False
+        self._socket_locks: Dict[WebSocket, asyncio.Lock] = {}
+        self._fanout_semaphore = asyncio.Semaphore(32)
+        self._last_presence_touch: Dict[str, float] = {}
         # Full 128-bit id (not truncated): the _origin loopback guard compares
         # server_ids, so a collision would make one instance silently suppress
         # another's broadcasts. 48 bits was unlikely to collide; 128 makes it
@@ -75,15 +81,39 @@ class ConnectionManager:
         # Connect to Pub/Sub
         connected = await pubsub_manager.connect()
         if connected:
-            # Subscribe to broadcast channel
+            # Subscribe to broadcast and sidebar channels
             await pubsub_manager.subscribe(
                 self.BROADCAST_CHANNEL,
                 self._handle_remote_broadcast
+            )
+            await pubsub_manager.subscribe(
+                self.SIDEBAR_CHANNEL,
+                self._handle_remote_sidebar
             )
             logger.info("WebSocket manager initialized with Pub/Sub")
             self._pubsub_initialized = True
         else:
             logger.warning("Pub/Sub not available, running in local-only mode")
+
+    async def _handle_remote_sidebar(self, data: dict):
+        """Deliver remote worker sidebar updates to admins connected to this worker."""
+        if data.get("_origin") == self.server_id:
+            return
+        from app.services.message_intake.broadcast import deliver_local_sidebar_update
+
+        payload = {k: v for k, v in data.items() if not k.startswith("_")}
+        await deliver_local_sidebar_update(payload)
+
+    async def publish_sidebar_event(self, event_data: dict) -> bool:
+        """Publish a DB-free sidebar event to peer workers via Redis Pub/Sub."""
+        if not self._pubsub_initialized:
+            return False
+        return bool(
+            await pubsub_manager.publish(
+                self.SIDEBAR_CHANNEL,
+                {**event_data, "_origin": self.server_id},
+            )
+        )
 
     async def _handle_remote_broadcast(self, data: dict):
         """Handle broadcast from other servers via Pub/Sub.
@@ -182,10 +212,12 @@ class ConnectionManager:
                 # rename (the cache early-returns while the key is present, so
                 # a reconnect would keep serving the old name).
                 self.admin_display_names.pop(str(admin_id), None)
+                self._last_presence_touch.pop(str(admin_id), None)
                 await self._redis_unregister_presence(admin_id)
             else:
                 await self._redis_register_presence(admin_id)
 
+        self._socket_locks.pop(websocket, None)
         self.ws_to_admin.pop(websocket, None)
         logger.info(f"Admin {admin_id} disconnected")
 
@@ -340,34 +372,44 @@ class ConnectionManager:
 
         logger.info(f"Admin {admin_id} left room {room_id}")
 
-    async def send_personal(self, websocket: WebSocket, data: dict) -> bool:
-        """Send to specific connection. Returns True if successful."""
+    def _get_socket_lock(self, websocket: WebSocket) -> asyncio.Lock:
+        lock = self._socket_locks.get(websocket)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._socket_locks[websocket] = lock
+        return lock
+
+    async def _send_socket_json(self, websocket: WebSocket, data: dict) -> bool:
+        """Preserve per-socket frame ordering while bounding total fan-out concurrency."""
         try:
-            await websocket.send_json(data)
+            # Per-socket lock sits outside the semaphore so sends to one socket
+            # stay ordered without ever blocking unrelated sockets inside the lock.
+            async with self._get_socket_lock(websocket):
+                async with self._fanout_semaphore:
+                    await websocket.send_json(data)
             return True
         except Exception as e:
-            logger.error(f"Error sending to websocket: {e}")
+            logger.debug("Error sending to websocket: %s", e)
             return False
+
+    async def send_personal(self, websocket: WebSocket, data: dict) -> bool:
+        """Send to specific connection. Returns True if successful."""
+        return await self._send_socket_json(websocket, data)
 
     async def send_to_admin(self, admin_id: str, data: dict) -> bool:
         """Send to all connections of an admin. Returns True if at least one send succeeded."""
-        if admin_id not in self.connections:
+        sockets = list(self.connections.get(admin_id) or ())
+        if not sockets:
             return False
 
-        disconnected = []
-        success = False
-        # Snapshot the connection set: send_json awaits, and a concurrent
-        # register/disconnect (e.g. a presence broadcast firing while another
-        # operator connects) can mutate self.connections[admin_id] mid-loop,
-        # which raises "Set changed size during iteration".
-        for ws in list(self.connections[admin_id]):
-            try:
-                await ws.send_json(data)
-                success = True
-                await self.touch_presence(admin_id)
-            except Exception as e:
-                logger.debug("send_to_admin failed for admin %s: %s", admin_id, e)
-                disconnected.append(ws)
+        results = await asyncio.gather(
+            *(self._send_socket_json(ws, data) for ws in sockets),
+            return_exceptions=False,
+        )
+        disconnected = [ws for ws, ok in zip(sockets, results) if not ok]
+        success = any(results)
+        if success:
+            await self.touch_presence(admin_id)
 
         for ws in disconnected:
             await self.disconnect(ws)
@@ -409,20 +451,26 @@ class ConnectionManager:
         exclude_websocket: Optional[WebSocket] = None,
         exclude_admin: Optional[str] = None,
     ) -> int:
-        """Broadcast to local connections only."""
+        """Broadcast to local connections in bounded concurrent batches."""
         if room_id not in self.rooms:
             return 0
 
-        success_count = 0
+        targets: list[WebSocket] = []
         for websocket in list(self.rooms.get(room_id, [])):
             admin_id = self.ws_to_admin.get(websocket)
             if exclude_websocket is not None and websocket == exclude_websocket:
                 continue
             if exclude_admin is not None and admin_id == exclude_admin:
                 continue
-            if await self.send_personal(websocket, data):
-                success_count += 1
-        return success_count
+            targets.append(websocket)
+
+        if not targets:
+            return 0
+        results = await asyncio.gather(
+            *(self.send_personal(websocket, data) for websocket in targets),
+            return_exceptions=False,
+        )
+        return sum(1 for ok in results if ok)
 
     async def broadcast_to_all(self, data: dict, exclude_admin: Optional[str] = None):
         """Broadcast to all connected admins across all servers."""
@@ -441,9 +489,16 @@ class ConnectionManager:
 
     async def _broadcast_local(self, data: dict, exclude_admin: Optional[str] = None):
         """Broadcast to local connections only."""
-        for admin_id in list(self.connections.keys()):
-            if admin_id != exclude_admin:
-                await self.send_to_admin(admin_id, data)
+        admin_ids = [
+            admin_id
+            for admin_id in list(self.connections.keys())
+            if admin_id != exclude_admin
+        ]
+        if admin_ids:
+            await asyncio.gather(
+                *(self.send_to_admin(admin_id, data) for admin_id in admin_ids),
+                return_exceptions=False,
+            )
 
     def get_room_id(self, line_user_id: str) -> str:
         """Generate room ID from line_user_id"""
@@ -491,6 +546,21 @@ class ConnectionManager:
     def get_connected_admin_ids(self) -> list[str]:
         """Get all connected admin IDs on this server instance."""
         return list(self.connections.keys())
+
+    async def get_all_online_admin_ids(self) -> list[str]:
+        """Return unique active admin IDs across workers (Redis roster with local merge)."""
+        ids = set(str(aid) for aid in self.connections.keys())
+        if redis_client.is_connected and redis_client._redis:
+            now_epoch = time.time()
+            min_score = now_epoch - self.PRESENCE_TIMEOUT_SECONDS
+            try:
+                remote_ids = await redis_client._redis.zrangebyscore(
+                    self.REDIS_PRESENCE_KEY, min_score, now_epoch
+                )
+                ids.update(str(aid) for aid in remote_ids)
+            except Exception as e:
+                logger.error("Redis online admin ID query failed: %s", e)
+        return sorted(ids)
 
     def is_admin_in_room(self, admin_id: str, room_id: str) -> bool:
         """Check if an admin currently joined a room on this instance."""
@@ -583,29 +653,31 @@ class ConnectionManager:
         return self._parse_read_timestamp(raw)
 
     async def touch_presence(self, admin_id: str):
-        """Refresh admin presence heartbeat (throttled)."""
-        if admin_id in self.admin_metadata:
-            self.admin_metadata[admin_id]["last_ping"] = datetime.now(timezone.utc)
+        """Refresh admin presence heartbeat (locally filtered then Redis throttled)."""
+        admin_key = str(admin_id)
+        if admin_key in self.admin_metadata:
+            self.admin_metadata[admin_key]["last_ping"] = datetime.now(timezone.utc)
+        now_mono = time.monotonic()
+        last_touch = self._last_presence_touch.get(admin_key, -math.inf)
+        if now_mono - last_touch < self.PRESENCE_THROTTLE_SECONDS:
+            return
+        self._last_presence_touch[admin_key] = now_mono
         if redis_client.is_connected and redis_client._redis:
             try:
-                # SET NX marker: only the first call per throttle window writes
-                # the sorted set. Redis down -> set returns None -> fall through
-                # to zadd, whose failure is swallowed below (presence degrades,
-                # the socket never blocks).
                 acquired = await redis_client.set(
-                    f"ws:presence-throttle:{admin_id}",
+                    f"ws:presence-throttle:{admin_key}",
                     "1",
                     seconds=self.PRESENCE_THROTTLE_SECONDS,
                     nx=True,
                 )
                 if acquired is False:
-                    return  # within throttle window — skip the Redis write
+                    return
                 await redis_client._redis.zadd(
                     self.REDIS_PRESENCE_KEY,
-                    {str(admin_id): time.time()},
+                    {admin_key: time.time()},
                 )
                 await redis_client._redis.expire(
-                    f"{self.REDIS_CONNECTION_PREFIX}:{admin_id}:{self.server_id}",
+                    f"{self.REDIS_CONNECTION_PREFIX}:{admin_key}:{self.server_id}",
                     self.PRESENCE_TIMEOUT_SECONDS * 2,
                 )
             except Exception as e:

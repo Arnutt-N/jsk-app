@@ -15,7 +15,7 @@ from app.models.chat_session import ChatSession, SessionStatus
 from app.models.user import ChatMode, User
 from app.services.business_hours_service import business_hours_service
 from app.services.line_service import line_service
-from app.services.outbox import Outbox, drain_outbox
+from app.services.outbox import Outbox, drain_outbox, ephemeral, new_outbox, reply
 from app.services.telegram_service import telegram_service
 from app.services.user_identity_service import decrypt_user_line_id, resolve_by_line_id
 
@@ -71,7 +71,7 @@ class HandoffMixin:
         Checks business hours first. If after hours, sends after-hours message
         and creates an offline ticket for follow-up.
         """
-        box = outbox if outbox is not None else []
+        box = outbox if outbox is not None else new_outbox()
         raw_line_id = decrypt_user_line_id(user)
 
         existing_session = await self.get_active_session(raw_line_id, db)
@@ -94,7 +94,7 @@ class HandoffMixin:
                 f"กรุณาฝากข้อความไว้ เจ้าหน้าที่จะติดต่อกลับในวันถัดไปค่ะ/ครับ"
             )
 
-            box.append(partial(line_service.reply_text, reply_token, after_hours_msg))
+            box.append(reply(partial(line_service.reply_text, reply_token, after_hours_msg)))
 
             # Create offline session (still in WAITING but user notified it's after hours)
             # This allows the user to leave a message that will be handled next business day
@@ -131,26 +131,27 @@ class HandoffMixin:
 
         # 4. Send auto-greeting with queue position
         greeting = "เจ้าหน้าที่จะติดต่อกลับในไม่ช้า กรุณารอสักครู่"
-        box.append(partial(line_service.reply_text, reply_token, greeting))
+        box.append(reply(partial(line_service.reply_text, reply_token, greeting)))
 
         # 5. Send queue position info
         queue_info = await self.get_queue_position(raw_line_id, db)
         if queue_info["position"] > 0:
-            box.append(partial(self._send_queue_flex_message, raw_line_id, queue_info))
+            box.append(ephemeral(partial(self._send_queue_flex_message, raw_line_id, queue_info)))
 
         # 6. Telegram notification (fire-and-forget, non-blocking)
         admin_url = f"{settings.ADMIN_URL}/admin/live-chat?user={raw_line_id}"
+        recent_msgs = await self.get_recent_messages(raw_line_id, 3, db)
+        snippets = [m.content for m in recent_msgs if m.content][:3]
+        display_name = user.display_name or "Unknown"
+        picture_url = user.picture_url
 
-        async def _send_telegram(display_name, picture_url, snippets):
-            # Own session: the spawned task must never query on the shared
-            # webhook `db` (AsyncSession is not concurrency-safe), and it
-            # may outlive that session — plain data only, no ORM (F4).
+        async def _send_telegram(tg_display_name, tg_picture_url, tg_snippets):
             try:
                 async with AsyncSessionLocal() as fresh:
                     await telegram_service.send_handoff_notification(
-                        display_name,
-                        picture_url,
-                        [SimpleNamespace(content=c) for c in snippets],
+                        tg_display_name,
+                        tg_picture_url,
+                        [SimpleNamespace(content=c) for c in tg_snippets],
                         admin_url,
                         fresh,
                     )
@@ -158,17 +159,13 @@ class HandoffMixin:
                 logger.error(f"Failed to send Telegram handoff notification: {e}")
 
         async def _spawn_telegram():
-            # Serial reads at drain time (post-commit, session open):
-            # snapshot plain values so the task needs no ORM access.
-            recent_msgs = await self.get_recent_messages(raw_line_id, 3, db)
-            snippets = [m.content for m in recent_msgs if m.content][:3]
             task = asyncio.create_task(_send_telegram(
-                user.display_name or "Unknown", user.picture_url, snippets,
+                display_name, picture_url, snippets,
             ))
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
 
-        box.append(_spawn_telegram)
+        box.append(ephemeral(_spawn_telegram))
 
         if commit:
             await db.commit()

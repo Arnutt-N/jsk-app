@@ -11,33 +11,105 @@ replay cannot leak an identifier or send to a stale token. Retention is bounded
 by ``WEBHOOK_EVENT_TTL``; an expired receipt is not replayed.
 """
 import asyncio
+import inspect
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from linebot.v3.webhooks import FollowEvent, MessageEvent, PostbackEvent, UnfollowEvent
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.webhook_effect import WebhookEffect
 from app.models.webhook_event import WebhookEvent
+from app.services.webhook_effect_service import recover_pending_effects
 
 logger = logging.getLogger(__name__)
 
 # A receipt younger than this is still owned by its in-process worker; replaying
 # it would race the live task. 30s comfortably covers handler latency.
-RECOVERY_GRACE_SECONDS = 30
+RECOVERY_GRACE_SECONDS = settings.WEBHOOK_RECOVERY_GRACE_SECONDS
 
 # Poll interval for the recovery loop.
-RECOVERY_INTERVAL_SECONDS = 15
+RECOVERY_INTERVAL_SECONDS = settings.WEBHOOK_RECOVERY_INTERVAL_SECONDS
 
 # Cap one purge pass so a large backlog cannot hold a transaction open. The
 # loop runs every RECOVERY_INTERVAL_SECONDS, so successive passes drain it.
-PURGE_BATCH_SIZE = 1000
+PURGE_BATCH_SIZE = settings.WEBHOOK_PURGE_BATCH_SIZE
 
-# Cap one effect-replay pass.
-EFFECT_RECOVERY_BATCH_SIZE = 200
+# Cap one receipt/effect-replay pass.
+RECEIPT_RECOVERY_BATCH_SIZE = settings.WEBHOOK_RECOVERY_BATCH_SIZE
+EFFECT_RECOVERY_BATCH_SIZE = settings.WEBHOOK_EFFECT_RECOVERY_LIMIT
+
+_MAX_DRAIN_LOOPS_PER_TICK = 5
+
+_metrics: dict[str, object] = {
+    "last_run_at": None,
+    "batches_run": 0,
+    "events_recovered_total": 0,
+    "events_unrecoverable_total": 0,
+    "effects_recovered_total": 0,
+    "events_expired_purged_total": 0,
+    "effects_expired_purged_total": 0,
+    "last_event_batch_size": 0,
+    "last_effect_recovered": 0,
+    "peak_pending_age_seconds": 0.0,
+    "last_duration_ms": 0.0,
+}
+
+
+def get_recovery_metrics() -> dict[str, object]:
+    """Return a snapshot copy of in-process recovery counters and timings."""
+    return dict(_metrics)
+
+
+async def get_recovery_health_snapshot(db: AsyncSession) -> dict[str, object]:
+    """Return recovery counters plus live backlog/oldest-pending gauges from DB."""
+    now = datetime.now(timezone.utc)
+    retention = now - timedelta(seconds=settings.WEBHOOK_EVENT_TTL)
+    pending_events_row = (
+        await db.execute(
+            select(
+                func.count(WebhookEvent.event_id),
+                func.min(WebhookEvent.received_at),
+            ).where(
+                WebhookEvent.inbound_applied_at.is_(None),
+                WebhookEvent.inbound_error.is_(None),
+                WebhookEvent.received_at > retention,
+            )
+        )
+    ).one()
+    pending_effects_row = (
+        await db.execute(
+            select(
+                func.count(WebhookEffect.id),
+                func.min(WebhookEffect.created_at),
+            ).where(
+                WebhookEffect.processed_at.is_(None),
+                WebhookEffect.created_at > retention,
+            )
+        )
+    ).one()
+
+    oldest_candidates = [
+        ts for ts in (pending_events_row[1], pending_effects_row[1]) if ts is not None
+    ]
+    oldest_age = (
+        max(0.0, (now - min(oldest_candidates)).total_seconds())
+        if oldest_candidates
+        else 0.0
+    )
+    snapshot = get_recovery_metrics()
+    snapshot.update(
+        {
+            "pending_events": int(pending_events_row[0] or 0),
+            "pending_effects": int(pending_effects_row[0] or 0),
+            "oldest_pending_age_seconds": round(oldest_age, 2),
+        }
+    )
+    return snapshot
 
 # The event classes the dispatcher routes. Anything else has no inbound effect
 # and is not stored for replay.
@@ -97,112 +169,75 @@ def event_from_payload(event_type: str, payload: dict | None):
         return None
 
 
-async def _purge_expired(db: AsyncSession, retention: datetime) -> None:
-    """Drop one bounded batch of receipts past the replay horizon.
-
-    Deleting the whole history in one statement would hold a long transaction
-    as the table grows; successive polls drain the backlog (F19).
-    """
+async def _purge_expired(db: AsyncSession, retention: datetime) -> tuple[int, int]:
+    """Drop one deterministic bounded batch of receipts and effects past TTL."""
     expired_ids = (
         select(WebhookEvent.event_id)
         .where(WebhookEvent.received_at < retention)
+        .order_by(WebhookEvent.received_at.asc(), WebhookEvent.event_id.asc())
         .limit(PURGE_BATCH_SIZE)
     )
-    await db.execute(
-        delete(WebhookEvent).where(WebhookEvent.event_id.in_(expired_ids))
+    evt_res = await db.execute(
+        delete(WebhookEvent)
+        .where(WebhookEvent.event_id.in_(expired_ids))
+        .execution_options(synchronize_session=False)
     )
     expired_effects = (
         select(WebhookEffect.id)
         .where(WebhookEffect.created_at < retention)
+        .order_by(WebhookEffect.created_at.asc(), WebhookEffect.id.asc())
         .limit(PURGE_BATCH_SIZE)
     )
-    await db.execute(
-        delete(WebhookEffect).where(WebhookEffect.id.in_(expired_effects))
+    eff_res = await db.execute(
+        delete(WebhookEffect)
+        .where(WebhookEffect.id.in_(expired_effects))
+        .execution_options(synchronize_session=False)
     )
+    evt_purged = int(getattr(evt_res, "rowcount", 0) or 0)
+    eff_purged = int(getattr(eff_res, "rowcount", 0) or 0)
+    _metrics["events_expired_purged_total"] = int(_metrics["events_expired_purged_total"]) + evt_purged
+    _metrics["effects_expired_purged_total"] = int(_metrics["effects_expired_purged_total"]) + eff_purged
+    return evt_purged, eff_purged
 
 
-async def _deliver_effect(db: AsyncSession, effect: WebhookEffect) -> None:
-    """Re-run one durable internal fan-out intent from its stored message."""
-    from app.models.message import Message
-    from app.schemas.ws_events import WSEventType
-    from app.services.message_intake._deps import get_ws_manager
-    from app.services.message_intake.broadcast import notify_admins_conversation_update
-    from app.services.user_identity_service import resolve_by_line_id
-
-    message = await db.get(Message, effect.message_id)
-    if message is None:
-        return
-    user = await resolve_by_line_id(db, effect.line_user_id)
-    if user is None:
-        return
-
-    ws = get_ws_manager()
-    await ws.broadcast_to_room(ws.get_room_id(effect.line_user_id), {
-        "type": WSEventType.NEW_MESSAGE.value,
-        "payload": {
-            "id": message.id,
-            "line_user_id": effect.line_user_id,
-            "direction": "INCOMING",
-            "content": message.content,
-            "message_type": message.message_type,
-            "payload": getattr(message, "payload", None),
-            "sender_role": getattr(message, "sender_role", "USER"),
-            "created_at": message.created_at.isoformat(),
-        },
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    })
-    await notify_admins_conversation_update(
-        effect.line_user_id, user, message, message.content, db
+async def _recover_effects_batch() -> tuple[int, bool]:
+    """Replay one bounded batch of pending inbound effects without open DB tx."""
+    completed, has_more = await recover_pending_effects(
+        AsyncSessionLocal,
+        limit=EFFECT_RECOVERY_BATCH_SIZE,
+        grace_seconds=RECOVERY_GRACE_SECONDS,
+        ttl_seconds=settings.WEBHOOK_EVENT_TTL,
+        claim_seconds=settings.effective_webhook_effect_claim_seconds,
     )
+    _metrics["effects_recovered_total"] = int(_metrics["effects_recovered_total"]) + completed
+    _metrics["last_effect_recovered"] = completed
+    return completed, has_more
 
 
 async def _recover_effects() -> int:
-    """Replay internal fan-out intents a crash left unprocessed (F08)."""
-    now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(seconds=RECOVERY_GRACE_SECONDS)
-    retention = now - timedelta(seconds=settings.WEBHOOK_EVENT_TTL)
-    async with AsyncSessionLocal() as db:
-        rows = (
-            await db.execute(
-                select(WebhookEffect)
-                .where(
-                    WebhookEffect.processed_at.is_(None),
-                    WebhookEffect.created_at < cutoff,
-                    WebhookEffect.created_at > retention,
-                )
-                .order_by(WebhookEffect.id)
-                .limit(EFFECT_RECOVERY_BATCH_SIZE)
-            )
-        ).scalars().all()
-
-        delivered = 0
-        for effect in rows:
-            try:
-                await _deliver_effect(db, effect)
-                effect.processed_at = now
-                effect.attempts += 1
-                delivered += 1
-            except Exception as exc:
-                effect.attempts += 1
-                logger.error("Replaying webhook effect %s failed: %s", effect.id, exc)
-        await db.commit()
-        return delivered
+    """Replay one bounded batch of internal fan-out intents left unprocessed."""
+    completed, _ = await _recover_effects_batch()
+    return completed
 
 
-async def _recover_pending() -> int:
-    """Replay receipts that were acknowledged but never applied."""
+async def _recover_pending_batch() -> tuple[int, bool]:
+    """Claim one bounded oldest-first batch of receipts and replay outside the claim TX."""
     from app.api.v1.endpoints import webhook as webhook_module
 
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(seconds=RECOVERY_GRACE_SECONDS)
     retention = now - timedelta(seconds=settings.WEBHOOK_EVENT_TTL)
-    # A crashed worker's claim expires sooner than the replay horizon, so
-    # another worker can reclaim it while it is still worth replaying (F02).
     claim_horizon = now - timedelta(seconds=settings.WEBHOOK_EVENT_CLAIM_SECONDS)
+    batch_limit = RECEIPT_RECOVERY_BATCH_SIZE
+
+    events = []
+    claimed_tokens: dict[str, datetime] = {}
+    has_more = False
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
-            select(WebhookEvent).where(
+            select(WebhookEvent)
+            .where(
                 WebhookEvent.inbound_applied_at.is_(None),
                 WebhookEvent.inbound_error.is_(None),
                 WebhookEvent.received_at < cutoff,
@@ -212,52 +247,105 @@ async def _recover_pending() -> int:
                     WebhookEvent.inbound_claimed_at < claim_horizon,
                 ),
             )
+            .order_by(WebhookEvent.received_at.asc(), WebhookEvent.event_id.asc())
+            .limit(batch_limit)
+            .with_for_update(skip_locked=True)
         )
-        rows = result.scalars().all()
+        batch_rows = list(result.scalars().all())
+        has_more = len(batch_rows) >= batch_limit
 
-        events = []
         unrecoverable: list[str] = []
-        for row in rows:
+        valid_ids: list[str] = []
+        for row in batch_rows:
+            age_seconds = (now - row.received_at).total_seconds()
+            if age_seconds > float(_metrics["peak_pending_age_seconds"]):
+                _metrics["peak_pending_age_seconds"] = round(age_seconds, 2)
             event = event_from_payload(row.event_type, row.payload)
             if event is None:
                 unrecoverable.append(row.event_id)
             else:
+                valid_ids.append(row.event_id)
+                claimed_tokens[row.event_id] = now
                 events.append(event)
 
+        if valid_ids:
+            await db.execute(
+                update(WebhookEvent)
+                .where(WebhookEvent.event_id.in_(valid_ids))
+                .values(inbound_claimed_at=now)
+                .execution_options(synchronize_session=False)
+            )
+
         if unrecoverable:
-            # A clear terminal state so one bad row neither stalls the batch nor
-            # retries forever (F03).
             logger.warning("Marking %s unreplayable webhook receipt(s)", len(unrecoverable))
+            _metrics["events_unrecoverable_total"] = (
+                int(_metrics["events_unrecoverable_total"]) + len(unrecoverable)
+            )
             await db.execute(
                 update(WebhookEvent)
                 .where(WebhookEvent.event_id.in_(unrecoverable))
                 .values(inbound_error="unrecoverable_payload", inbound_claimed_at=None)
+                .execution_options(synchronize_session=False)
             )
         await _purge_expired(db, retention)
         await db.commit()
 
     if not events:
-        return 0
+        _metrics["last_event_batch_size"] = 0
+        return 0, has_more and bool(unrecoverable)
+
     logger.info("Replaying %s pending webhook event(s) after restart", len(events))
-    await webhook_module.process_webhook_events(events)
-    return len(events)
+    process_fn = webhook_module.process_webhook_events
+    if "preclaimed_tokens" in inspect.signature(process_fn).parameters:
+        await process_fn(events, preclaimed_tokens=claimed_tokens)
+    else:
+        await process_fn(events)
+    _metrics["events_recovered_total"] = int(_metrics["events_recovered_total"]) + len(events)
+    _metrics["last_event_batch_size"] = len(events)
+    return len(events), has_more
+
+
+async def _recover_pending() -> int:
+    """Replay one bounded batch of pending receipts."""
+    recovered, _ = await _recover_pending_batch()
+    return recovered
+
+
+async def _run_once_with_backpressure() -> tuple[int, bool]:
+    start = time.monotonic()
+    recovered = await _recover_pending()
+    effect_result = await _recover_effects()
+    _metrics["batches_run"] = int(_metrics["batches_run"]) + 1
+    _metrics["last_run_at"] = datetime.now(timezone.utc).isoformat()
+    _metrics["last_duration_ms"] = round((time.monotonic() - start) * 1000, 2)
+    eff_count = int(effect_result or 0)
+    more = (
+        recovered >= RECEIPT_RECOVERY_BATCH_SIZE
+        or eff_count >= EFFECT_RECOVERY_BATCH_SIZE
+    )
+    return recovered, more
 
 
 async def _run_once() -> int:
-    recovered = await _recover_pending()
-    await _recover_effects()
+    recovered, _ = await _run_once_with_backpressure()
     return recovered
 
 
 async def run_recovery_loop():
-    """Poll for pending receipts until cancelled."""
+    """Poll for pending receipts and effects, draining bounded backlog immediately."""
     logger.info("Webhook recovery task started")
     while True:
+        should_continue = False
         try:
-            await _run_once()
+            for _ in range(_MAX_DRAIN_LOOPS_PER_TICK):
+                _, should_continue = await _run_once_with_backpressure()
+                if not should_continue:
+                    break
+                await asyncio.sleep(0)
         except Exception as exc:  # noqa: BLE001 -- never die on a bad batch
             logger.error("Webhook recovery error: %s", exc)
-        await asyncio.sleep(RECOVERY_INTERVAL_SECONDS)
+        if not should_continue:
+            await asyncio.sleep(RECOVERY_INTERVAL_SECONDS)
 
 
 _scheduler_task: "asyncio.Task | None" = None

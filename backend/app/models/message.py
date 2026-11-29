@@ -40,4 +40,11 @@ class Message(Base):
         # (WHERE user_id = ... ORDER BY created_at DESC).
         # Created by migration q8r9s0t1u2v3 (PR C).
         Index("ix_messages_user_created", "user_id", text("created_at DESC")),
+        Index(
+            "ix_messages_unread_count",
+            "user_id",
+            "created_at",
+            "id",
+            postgresql_where=text("direction = 'INCOMING'"),
+        ),
     )

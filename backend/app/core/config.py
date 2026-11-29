@@ -1,9 +1,10 @@
 from typing import List, Literal
 
-from pydantic import AnyHttpUrl, PostgresDsn
+from pydantic import AnyHttpUrl, PostgresDsn, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.env import resolve_env_file
+from app.core.webhook_timing import resolve_effect_claim_seconds, validate_webhook_timing
 
 # Production guard thresholds — see docs/remediation/migration-controls.md
 # ("P0.1 production startup guards") for the enforced-control table.
@@ -160,6 +161,12 @@ class Settings(BaseSettings):
     # WEBHOOK_EVENT_TTL so a claim left behind by a crashed worker is
     # reclaimable inside the replay horizon (F02).
     WEBHOOK_EVENT_CLAIM_SECONDS: int = 120
+    WEBHOOK_EFFECT_CLAIM_SECONDS: int | None = None
+    WEBHOOK_RECOVERY_GRACE_SECONDS: int = 30
+    WEBHOOK_RECOVERY_INTERVAL_SECONDS: int = 15
+    WEBHOOK_RECOVERY_BATCH_SIZE: int = 200
+    WEBHOOK_EFFECT_RECOVERY_LIMIT: int = 200
+    WEBHOOK_PURGE_BATCH_SIZE: int = 1000
 
     # Health watchdog (background monitoring + alerting)
     HEALTH_WATCHDOG_ENABLED: bool = True
@@ -181,6 +188,32 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = ""
     SMTP_USE_TLS: bool = True
+
+    @property
+    def effective_webhook_effect_claim_seconds(self) -> int:
+        return resolve_effect_claim_seconds(
+            self.WEBHOOK_EFFECT_CLAIM_SECONDS,
+            self.WEBHOOK_EVENT_CLAIM_SECONDS,
+        )
+
+    @model_validator(mode="after")
+    def validate_timing_configuration(self) -> "Settings":
+        try:
+            validate_webhook_timing(
+                ttl_seconds=self.WEBHOOK_EVENT_TTL,
+                event_claim_seconds=self.WEBHOOK_EVENT_CLAIM_SECONDS,
+                effect_claim_seconds=self.effective_webhook_effect_claim_seconds,
+                grace_seconds=self.WEBHOOK_RECOVERY_GRACE_SECONDS,
+                interval_seconds=self.WEBHOOK_RECOVERY_INTERVAL_SECONDS,
+                recovery_batch_size=self.WEBHOOK_RECOVERY_BATCH_SIZE,
+                effect_recovery_limit=self.WEBHOOK_EFFECT_RECOVERY_LIMIT,
+                purge_batch_size=self.WEBHOOK_PURGE_BATCH_SIZE,
+            )
+        except ValueError as exc:
+            # Raise RuntimeError rather than ValueError so pydantic does not wrap
+            # it in ValidationError (whose input_value repr leaks secret fields).
+            raise RuntimeError(str(exc)) from None
+        return self
 
     model_config = SettingsConfigDict(
         env_ignore_empty=True,

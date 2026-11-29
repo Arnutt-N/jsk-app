@@ -141,68 +141,87 @@ async def handle_send_message(
 
     line_user_id = current_room.replace("conversation:", "")
 
-    async with AsyncSessionLocal() as db:
-        committed = False
-        try:
+    sent_message: dict = {}
+    msg_data: dict | None = None
+    chat_user = None
+    committed = False
+    try:
+        async with AsyncSessionLocal() as db:
             result = await svc.send_message(line_user_id, text, admin_id_int, db)
             await db.commit()
             committed = True
             if result.get("success") is False:
-                # A2: push failed — the record is committed for audit/retry.
-                # The console already honors MESSAGE_FAILED; retryable=True
-                # because the message never reached LINE (a retry sends a new
-                # message, it cannot duplicate one the customer got).
+                # A2: push failed - the record is committed for audit/retry.
                 await send_message_failed(
-                    websocket, temp_id,
+                    websocket,
+                    temp_id,
                     result.get("error") or "LINE push failed",
-                    timestamp, retryable=True,
+                    timestamp,
+                    retryable=True,
                 )
                 return
             sent_message = result.get("message") or {}
             if sent_message:
-                msg_data = dict(sent_message)
-                msg_data["temp_id"] = temp_id
-                await ws.send_personal(websocket, {
-                    "type": WSEventType.MESSAGE_SENT.value,
-                    "payload": msg_data,
-                    "timestamp": timestamp
-                })
-                latency_ms = (time.time() - message_start_time) * 1000
-                health.record_message_sent(latency_ms)
-                await ws.broadcast_to_room(current_room, {
-                    "type": WSEventType.NEW_MESSAGE.value,
-                    "payload": msg_data,
-                    "timestamp": timestamp
-                }, exclude_websocket=websocket)
                 try:
                     resolve_by_line_id = get_resolve_by_line_id()
-                    notify = get_notify_admins_message_sent()
                     chat_user = await resolve_by_line_id(db, line_user_id)
-                    await notify(
-                        line_user_id=line_user_id,
-                        display_name=(chat_user.display_name if chat_user else None) or "LINE User",
-                        picture_url=chat_user.picture_url if chat_user else None,
-                        chat_mode=chat_user.chat_mode.value if chat_user and chat_user.chat_mode else "BOT",
-                        content=msg_data.get("content") or "[Message]",
-                        created_at=msg_data["created_at"],
-                        db=db,
-                    )
-                except Exception as e:
-                    logger.warning("Post-send sidebar broadcast failed (non-fatal): %s", e)
-        except HTTPException as e:
-            await send_message_failed(websocket, temp_id, str(e.detail), timestamp)
-        except Exception as e:
-            logger.error("Error sending live-chat message: %s", e)
-            if committed:
-                await send_message_failed(
-                    websocket, temp_id,
-                    "Message sent but confirmation failed — refresh instead of resending",
-                    timestamp, retryable=False,
+                except Exception as exc:
+                    logger.warning("Pre-fanout user lookup failed (non-fatal): %s", exc)
+
+        # DB session is now closed before any WebSocket or Redis Pub/Sub I/O.
+        if sent_message:
+            msg_data = dict(sent_message)
+            msg_data["temp_id"] = temp_id
+            await ws.send_personal(
+                websocket,
+                {
+                    "type": WSEventType.MESSAGE_SENT.value,
+                    "payload": msg_data,
+                    "timestamp": timestamp,
+                },
+            )
+            latency_ms = (time.time() - message_start_time) * 1000
+            health.record_message_sent(latency_ms)
+            await ws.broadcast_to_room(
+                current_room,
+                {
+                    "type": WSEventType.NEW_MESSAGE.value,
+                    "payload": msg_data,
+                    "timestamp": timestamp,
+                },
+                exclude_websocket=websocket,
+            )
+            try:
+                notify = get_notify_admins_message_sent()
+                await notify(
+                    line_user_id=line_user_id,
+                    display_name=(chat_user.display_name if chat_user else None) or "LINE User",
+                    picture_url=chat_user.picture_url if chat_user else None,
+                    chat_mode=chat_user.chat_mode.value
+                    if chat_user and chat_user.chat_mode
+                    else "BOT",
+                    content=msg_data.get("content") or "[Message]",
+                    created_at=msg_data["created_at"],
+                    user_id=chat_user.id if chat_user else None,
                 )
-            else:
-                await send_message_failed(
-                    websocket, temp_id, "Failed to send message", timestamp, retryable=True,
-                )
+            except Exception as e:
+                logger.warning("Post-send sidebar broadcast failed (non-fatal): %s", e)
+    except HTTPException as e:
+        await send_message_failed(websocket, temp_id, str(e.detail), timestamp)
+    except Exception as e:
+        logger.error("Error sending live-chat message: %s", e)
+        if committed:
+            await send_message_failed(
+                websocket,
+                temp_id,
+                "Message sent but confirmation failed - refresh instead of resending",
+                timestamp,
+                retryable=False,
+            )
+        else:
+            await send_message_failed(
+                websocket, temp_id, "Failed to send message", timestamp, retryable=True
+            )
 
 
 async def handle_claim_session(

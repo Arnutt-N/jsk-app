@@ -11,19 +11,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging_utils import mask_line_id
 from app.models.intent import IntentResponse
 from app.models.message import MessageDirection
-from app.models.webhook_effect import WebhookEffect
-from app.schemas.ws_events import WSEventType
 from app.services.line_service import describe_line_message
-from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
+from app.services.outbox import (
+    Outbox,
+    drain_outbox,
+    effect_room,
+    effect_sidebar,
+    ephemeral,
+    new_outbox,
+    reply,
+)
 from app.services.response_parser import parse_response
+from app.services.webhook_effect_service import (
+    deliver_room_effect,
+    deliver_sidebar_effect,
+    record_inbound_effect,
+    snapshot_from_saved_message,
+)
 
 from ._deps import (
     get_friend_service,
     get_handoff_service,
     get_line_service,
-    get_ws_manager,
 )
-from .broadcast import notify_admins_conversation_update
 from .commands import (
     BOOKING_QUERY_KEYWORDS,
     handle_bind_phone,
@@ -44,20 +54,32 @@ def _utcnow_isoformat() -> str:
     return _utcnow().isoformat()
 
 
-def _record_inbound_effect(db: AsyncSession, event, line_user_id: str, message_id) -> None:
-    """Persist the durable intent for this message's internal fan-out (F08).
-
-    Written in the same transaction as the message row, so a crash after the
-    commit but before the outbox drain can be replayed by the recovery loop.
-    """
+async def _enqueue_inbound_message_effects(
+    db: AsyncSession,
+    event,
+    line_user_id: str,
+    user,
+    saved_message,
+    box: Outbox,
+) -> None:
+    """Persist durable inbound effect intent and queue separate room/sidebar tasks."""
     event_id = getattr(event, "webhook_event_id", None)
-    if not event_id or message_id is None:
-        return
-    db.add(WebhookEffect(
-        dedupe_key=f"{event_id}:inbound",
+    claim_token = await record_inbound_effect(
+        db, event_id, line_user_id, getattr(saved_message, "id", None)
+    )
+    snapshot = snapshot_from_saved_message(
+        event_id=event_id,
         line_user_id=line_user_id,
-        message_id=message_id,
-    ))
+        user=user,
+        saved_message=saved_message,
+    )
+    dedupe_key = snapshot.dedupe_key or None
+    if claim_token is not None and dedupe_key and isinstance(box, Outbox):
+        box.effect_claim_tokens[dedupe_key] = claim_token
+    box.append(effect_room(partial(deliver_room_effect, snapshot), dedupe_key=dedupe_key))
+    box.append(
+        effect_sidebar(partial(deliver_sidebar_effect, snapshot), dedupe_key=dedupe_key)
+    )
 
 
 async def handle_message_event(
@@ -83,7 +105,6 @@ async def handle_message_event(
 
 async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box: Outbox):
     line_svc = get_line_service()
-    ws = get_ws_manager()
     friend_svc = get_friend_service()
     handoff_svc = get_handoff_service()
 
@@ -132,31 +153,15 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             commit=False,
             user_id=user.id,
         )
-        _record_inbound_effect(db, event, line_user_id, saved_message.id)
-
-        room_id = ws.get_room_id(line_user_id)
-        incoming_payload = {
-            "type": WSEventType.NEW_MESSAGE.value,
-            "payload": {
-                "id": saved_message.id,
-                "line_user_id": line_user_id,
-                "direction": "INCOMING",
-                "content": text,
-                "message_type": "text",
-                "sender_role": "USER",
-                "created_at": saved_message.created_at.isoformat()
-            },
-            "timestamp": _utcnow_isoformat()
-        }
-        box.append(partial(ws.broadcast_to_room, room_id, incoming_payload))
-
-        box.append(partial(notify_admins_conversation_update, line_user_id, user, saved_message, text, db))
+        await _enqueue_inbound_message_effects(
+            db, event, line_user_id, user, saved_message, box
+        )
 
         if user.chat_mode and user.chat_mode.value == "HUMAN":
-            logger.info(f"User {mask_line_id(line_user_id)} in HUMAN mode — skipping bot reply")
+            logger.info(f"User {mask_line_id(line_user_id)} in HUMAN mode - skipping bot reply")
             return
 
-        box.append(partial(line_svc.show_loading_animation, line_user_id))
+        box.append(ephemeral(partial(line_svc.show_loading_animation, line_user_id)))
 
         # Legacy exact-"0" handoff (SakonNakhonBot parity): pure exact match,
         # BEFORE substring handoff keywords and BEFORE the ^0\d{9}$ phone
@@ -272,23 +277,6 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             commit=False,
             user_id=user.id,
         )
-        _record_inbound_effect(db, event, line_user_id, saved_message.id)
-
-        room_id = ws.get_room_id(line_user_id)
-        incoming_payload = {
-            "type": WSEventType.NEW_MESSAGE.value,
-            "payload": {
-                "id": saved_message.id,
-                "line_user_id": line_user_id,
-                "direction": "INCOMING",
-                "content": content,
-                "message_type": message_type,
-                "payload": payload,
-                "sender_role": "USER",
-                "created_at": saved_message.created_at.isoformat()
-            },
-            "timestamp": _utcnow_isoformat()
-        }
-        box.append(partial(ws.broadcast_to_room, room_id, incoming_payload))
-
-        box.append(partial(notify_admins_conversation_update, line_user_id, user, saved_message, content, db))
+        await _enqueue_inbound_message_effects(
+            db, event, line_user_id, user, saved_message, box
+        )

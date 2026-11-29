@@ -151,5 +151,25 @@ async def detailed_health(
         }
         if checks["status"] == "healthy":
             checks["status"] = "degraded"
-    
+
+    # Webhook recovery backlog & counters
+    try:
+        from app.tasks.webhook_recovery import get_recovery_health_snapshot
+
+        checks["services"]["webhook_recovery"] = await get_recovery_health_snapshot(db)
+    except Exception:
+        logger.exception("health detailed webhook recovery check failed")
+        checks["services"]["webhook_recovery"] = {"status": "unhealthy"}
+
     return checks
+
+
+@router.get("/health/webhook-recovery")
+async def webhook_recovery_health(
+    db: AsyncSession = Depends(get_db),
+    _current_admin: User = Depends(get_current_admin),
+):
+    """Admin-only snapshot of webhook receipt/effect recovery metrics and backlog."""
+    from app.tasks.webhook_recovery import get_recovery_health_snapshot
+
+    return await get_recovery_health_snapshot(db)
