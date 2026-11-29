@@ -255,6 +255,25 @@ class BroadcastService:
 
         return messages[:5]  # LINE API limit
 
+    @staticmethod
+    def _snapshot(messages: list) -> list[dict]:
+        """Serialize validated LINE messages to plain dicts for storage."""
+        return [message.to_dict() for message in messages]
+
+    @staticmethod
+    def _restore_snapshot(snapshot: list[dict]) -> list:
+        """Rebuild LINE messages from the scheduled snapshot."""
+        from linebot.v3.messaging import Message
+
+        messages = []
+        for item in snapshot:
+            try:
+                messages.append(Message.from_dict(dict(item)))
+            except Exception as exc:
+                logger.error("Broadcast snapshot message is unreadable: %s", exc)
+                return []
+        return messages[:5]
+
     # ------------------------------------------------------------------ #
     #  Send
     # ------------------------------------------------------------------ #
@@ -265,19 +284,23 @@ class BroadcastService:
             raise ValueError(f"Cannot send broadcast in status {broadcast.status}")
 
         claimed_version = self._version(broadcast)
-        # Build the outbound payload ONCE, before the claim, and send that exact
-        # snapshot. Campaign edits are blocked by the version guard below; a
-        # mutable OBJECT_REF template is frozen at this point instead of being
-        # re-resolved after the claim (F17). This also removes the second
-        # template lookup + build per send.
-        messages = await self._build_messages(broadcast, db)
+        # A scheduled send replays the snapshot approved at schedule time. Any
+        # other case (draft send, pre-snapshot row) builds now; the version
+        # guard below pins the campaign fields for that path. A mutable
+        # OBJECT_REF template edit after scheduling cannot alter the snapshot
+        # (F17).
+        snapshot = getattr(broadcast, "scheduled_content_snapshot", None)
+        if snapshot is not None:
+            messages = self._restore_snapshot(snapshot)
+        else:
+            messages = await self._build_messages(broadcast, db)
         if not messages:
             await self._mark_invalid(db, broadcast, expected_version=claimed_version)
             raise BroadcastValidationError("Broadcast has no valid messages to send")
 
         # Atomic claim: exactly one sender may flip DRAFT/SCHEDULED to SENDING.
-        # The version guard pins the payload being sent; the lease token proves
-        # later writes still belong to us.
+        # The version guard pins the snapshot/payload being sent; the lease
+        # token proves later writes still belong to us.
         lease_owner = str(broadcast.id)
         claimed = await db.execute(
             update(Broadcast)
@@ -409,6 +432,13 @@ class BroadcastService:
         if scheduled_at <= now:
             raise ValueError("scheduled_at must be in the future")
 
+        # Freeze the validated outgoing content at schedule time. A scheduled
+        # send replays this snapshot, so an OBJECT_REF template edit after
+        # approval cannot change what goes out (F17).
+        snapshot_messages = await self._build_messages(broadcast, db)
+        if not snapshot_messages:
+            raise BroadcastValidationError("Broadcast has no valid messages to schedule")
+
         result = await db.execute(
             update(Broadcast)
             .where(
@@ -420,6 +450,7 @@ class BroadcastService:
                 status=BroadcastStatus.SCHEDULED,
                 scheduled_at=scheduled_at,
                 payload_version=Broadcast.payload_version + 1,
+                scheduled_content_snapshot=self._snapshot(snapshot_messages),
             )
         )
         if result.rowcount != 1:
@@ -429,6 +460,7 @@ class BroadcastService:
         broadcast.status = BroadcastStatus.SCHEDULED
         broadcast.scheduled_at = scheduled_at
         broadcast.payload_version = self._version(broadcast) + 1
+        broadcast.scheduled_content_snapshot = self._snapshot(snapshot_messages)
         await db.commit()
         await db.refresh(broadcast)
         return broadcast
@@ -452,6 +484,7 @@ class BroadcastService:
                 status=BroadcastStatus.CANCELLED,
                 scheduled_at=None,
                 payload_version=Broadcast.payload_version + 1,
+                scheduled_content_snapshot=None,
             )
         )
         if claimed.rowcount != 1:
@@ -463,6 +496,7 @@ class BroadcastService:
         broadcast.status = BroadcastStatus.CANCELLED
         broadcast.scheduled_at = None
         broadcast.payload_version = self._version(broadcast) + 1
+        broadcast.scheduled_content_snapshot = None
         await db.refresh(broadcast)
         return broadcast
 

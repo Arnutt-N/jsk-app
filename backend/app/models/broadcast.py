@@ -51,6 +51,10 @@ class Broadcast(Base):
     success_count = Column(Integer, default=0)
     failure_count = Column(Integer, default=0)
     payload_version = Column(Integer, nullable=False, default=1, server_default="1")
+    # Validated LINE message dicts frozen at schedule time. A scheduled send
+    # builds from this snapshot, so a later template edit cannot change the
+    # approved content (F17). NULL for drafts and pre-snapshot rows.
+    scheduled_content_snapshot = Column(JSONB, nullable=True)
     send_lease_owner = Column(String(64), nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     operation_id = Column(String(36), nullable=True, unique=True, index=True)
