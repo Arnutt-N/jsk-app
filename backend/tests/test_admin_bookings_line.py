@@ -4,7 +4,7 @@ Operator decisions 2026-10-21: channels send independently (both go out when
 both are on), `line_enabled` defaults OFF (explicit opt-in from the settings
 menu), quota display is read-only.
 """
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -14,14 +14,20 @@ from fastapi import HTTPException
 from app.api.v1.endpoints import admin_bookings
 from app.models.booking import BookingStatus
 from app.schemas.booking import BookingSettingsIn
-from app.services import booking_notifications, booking_settings
+from app.services import booking_email, booking_notifications, booking_service, booking_settings
 from app.services.booking_service import BookingConfig, ReminderUnit, local_now
+from app.services.delivery_outcome import DeliveryOutcome
 from app.services.line_service import line_service
 
 
-@pytest.fixture(autouse=True)
-def _clear_outcome_ok(monkeypatch):
-    monkeypatch.setattr(admin_bookings, "clear_reminder_outcome", AsyncMock(return_value=True))
+def _fake_reminder_db(booking):
+    class _Result:
+        def scalar_one_or_none(self):
+            return booking
+
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=_Result())
+    return db
 
 
 def _booking(**overrides):
@@ -146,18 +152,27 @@ async def test_both_channels_off_sends_nothing():
 
 @pytest.mark.asyncio
 async def test_reminder_line_off_skips_push_but_email_still_goes():
-    db = AsyncMock()
-    booking = _booking(email="citizen@example.com")
+    booking = _resend_stored_booking(email="citizen@example.com")
+    db = _fake_reminder_db(booking)
+    token = datetime.now(timezone.utc)
     with patch.object(
-        booking_notifications, "load_booking_config", new=AsyncMock(return_value=_config(email_enabled=True, line_enabled=False))
+        booking_service, "_upsert_channel_row", new=AsyncMock()
+    ), patch.object(
+        booking_service, "_encrypt_target", side_effect=lambda s: f"enc:{s}"
     ), patch.object(
         booking_notifications, "send_booking_email", new=AsyncMock(return_value=True)
     ) as mail, patch.object(
-        booking_notifications, "resolve_raw_for_push", new=AsyncMock()
+        booking_notifications, "resolve_line_push_target", new=AsyncMock()
     ) as resolve, patch.object(
         booking_notifications.line_service, "push_messages", new=AsyncMock()
     ) as push:
-        assert await booking_notifications.send_booking_reminder(db, booking, SimpleNamespace()) is True
+        res = await booking_service.execute_scheduled_reminder(
+            db,
+            booking_id=booking.id,
+            token=token,
+            config=_config(email_enabled=True, line_enabled=False),
+        )
+    assert res.overall_outcome is DeliveryOutcome.SENT
     mail.assert_awaited_once()
     resolve.assert_not_called()
     push.assert_not_called()
@@ -169,15 +184,20 @@ async def test_update_settings_omitted_line_toggle_keeps_stored_value():
     payload = BookingSettingsIn(**{k: v for k, v in _settings_payload().items() if k != "line_enabled"})
     assert payload.line_enabled is None
     captured = {}
+
+    async def _save(_db, update_payload, **_kw):
+        captured["update"] = update_payload
+        return _full_config(line_enabled=True)
+
     with patch.object(
         admin_bookings, "load_booking_config", new=AsyncMock(return_value=_full_config(line_enabled=True))
     ), patch.object(
-        admin_bookings, "save_booking_config", new=AsyncMock(side_effect=lambda db, config: captured.update(config=config) or config)
+        admin_bookings, "save_booking_config", new=AsyncMock(side_effect=_save)
     ), patch.object(
         admin_bookings, "create_audit_log", new=AsyncMock()
     ):
         result = await admin_bookings.update_booking_settings(payload, db=db, admin=SimpleNamespace(id=2))
-    assert captured["config"].line_enabled is True
+    assert captured["update"].line_enabled is None
     assert result.line_enabled is True
 
 
@@ -189,7 +209,7 @@ async def test_update_settings_explicit_line_toggle_is_honoured():
     with patch.object(
         admin_bookings, "load_booking_config", new=AsyncMock(return_value=_full_config(line_enabled=False))
     ), patch.object(
-        admin_bookings, "save_booking_config", new=AsyncMock(side_effect=lambda db, config: captured.update(config=config) or config)
+        admin_bookings, "save_booking_config", new=AsyncMock(side_effect=lambda db, config, **_kw: captured.update(config=config) or config)
     ), patch.object(
         admin_bookings, "create_audit_log", new=AsyncMock()
     ):
@@ -278,31 +298,41 @@ async def test_email_raise_does_not_block_line_push():
 
 @pytest.mark.asyncio
 async def test_remind_uses_the_real_line_gate():
-    db = AsyncMock()
-    booking = _booking()
+    booking = _resend_stored_booking(email=None)
+    db = _fake_reminder_db(booking)
+    token = datetime.now(timezone.utc)
     with patch.object(
-        booking_notifications, "load_booking_config", new=AsyncMock(return_value=_config(line_enabled=True))
+        booking_service, "_upsert_channel_row", new=AsyncMock()
     ), patch.object(
-        booking_notifications, "resolve_raw_for_push", new=AsyncMock(return_value="U1")
+        booking_service, "_encrypt_target", side_effect=lambda s: f"enc:{s}"
+    ), patch.object(
+        booking_notifications, "resolve_line_push_target", new=AsyncMock(return_value="U1")
     ), patch.object(
         booking_notifications.line_service, "push_messages", new=AsyncMock(return_value=None)
     ) as push:
-        assert await booking_notifications.send_booking_reminder(db, booking, SimpleNamespace(id=7)) is True
+        res = await booking_service.execute_scheduled_reminder(
+            db, booking_id=booking.id, token=token, config=_config(line_enabled=True)
+        )
+    assert res.overall_outcome is DeliveryOutcome.SENT
     push.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_remind_line_off_never_resolves_the_line_id():
-    db = AsyncMock()
-    booking = _booking()
+    booking = _resend_stored_booking(email=None)
+    db = _fake_reminder_db(booking)
+    token = datetime.now(timezone.utc)
     with patch.object(
-        booking_notifications, "load_booking_config", new=AsyncMock(return_value=_config(line_enabled=False))
+        booking_service, "_upsert_channel_row", new=AsyncMock()
     ), patch.object(
-        booking_notifications, "resolve_raw_for_push", new=AsyncMock(return_value="U1")
+        booking_notifications, "resolve_line_push_target", new=AsyncMock(return_value="U1")
     ) as resolve, patch.object(
         booking_notifications.line_service, "push_messages", new=AsyncMock()
     ) as push:
-        assert await booking_notifications.send_booking_reminder(db, booking, SimpleNamespace(id=7)) is False
+        res = await booking_service.execute_scheduled_reminder(
+            db, booking_id=booking.id, token=token, config=_config(line_enabled=False)
+        )
+    assert res.overall_outcome is DeliveryOutcome.NOT_SENT
     resolve.assert_not_called()
     push.assert_not_called()
 
@@ -378,6 +408,9 @@ def _resend_stored_booking(**overrides):
         "note": None,
         "email": "citizen@example.com",
         "reminder_sent_at": None,
+        "reminder_failed_at": None,
+        "reminder_claimed_at": None,
+        "reminder_channels": [],
         "user": SimpleNamespace(id=7),
     }
     values.update(overrides)
@@ -386,20 +419,26 @@ def _resend_stored_booking(**overrides):
 
 @pytest.mark.asyncio
 async def test_resend_with_both_channels_off_records_failed_outcome():
-    db = AsyncMock()
     booking = _resend_stored_booking()
+    db = _fake_reminder_db(booking)
     with patch.object(
-        admin_bookings, "load_booking_config", new=AsyncMock(return_value=SimpleNamespace(resend_enabled=True))
+        admin_bookings,
+        "load_booking_config",
+        new=AsyncMock(
+            return_value=SimpleNamespace(
+                resend_enabled=True, email_enabled=False, line_enabled=False
+            )
+        ),
     ), patch.object(
         admin_bookings.booking_service, "load_booking_for_reminder", new=AsyncMock(return_value=booking)
     ), patch.object(
-        admin_bookings.booking_service, "claim_reminder_for_staff",
+        admin_bookings.booking_service,
+        "claim_reminder_for_staff",
         new=AsyncMock(return_value=datetime(2026, 10, 26, 8, 30)),
     ), patch.object(
-        booking_notifications, "load_booking_config",
-        new=AsyncMock(return_value=SimpleNamespace(email_enabled=False, line_enabled=False)),
+        booking_service, "_upsert_channel_row", new=AsyncMock()
     ), patch.object(
-        booking_notifications, "send_booking_email", new=AsyncMock()
+        booking_email, "send_booking_email", new=AsyncMock()
     ) as mail, patch.object(
         booking_notifications.line_service, "push_messages", new=AsyncMock()
     ) as push, patch.object(

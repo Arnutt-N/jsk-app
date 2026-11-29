@@ -157,16 +157,24 @@ def test_blank_service_types_are_dropped():
 async def test_settings_update_is_persisted_and_audit_logged():
     db = AsyncMock()
     payload = BookingSettingsIn(**_settings_payload(reminder_lead_value=3, reminder_lead_unit=ReminderUnit.HOUR))
+    saved_result = SimpleNamespace(
+        enabled=True,
+        reminder_enabled=True,
+        reminder_lead_value=3,
+        reminder_lead_unit=ReminderUnit.HOUR,
+        slot_capacity=3,
+        email_enabled=True,
+        line_enabled=True,
+    )
 
-    with patch.object(admin_bookings, "load_booking_config", new=AsyncMock(return_value=SimpleNamespace(email_enabled=True, line_enabled=True))), \
-         patch.object(admin_bookings, "save_booking_config", new=AsyncMock()) as save, \
+    with patch.object(admin_bookings, "save_booking_config", new=AsyncMock(return_value=saved_result)) as save, \
          patch.object(admin_bookings, "create_audit_log", new=AsyncMock()) as audit:
         result = await admin_bookings.update_booking_settings(
             payload, db=db, admin=SimpleNamespace(id=5)
         )
 
     saved_config = save.await_args.args[1]
-    assert saved_config.email_enabled is True
+    assert saved_config.email_enabled is None
     assert saved_config.reminder_lead_value == 3
     assert saved_config.reminder_lead_unit is ReminderUnit.HOUR
     assert saved_config.blackout_dates == frozenset({date(2026, 12, 5)})
@@ -174,6 +182,7 @@ async def test_settings_update_is_persisted_and_audit_logged():
     kwargs = audit.await_args.kwargs
     assert kwargs["action"] == "update_booking_settings"
     assert kwargs["details"]["reminder_lead"] == "3 HOUR"
+    assert result.email_enabled is True
     assert result.reminder_lead_value == 3
     db.commit.assert_awaited()
 
@@ -182,9 +191,17 @@ async def test_settings_update_is_persisted_and_audit_logged():
 async def test_settings_update_with_explicit_email_choice_is_honored():
     db = AsyncMock()
     payload = BookingSettingsIn(**_settings_payload(email_enabled=False))
+    saved_result = SimpleNamespace(
+        enabled=True,
+        reminder_enabled=True,
+        reminder_lead_value=1,
+        reminder_lead_unit=ReminderUnit.DAY,
+        slot_capacity=3,
+        email_enabled=False,
+        line_enabled=True,
+    )
 
-    with patch.object(admin_bookings, "load_booking_config", new=AsyncMock(return_value=SimpleNamespace(email_enabled=True, line_enabled=True))), \
-         patch.object(admin_bookings, "save_booking_config", new=AsyncMock()) as save, \
+    with patch.object(admin_bookings, "save_booking_config", new=AsyncMock(return_value=saved_result)) as save, \
          patch.object(admin_bookings, "create_audit_log", new=AsyncMock()):
         result = await admin_bookings.update_booking_settings(
             payload, db=db, admin=SimpleNamespace(id=5)

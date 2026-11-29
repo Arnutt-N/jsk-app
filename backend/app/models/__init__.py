@@ -2,7 +2,7 @@ from .access_request import AccessRequest, AccessRequestStatus
 from .audit_log import AuditLog
 from .auth_session import AuthSession
 from .auto_reply import AutoReply
-from .booking import Booking
+from .booking import Booking, BookingReminderChannel
 from .broadcast import Broadcast
 from .business_hours import BusinessHours
 from .canned_response import CannedResponse
@@ -41,6 +41,7 @@ __all__ = [
     "AuthSession",
     "AutoReply",
     "Booking",
+    "BookingReminderChannel",
     "Broadcast",
     "BusinessHours",
     "CannedResponse",

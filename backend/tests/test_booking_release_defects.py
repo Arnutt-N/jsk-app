@@ -117,12 +117,12 @@ async def test_smtp_timeout_after_send_message_entered_is_unknown(monkeypatch):
         provider_result = await booking_email.send_booking_email(
             "citizen@example.com", "subject", "body"
         )
-        aggregate_result = await booking_notifications.send_booking_reminder_outcome(
-            AsyncMock(), _booking(), _booking().user
+        channel_result, _ = await booking_notifications.send_email_channel(
+            "citizen@example.com", subject="subject", body="body"
         )
 
     unknown = _expected_outcome("UNKNOWN")
-    assert (provider_result, aggregate_result) == (unknown, unknown)
+    assert (provider_result, channel_result) == (unknown, unknown)
     assert "send_message" in entered
     assert hasattr(booking_notifications, "DeliveryOutcome")
 
@@ -147,21 +147,13 @@ async def test_line_circuit_open_push_is_not_sent_at_aggregate_boundary(monkeypa
     )
     monkeypatch.setattr(booking_notifications.line_service, "_cb_failures", 99)
 
-    with (
-        patch.object(
-            booking_notifications,
-            "resolve_raw_for_push",
-            new=AsyncMock(return_value="U123"),
-        ),
-        patch.object(
-            booking_notifications,
-            "load_booking_config",
-            new=AsyncMock(return_value=_reminder_config(email_enabled=False, line_enabled=True)),
-        ),
-    ):
-        outcome = await booking_notifications.send_booking_reminder_outcome(
-            AsyncMock(), _booking(), _booking().user
-        )
+    snapshot = booking_notifications.build_line_reminder_snapshot(_booking())
+    outcome, _ = await booking_notifications.send_line_channel(
+        "U123",
+        alt_text=snapshot["alt_text"],
+        contents=snapshot["contents"],
+        retry_key="retry-key-cb",
+    )
 
     assert outcome == _expected_outcome("NOT_SENT")
     assert hasattr(booking_notifications, "DeliveryOutcome")
@@ -256,8 +248,13 @@ async def test_pre_send_ownership_loss_blocks_provider_call():
                     new=AsyncMock(return_value=stale_token),
                 ),
                 patch.object(
-                    booking_reminder,
-                    "send_booking_reminder_outcome",
+                    booking_notifications,
+                    "send_email_channel",
+                    new=send,
+                ),
+                patch.object(
+                    booking_notifications,
+                    "send_line_channel",
                     new=send,
                 ),
             ):

@@ -1,4 +1,5 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -68,24 +69,31 @@ class SettingsService:
 
     @staticmethod
     async def set_many(db: AsyncSession, values: dict[str, str], description: str = None) -> None:
-        """Upsert several settings in one transaction, without committing.
-
-        The caller owns the commit so the settings and any audit row land
-        together; a failure partway leaves every old value untouched (F07).
-        """
+        """Atomically upsert settings in sorted key order via PG ON CONFLICT."""
+        if not values:
+            return
         for key in values:
             if key in SECRET_DENY_LIST:
                 raise ValueError("ห้ามเก็บรหัสลับใน SystemSetting — ใช้หน้า Credentials แทน")
-        result = await db.execute(
-            select(SystemSetting).where(SystemSetting.key.in_(list(values)))
+
+        rows = [
+            {
+                "key": key,
+                "value": str(values[key]),
+                "description": description,
+            }
+            for key in sorted(values.keys())
+        ]
+        stmt = pg_insert(SystemSetting).values(rows)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[SystemSetting.key],
+            set_={
+                "value": stmt.excluded.value,
+                "description": func.coalesce(
+                    stmt.excluded.description, SystemSetting.description
+                ),
+                "updated_at": func.now(),
+            },
         )
-        existing = {row.key: row for row in result.scalars().all()}
-        for key, value in values.items():
-            row = existing.get(key)
-            if row is not None:
-                row.value = value
-                if description:
-                    row.description = description
-            else:
-                db.add(SystemSetting(key=key, value=value, description=description))
+        await db.execute(stmt)
         await db.flush()

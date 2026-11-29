@@ -17,9 +17,15 @@ from sqlalchemy.pool import NullPool
 from app.core.config import settings
 from app.models.booking import Booking, BookingStatus
 from app.models.user import User
-from app.services import booking_service
-from app.services.booking_service import BookingConfig, ReminderUnit, local_now
+from app.services import booking_notifications, booking_service
+from app.services.booking_service import (
+    BookingConfig,
+    ChannelSendPlan,
+    ReminderUnit,
+    local_now,
+)
 from app.services.business_hours_service import BANGKOK_TZ
+from app.services.delivery_outcome import DeliveryOutcome
 from app.tasks import booking_reminder
 
 
@@ -81,14 +87,35 @@ async def test_claim_then_finalize_sets_sent_only_for_the_owning_token():
             token = await booking_service.claim_reminder(db, booking_id)
             await db.commit()
             assert token is not None
+            plans = [ChannelSendPlan(channel="line", recipient="U1", payload={"alt_text": "t", "contents": {}}, attempt_id="k1")]
+            fresh = {"line": (DeliveryOutcome.SENT, None)}
             # A different token must not finalize this lease.
-            assert await booking_service.finalize_reminder(
-                db, booking_id, token - timedelta(seconds=1)
-            ) is False
+            won_wrong, _, _ = await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token - timedelta(seconds=1),
+                plans=plans,
+                fresh_results=fresh,
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
+            )
+            assert won_wrong is False
+            await db.rollback()
             sent, claimed, _ = await _state(Session, booking_id)
             assert sent is None and claimed is not None
             # The owning token finalizes and clears the lease.
-            assert await booking_service.finalize_reminder(db, booking_id, token) is True
+            won_ok, _, _ = await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token,
+                plans=plans,
+                fresh_results=fresh,
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
+            )
+            assert won_ok is True
             await db.commit()
             sent, claimed, _ = await _state(Session, booking_id)
             assert sent is not None and claimed is None
@@ -106,7 +133,17 @@ async def test_failed_reminder_is_excluded_from_later_passes():
         async with Session() as db:
             token = await booking_service.claim_reminder(db, booking_id)
             await db.commit()
-            await booking_service.fail_reminder(db, booking_id, token)
+            plans = [ChannelSendPlan(channel="line", recipient="U1", payload={"alt_text": "t", "contents": {}}, attempt_id="k1")]
+            await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token,
+                plans=plans,
+                fresh_results={"line": (DeliveryOutcome.NOT_SENT, "err")},
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
+            )
             await db.commit()
             _, claimed, _ = await _state(Session, booking_id)
             assert claimed is None
@@ -252,7 +289,10 @@ async def test_cancellation_after_claim_is_seen_on_reload_and_blocks_reminder():
                     new=AsyncMock(return_value=token),
                 ),
                 patch.object(
-                    booking_reminder, "send_booking_reminder_outcome", new=send,
+                    booking_notifications, "send_email_channel", new=send,
+                ),
+                patch.object(
+                    booking_notifications, "send_line_channel", new=send,
                 ),
             ):
                 await booking_reminder._process_due_reminders(db)

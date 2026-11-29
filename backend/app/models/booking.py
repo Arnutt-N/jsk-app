@@ -1,6 +1,7 @@
 import enum
 
 from sqlalchemy import (
+    JSON,
     Column,
     Date,
     DateTime,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     Time,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -60,13 +62,21 @@ class Booking(Base):
     # staff resend clears the marker to request a fresh attempt.
     reminder_failed_at = Column(DateTime(timezone=True), nullable=True)
 
-    # Stable id for one reminder attempt, reused as the LINE retry key while the
-    # attempt is pending. A crash after the provider accepted the push therefore
-    # retries under the same key (no duplicate) until the outcome is recorded;
-    # finalize/fail/clear release it so the next attempt gets a new id (F10).
-    reminder_attempt_id = Column(String(64), nullable=True)
+    # Scalar per-channel & latest summary columns projected from booking_reminder_channels.
+    reminder_latest_outcome = Column(String(16), nullable=True)
+    reminder_latest_at = Column(DateTime(timezone=True), nullable=True)
+    reminder_email_outcome = Column(String(16), nullable=True)
+    reminder_email_sent_at = Column(DateTime(timezone=True), nullable=True)
+    reminder_line_outcome = Column(String(16), nullable=True)
+    reminder_line_sent_at = Column(DateTime(timezone=True), nullable=True)
 
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
+
+    reminder_channels = relationship(
+        "BookingReminderChannel",
+        back_populates="booking",
+        cascade="all, delete-orphan",
+    )
 
     assigned_staff_id = Column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
@@ -92,4 +102,38 @@ class Booking(Base):
             "reminder_sent_at",
             "booking_date",
         ),
+    )
+
+
+class BookingReminderChannel(Base):
+    __tablename__ = "booking_reminder_channels"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    booking_id = Column(
+        Integer, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False
+    )
+    channel = Column(String(16), nullable=False)
+    outcome = Column(String(16), nullable=False, server_default="NOT_SENT")
+    attempt_id = Column(String(64), nullable=True)
+    first_submitted_at = Column(DateTime(timezone=True), nullable=True)
+    recipient_encrypted = Column(Text, nullable=True)
+    payload_snapshot = Column(JSON, nullable=True)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+    last_attempted_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    booking = relationship("Booking", back_populates="reminder_channels")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "booking_id",
+            "channel",
+            name="uq_booking_reminder_channels_booking_channel",
+        ),
+        Index("ix_booking_reminder_channels_booking_id", "booking_id"),
+        Index("ix_booking_reminder_channels_outcome", "outcome"),
     )

@@ -319,7 +319,9 @@ async def get_user(
     current_admin: User = Depends(get_current_admin),
 ):
     """Get user details by ID."""
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(
+        select(User).where(User.id == user_id).with_for_update(key_share=True)
+    )
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -421,7 +423,9 @@ async def update_user(
     current_admin: User = Depends(require_permission(KEY_MANAGE_USERS)),
 ):
     """Update user details."""
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(
+        select(User).where(User.id == user_id).with_for_update(key_share=True)
+    )
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -558,7 +562,9 @@ async def delete_user(
     current_admin: User = Depends(require_permission(KEY_MANAGE_USERS)),
 ):
     """Delete a user. Soft delete by default (set is_active=false). Use ?hard=true for hard delete."""
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(
+        select(User).where(User.id == user_id).with_for_update(key_share=True)
+    )
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -620,7 +626,9 @@ async def reset_password(
 
     # Lock the account first so this path and the self-service reset both take
     # User -> PasswordResetToken in the same order (F18).
-    result = await db.execute(select(User).where(User.id == user_id).with_for_update())
+    result = await db.execute(
+        select(User).where(User.id == user_id).with_for_update(key_share=True)
+    )
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")

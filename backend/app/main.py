@@ -116,6 +116,17 @@ async def lifespan(_: FastAPI):
 
     # Initialize WebSocket manager with Pub/Sub
     await ws_manager.initialize()
+    try:
+        from app.services.booking_settings import (
+            BOOKING_CONFIG_CHANNEL,
+            handle_booking_config_invalidation,
+        )
+
+        await pubsub_manager.subscribe(
+            BOOKING_CONFIG_CHANNEL, handle_booking_config_invalidation
+        )
+    except Exception as exc:
+        logger.warning("Could not subscribe booking config invalidation channel: %s", exc)
 
     # Initialize default business hours
     await _initialize_business_hours()

@@ -15,7 +15,12 @@ from sqlalchemy.dialects import postgresql
 
 from app.models.booking import Booking, BookingStatus
 from app.services.booking_notifications import ReminderOutcome
-from app.services.booking_service import BookingConfig, ReminderUnit, reminder_window
+from app.services.booking_service import (
+    BookingConfig,
+    ReminderExecutionResult,
+    ReminderUnit,
+    reminder_window,
+)
 from app.tasks import booking_reminder
 
 NOW = datetime(2026, 8, 12, 9, 0)
@@ -47,10 +52,16 @@ def _booking(booking_id=1, status=BookingStatus.CONFIRMED):
     return SimpleNamespace(
         id=booking_id,
         queue_number=f"260813-{booking_id:03d}",
+        contact_name="test",
         service_type="ปรึกษากฎหมาย",
         booking_date=date(2026, 8, 13),
         booking_time=time(9, 0),
+        email=None,
         status=status,
+        reminder_sent_at=None,
+        reminder_failed_at=None,
+        reminder_claimed_at=TOKEN,
+        reminder_channels=[],
         user=SimpleNamespace(id=99),
     )
 
@@ -63,22 +74,38 @@ def _patches(*, config=None, due=(), claim=True, send=None, load=None, outcome=N
     async def _default_load(_db, booking_id, token=None):
         return next((b for b in due_list if b.id == booking_id), None)
 
-    async def _outcome(*a, **k):
+    async def _exec(db, *, booking_id, token, config):
+        loader = load or AsyncMock(side_effect=_default_load)
+        booking = await loader(db, booking_id, token=token)
+        if booking is None or booking.status != BookingStatus.CONFIRMED:
+            await db.commit()
+            return ReminderExecutionResult(
+                overall_outcome=ReminderOutcome.NOT_SENT,
+                channel_outcomes={},
+                channels_attempted=(),
+                booking_id=booking_id,
+                not_sendable=True,
+            )
         if outcome is not None:
-            return outcome
-        result = await send(*a, **k)
-        return ReminderOutcome.CONFIRMED if result else ReminderOutcome.FAILED
+            resolved = outcome
+        else:
+            result = await send(db, booking, booking.user)
+            resolved = ReminderOutcome.CONFIRMED if result else ReminderOutcome.FAILED
+        await db.commit()
+        return ReminderExecutionResult(
+            overall_outcome=resolved,
+            channel_outcomes={"line": resolved},
+            channels_attempted=("line",),
+            booking_id=booking_id,
+        )
 
+    exec_mock = AsyncMock(side_effect=_exec)
     return (
         patch.object(booking_reminder, "load_booking_config", new=AsyncMock(return_value=config or _config())),
         patch.object(booking_reminder, "local_now", return_value=NOW),
         patch.object(booking_reminder, "get_due_reminders", new=AsyncMock(return_value=[b.id for b in due_list])),
         patch.object(booking_reminder, "claim_reminder", new=AsyncMock(return_value=TOKEN if claim else None)),
-        patch.object(booking_reminder, "load_booking_for_reminder", new=load or AsyncMock(side_effect=_default_load)),
-        patch.object(booking_reminder, "send_booking_reminder_outcome", new=AsyncMock(side_effect=_outcome)),
-        patch.object(booking_reminder, "finalize_reminder", new=AsyncMock(return_value=True)),
-        patch.object(booking_reminder, "clear_reminder_claim", new=AsyncMock()),
-        patch.object(booking_reminder, "fail_reminder", new=AsyncMock()),
+        patch.object(booking_reminder, "execute_scheduled_reminder", new=exec_mock),
     )
 
 
@@ -99,20 +126,51 @@ async def _process_with_db(db, **kwargs):
     return db
 
 
-async def _capture(**kwargs):
-    """Run one booking and return (db, finalize mock, fail mock)."""
-    patches = _patches(due=(_booking(),), **kwargs)
-    finalize = next(p for p in patches if p.attribute == "finalize_reminder").new
-    fail = next(p for p in patches if p.attribute == "fail_reminder").new
-    for p in patches:
-        p.start()
-    db = AsyncMock()
-    try:
-        await booking_reminder._process_due_reminders(db)
-    finally:
-        for p in patches:
-            p.stop()
-    return db, finalize, fail
+async def _capture(line_outcome: ReminderOutcome, *, status=BookingStatus.CONFIRMED):
+    """Run real execute_scheduled_reminder against a fake session capturing Booking UPDATE params."""
+    from app.services import booking_notifications, booking_service
+
+    booking = _booking(status=status)
+    captured_updates = []
+
+    class _Result:
+        def scalar_one_or_none(self):
+            return booking if booking.status == BookingStatus.CONFIRMED else None
+
+    class _FakeDb:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            if "UPDATE bookings" in sql:
+                compiled = stmt.compile(dialect=postgresql.dialect())
+                captured_updates.append(dict(compiled.params))
+            return _Result()
+
+        async def commit(self):
+            pass
+
+        async def rollback(self):
+            pass
+
+    db = _FakeDb()
+    send_mock = AsyncMock(
+        return_value=(line_outcome, "err" if line_outcome != ReminderOutcome.CONFIRMED else None)
+    )
+    clear_mock = AsyncMock()
+    with (
+        patch.object(booking_service, "local_now", return_value=NOW),
+        patch.object(booking_service, "_upsert_channel_row", new=AsyncMock()),
+        patch.object(booking_service, "_encrypt_target", side_effect=lambda s: f"enc:{s}"),
+        patch.object(booking_service, "clear_reminder_claim", new=clear_mock),
+        patch.object(booking_notifications, "resolve_line_push_target", new=AsyncMock(return_value="U99")),
+        patch.object(booking_notifications, "send_line_channel", new=send_mock),
+    ):
+        result = await booking_service.execute_scheduled_reminder(
+            db,
+            booking_id=booking.id,
+            token=TOKEN,
+            config=_config(email_enabled=False, line_enabled=True),
+        )
+    return result, captured_updates, send_mock, clear_mock
 
 
 # --- the SQL these guards depend on ---
@@ -276,23 +334,16 @@ async def test_the_claim_is_committed_before_the_push():
 
 @pytest.mark.asyncio
 async def test_no_orm_object_is_carried_across_iterations():
-    """`rollback()` expires every instance in the session.
-
-    It does so even under `expire_on_commit=False`, which governs commit only.
-    So the loop must work from plain ids and re-read each booking after its
-    claim commits — otherwise the first lost claim turns every later attribute
-    access into a lazy refresh, which raises MissingGreenlet under async
-    SQLAlchemy and abandons the rest of the batch.
-    """
-    loaded_ids = []
+    """Each due id claims and executes in isolation without carrying stale ORM state."""
+    executed_ids = []
 
     async def _load(_db, booking_id, token=None):
-        loaded_ids.append(booking_id)
+        executed_ids.append(booking_id)
         return _booking(booking_id)
 
     await _process(due=(_booking(1), _booking(2)), claim=True, load=AsyncMock(side_effect=_load))
 
-    assert loaded_ids == [1, 2], "each booking must be re-read after its own claim"
+    assert executed_ids == [1, 2], "each booking must be handled independently"
 
 
 @pytest.mark.asyncio
@@ -335,41 +386,39 @@ async def test_one_failure_does_not_stop_later_bookings():
 
 @pytest.mark.asyncio
 async def test_all_channel_failure_stops_automatic_retries():
-    """A definite failure must not be retried every scheduler pass."""
-    _db, finalize, fail = await _capture(outcome=ReminderOutcome.FAILED)
-    finalize.assert_not_awaited()
-    fail.assert_awaited_once_with(_db, 1, TOKEN)
+    """A definite failure records failure timestamp without marking sent."""
+    res, updates, _send, _clear = await _capture(ReminderOutcome.FAILED)
+    assert res.overall_outcome is ReminderOutcome.NOT_SENT
+    assert updates[-1]["reminder_failed_at"] is not None
+    assert "reminder_sent_at" not in updates[-1]
+    assert updates[-1]["reminder_latest_outcome"] == "NOT_SENT"
 
 
 @pytest.mark.asyncio
 async def test_confirmed_delivery_finalizes_and_does_not_fail():
-    _db, finalize, fail = await _capture(outcome=ReminderOutcome.CONFIRMED)
-    finalize.assert_awaited_once_with(_db, 1, TOKEN, outcome=ReminderOutcome.CONFIRMED)
-    fail.assert_not_awaited()
+    res, updates, _send, _clear = await _capture(ReminderOutcome.CONFIRMED)
+    assert res.overall_outcome is ReminderOutcome.SENT
+    assert updates[-1]["reminder_sent_at"] is not None
+    assert updates[-1]["reminder_failed_at"] is None
+    assert updates[-1]["reminder_latest_outcome"] == "SENT"
 
 
 @pytest.mark.asyncio
 async def test_unknown_outcome_finalizes_rather_than_risks_a_duplicate():
     """An uncertain provider result keeps the sent marker and records failure."""
-    _db, finalize, fail = await _capture(outcome=ReminderOutcome.UNKNOWN)
-    finalize.assert_awaited_once_with(_db, 1, TOKEN, outcome=ReminderOutcome.UNKNOWN)
-    fail.assert_not_awaited()
+    res, updates, _send, _clear = await _capture(ReminderOutcome.UNKNOWN)
+    assert res.overall_outcome is ReminderOutcome.UNKNOWN
+    assert updates[-1]["reminder_sent_at"] is not None
+    assert updates[-1]["reminder_failed_at"] is not None
+    assert updates[-1]["reminder_latest_outcome"] == "UNKNOWN"
 
 
 @pytest.mark.asyncio
 async def test_cancelled_after_claim_skips_send_and_releases_lease():
     """A cancellation between selection and reload must not be mailed (F2)."""
-    cancelled = _booking(status=BookingStatus.CANCELLED)
-    send = AsyncMock(return_value=True)
-    patches = _patches(due=(cancelled,), claim=True, send=send)
-    clear = next(p for p in patches if p.attribute == "clear_reminder_claim").new
-    for p in patches:
-        p.start()
-    db = AsyncMock()
-    try:
-        await booking_reminder._process_due_reminders(db)
-    finally:
-        for p in patches:
-            p.stop()
+    res, _updates, send, clear = await _capture(
+        ReminderOutcome.CONFIRMED, status=BookingStatus.CANCELLED
+    )
+    assert res.not_sendable is True
     send.assert_not_awaited()
-    clear.assert_awaited_once_with(db, 1, TOKEN)
+    clear.assert_awaited_once()

@@ -1,4 +1,4 @@
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,13 +9,14 @@ from pydantic import ValidationError
 from app.api.v1.endpoints import admin_bookings
 from app.models.booking import BookingStatus
 from app.schemas.booking import BookingCreate, BookingSettingsIn
-from app.services import booking_email, booking_notifications
+from app.services import booking_email, booking_notifications, booking_service
 from app.services.booking_email import (
     build_confirmation_email,
     build_reminder_email,
     send_booking_email,
 )
 from app.services.booking_service import ReminderUnit, local_now, update_booking_contact
+from app.services.delivery_outcome import DeliveryOutcome
 
 
 def _booking(**overrides):
@@ -85,54 +86,100 @@ async def test_confirmation_without_email_pushes_to_line():
     push.assert_awaited_once()
 
 
+def _fake_reminder_db(booking):
+    class _Result:
+        def scalar_one_or_none(self):
+            return booking
+
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=_Result())
+    return db
+
+
+def _reminder_booking(**overrides):
+    return _booking(
+        id=41,
+        booking_date=local_now().date() + timedelta(days=2),
+        status=BookingStatus.CONFIRMED,
+        reminder_sent_at=None,
+        reminder_failed_at=None,
+        reminder_claimed_at=datetime.now(timezone.utc),
+        reminder_channels=[],
+        user=SimpleNamespace(id=7),
+        **overrides,
+    )
+
+
 @pytest.mark.asyncio
 async def test_reminder_with_email_also_pushes_to_line():
-    """Independent channels (operator decision 2026-10-21): email success no
-    longer skips the LINE bubble — both go out."""
-    db = AsyncMock()
-    booking = _booking(email="citizen@example.com")
+    """Independent channels: email and LINE push both execute when both are enabled."""
+    booking = _reminder_booking(email="citizen@example.com")
+    db = _fake_reminder_db(booking)
+    token = booking.reminder_claimed_at
     with patch.object(
-        booking_notifications, "load_booking_config", new=AsyncMock(return_value=_config())
+        booking_service, "_upsert_channel_row", new=AsyncMock()
+    ), patch.object(
+        booking_service, "_encrypt_target", side_effect=lambda s: f"enc:{s}"
     ), patch.object(
         booking_notifications, "send_booking_email", new=AsyncMock(return_value=True)
     ) as mail, patch.object(
-        booking_notifications, "_push_flex", new=AsyncMock(return_value=True)
+        booking_notifications, "resolve_line_push_target", new=AsyncMock(return_value="U-1")
+    ), patch.object(
+        booking_notifications.line_service, "push_messages", new=AsyncMock(return_value=None)
     ) as push:
-        assert await booking_notifications.send_booking_reminder(db, booking, SimpleNamespace()) is True
+        res = await booking_service.execute_scheduled_reminder(
+            db, booking_id=booking.id, token=token, config=_config()
+        )
+    assert res.overall_outcome is DeliveryOutcome.SENT
     mail.assert_awaited_once()
     push.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_email_toggle_off_falls_back_to_push():
-    db = AsyncMock()
-    booking = _booking(email="citizen@example.com")
+    booking = _reminder_booking(email="citizen@example.com")
+    db = _fake_reminder_db(booking)
+    token = booking.reminder_claimed_at
     with patch.object(
-        booking_notifications,
-        "load_booking_config",
-        new=AsyncMock(return_value=_config(email_enabled=False)),
+        booking_service, "_upsert_channel_row", new=AsyncMock()
+    ), patch.object(
+        booking_service, "_encrypt_target", side_effect=lambda s: f"enc:{s}"
     ), patch.object(
         booking_notifications, "send_booking_email", new=AsyncMock()
     ) as mail, patch.object(
-        booking_notifications, "_push_flex", new=AsyncMock(return_value=True)
+        booking_notifications, "resolve_line_push_target", new=AsyncMock(return_value="U-2")
+    ), patch.object(
+        booking_notifications.line_service, "push_messages", new=AsyncMock(return_value=None)
     ) as push:
-        assert await booking_notifications.send_booking_reminder(db, booking, SimpleNamespace()) is True
+        res = await booking_service.execute_scheduled_reminder(
+            db, booking_id=booking.id, token=token, config=_config(email_enabled=False)
+        )
+    assert res.overall_outcome is DeliveryOutcome.SENT
     mail.assert_not_awaited()
     push.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_failed_email_falls_back_to_line_push():
-    db = AsyncMock()
-    booking = _booking(email="citizen@example.com")
+    booking = _reminder_booking(email="citizen@example.com")
+    db = _fake_reminder_db(booking)
+    token = booking.reminder_claimed_at
     with patch.object(
-        booking_notifications, "load_booking_config", new=AsyncMock(return_value=_config())
+        booking_service, "_upsert_channel_row", new=AsyncMock()
+    ), patch.object(
+        booking_service, "_encrypt_target", side_effect=lambda s: f"enc:{s}"
     ), patch.object(
         booking_notifications, "send_booking_email", new=AsyncMock(return_value=False)
     ) as mail, patch.object(
-        booking_notifications, "_push_flex", new=AsyncMock(return_value=True)
+        booking_notifications, "resolve_line_push_target", new=AsyncMock(return_value="U-3")
+    ), patch.object(
+        booking_notifications.line_service, "push_messages", new=AsyncMock(return_value=None)
     ) as push:
-        assert await booking_notifications.send_booking_reminder(db, booking, SimpleNamespace()) is True
+        res = await booking_service.execute_scheduled_reminder(
+            db, booking_id=booking.id, token=token, config=_config()
+        )
+    assert res.channel_outcomes["email"] is DeliveryOutcome.NOT_SENT
+    assert res.channel_outcomes["line"] is DeliveryOutcome.SENT
     mail.assert_awaited_once()
     push.assert_awaited_once()
 

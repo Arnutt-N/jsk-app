@@ -162,6 +162,12 @@ class BookingOut(BaseModel):
     note: Optional[str]
     reminder_sent_at: Optional[datetime] = None
     reminder_failed_at: Optional[datetime] = None
+    reminder_latest_outcome: Optional[str] = None
+    reminder_latest_at: Optional[datetime] = None
+    reminder_email_outcome: Optional[str] = None
+    reminder_email_sent_at: Optional[datetime] = None
+    reminder_line_outcome: Optional[str] = None
+    reminder_line_sent_at: Optional[datetime] = None
     assigned_staff_id: Optional[int] = None
     email: Optional[str] = None
 

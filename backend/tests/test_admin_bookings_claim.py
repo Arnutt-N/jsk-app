@@ -27,8 +27,24 @@ from app.models.audit_log import AuditLog
 from app.models.booking import Booking, BookingStatus
 from app.models.user import User, UserRole
 from app.services import booking_notifications
-from app.services.booking_service import local_now
-from app.services.delivery_outcome import DeliveryOutcome
+from app.services.booking_service import BookingConfig, ReminderUnit, local_now
+
+
+def _claim_config():
+    return BookingConfig(
+        enabled=True,
+        service_types=("ปรึกษากฎหมาย",),
+        slot_minutes=30,
+        slot_capacity=3,
+        advance_days=14,
+        blackout_dates=frozenset(),
+        reminder_enabled=True,
+        reminder_lead_value=1,
+        reminder_lead_unit=ReminderUnit.DAY,
+        email_enabled=True,
+        line_enabled=True,
+        resend_enabled=True,
+    )
 
 
 def _fresh_engine():
@@ -98,10 +114,22 @@ async def test_successful_resend_holds_the_cooldown():
     try:
         client = TestClient(app, raise_server_exceptions=False)
         try:
-            with patch.object(
-                admin_bookings,
-                "send_booking_reminder_outcome",
-                new=AsyncMock(return_value=DeliveryOutcome.SENT),
+            with (
+                patch.object(
+                    admin_bookings,
+                    "load_booking_config",
+                    new=AsyncMock(return_value=_claim_config()),
+                ),
+                patch.object(
+                    booking_notifications,
+                    "resolve_line_push_target",
+                    new=AsyncMock(return_value="U-CLAIM-1"),
+                ),
+                patch.object(
+                    booking_notifications.line_service,
+                    "push_messages",
+                    new=AsyncMock(return_value=None),
+                ),
             ):
                 first = client.post(f"/api/v1/admin/bookings/{booking_id}/remind")
                 second = client.post(f"/api/v1/admin/bookings/{booking_id}/remind")
@@ -136,10 +164,22 @@ async def test_successful_resend_clears_a_terminal_failure_marker():
     try:
         client = TestClient(app, raise_server_exceptions=False)
         try:
-            with patch.object(
-                admin_bookings,
-                "send_booking_reminder_outcome",
-                new=AsyncMock(return_value=DeliveryOutcome.SENT),
+            with (
+                patch.object(
+                    admin_bookings,
+                    "load_booking_config",
+                    new=AsyncMock(return_value=_claim_config()),
+                ),
+                patch.object(
+                    booking_notifications,
+                    "resolve_line_push_target",
+                    new=AsyncMock(return_value="U-CLAIM-2"),
+                ),
+                patch.object(
+                    booking_notifications.line_service,
+                    "push_messages",
+                    new=AsyncMock(return_value=None),
+                ),
             ):
                 response = client.post(f"/api/v1/admin/bookings/{booking_id}/remind")
         finally:
@@ -174,6 +214,10 @@ async def test_failed_resend_burns_no_cooldown():
         client = TestClient(app, raise_server_exceptions=False)
         try:
             with patch.object(
+                admin_bookings,
+                "load_booking_config",
+                new=AsyncMock(return_value=_claim_config()),
+            ), patch.object(
                 booking_notifications,
                 "send_booking_email",
                 new=AsyncMock(return_value=False),
@@ -219,10 +263,22 @@ async def test_concurrent_resends_yield_exactly_one_success():
             finally:
                 client.close()
 
-        with patch.object(
-            admin_bookings,
-            "send_booking_reminder_outcome",
-            new=AsyncMock(return_value=DeliveryOutcome.SENT),
+        with (
+            patch.object(
+                admin_bookings,
+                "load_booking_config",
+                new=AsyncMock(return_value=_claim_config()),
+            ),
+            patch.object(
+                booking_notifications,
+                "resolve_line_push_target",
+                new=AsyncMock(return_value="U-CLAIM-RACE"),
+            ),
+            patch.object(
+                booking_notifications.line_service,
+                "push_messages",
+                new=AsyncMock(return_value=None),
+            ),
         ):
             workers = [threading.Thread(target=_fire) for _ in range(5)]
             for worker in workers:
