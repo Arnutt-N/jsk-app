@@ -54,6 +54,9 @@ SAMPLE_BROADCASTS = [
         "content": {"text": "ระบบจะปิดปรับปรุงชั่วคราว วันที่ 15 เม.ย. เวลา 22:00-06:00 น. ขออภัยในความไม่สะดวกค่ะ"},
         "target_audience": "all",
         "status": "scheduled",
+        "scheduled_content_snapshot": [
+            {"type": "text", "text": "ระบบจะปิดปรับปรุงชั่วคราว วันที่ 15 เม.ย. เวลา 22:00-06:00 น. ขออภัยในความไม่สะดวกค่ะ"}
+        ],
         "total_recipients": 0,
         "success_count": 0,
         "failure_count": 0,
@@ -116,6 +119,7 @@ async def seed_broadcasts(*, apply: bool) -> int:
                 content=item["content"],
                 target_audience=item["target_audience"],
                 status=item["status"],
+                scheduled_content_snapshot=item.get("scheduled_content_snapshot"),
                 total_recipients=item["total_recipients"],
                 success_count=item["success_count"],
                 failure_count=item["failure_count"],

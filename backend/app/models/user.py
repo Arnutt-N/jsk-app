@@ -1,9 +1,22 @@
 import enum
 
-from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+    literal_column,
+    text,
+)
 from sqlalchemy.orm import relationship
 
-from app.core.email import EMAIL_WHITESPACE
+from app.core.email import EMAIL_WHITESPACE_SQL
 from app.db.base import Base
 
 
@@ -80,7 +93,7 @@ class User(Base):
     __table_args__ = (
         Index(
             "uq_users_email_lower",
-            func.lower(func.btrim(email, EMAIL_WHITESPACE)),
+            func.lower(func.btrim(email, literal_column(EMAIL_WHITESPACE_SQL))),
             unique=True,
             postgresql_where=text("email IS NOT NULL"),
         ),

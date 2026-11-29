@@ -3,17 +3,18 @@ import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import List, Optional
 
 from linebot.v3.messaging import (
     BroadcastRequest,
-    FlexContainer,
-    FlexMessage,
     ImageMessage,
+    Message,
     MulticastRequest,
     TextMessage,
 )
 from sqlalchemy import and_, delete, desc, func, or_, select, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -21,6 +22,14 @@ from app.core.date_windows import apply_optional_range
 from app.core.line_client import get_line_bot_api
 from app.models.broadcast import Broadcast, BroadcastSendAttempt, BroadcastStatus, BroadcastType
 from app.models.broadcast_failed_recipient import BroadcastFailedRecipient
+from app.services.line_message_validation import (
+    LINE_MAX_MESSAGES_PER_REQUEST,
+    BroadcastValidationError,
+    build_validated_flex_message,
+    validate_https_url,
+    validate_line_message,
+    validate_text_content,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +59,6 @@ _LIST_COLUMNS = (
     Broadcast.created_at,
     Broadcast.updated_at,
 )
-
-
-class BroadcastValidationError(ValueError):
-    """Permanent pre-send validation failure; the broadcast is marked INVALID."""
 
 
 class BroadcastClaimConflict(ValueError):
@@ -145,6 +150,32 @@ class BroadcastService:
     def _version(broadcast) -> int:
         return getattr(broadcast, "payload_version", 1) or 1
 
+    async def _commit_cas_update(self, db: AsyncSession, broadcast, **updates) -> None:
+        is_orm = sa_inspect(broadcast, raiseerr=False) is not None
+        if not is_orm:
+            for key, value in updates.items():
+                setattr(broadcast, key, value)
+        await db.commit()
+        if is_orm and hasattr(db, "expire"):
+            db.expire(broadcast)
+        await db.refresh(broadcast)
+
+    async def validate_draft_payload(
+        self,
+        db: AsyncSession,
+        *,
+        title: str,
+        message_type: BroadcastType,
+        content: dict,
+    ) -> list[Message]:
+        preview = SimpleNamespace(
+            id=0,
+            title=title,
+            message_type=message_type,
+            content=content,
+        )
+        return await self._build_messages(preview, db)
+
     async def update_broadcast(
         self,
         db: AsyncSession,
@@ -165,16 +196,14 @@ class BroadcastService:
                 Broadcast.payload_version == expected_version,
             )
             .values(**updates, payload_version=Broadcast.payload_version + 1)
+            .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
             raise BroadcastClaimConflict(
                 f"Cannot edit broadcast {broadcast.id}: status changed, refresh and try again"
             )
-        for key, value in updates.items():
-            setattr(broadcast, key, value)
-        broadcast.payload_version = expected_version + 1
-        await db.commit()
-        await db.refresh(broadcast)
+        updates["payload_version"] = expected_version + 1
+        await self._commit_cas_update(db, broadcast, **updates)
         return broadcast
 
     async def delete_broadcast(self, db: AsyncSession, broadcast: Broadcast) -> None:
@@ -184,6 +213,7 @@ class BroadcastService:
                 Broadcast.status.in_([BroadcastStatus.DRAFT, BroadcastStatus.CANCELLED]),
                 Broadcast.payload_version == self._version(broadcast),
             )
+            .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
             raise BroadcastClaimConflict(
@@ -198,62 +228,76 @@ class BroadcastService:
     # ------------------------------------------------------------------ #
 
     async def _build_messages(self, broadcast: Broadcast, db: AsyncSession) -> list:
-        """Convert broadcast content JSONB into LINE message objects."""
+        """Convert broadcast content JSONB into validated LINE message objects."""
         from app.services.response_parser import resolve_object
-        content = broadcast.content
-        messages = []
+
+        content = broadcast.content if isinstance(broadcast.content, dict) else {}
+        messages: list[Message] = []
 
         if broadcast.message_type == BroadcastType.TEXT:
-            text = content.get("text", "")
-            if text:
-                messages.append(TextMessage(text=text))
+            messages.append(TextMessage(text=validate_text_content(content.get("text"))))
 
         elif broadcast.message_type == BroadcastType.IMAGE:
-            original_url = content.get("original_url", "")
-            preview_url = content.get("preview_url", original_url)
-            if original_url:
-                messages.append(
-                    ImageMessage(
-                        original_content_url=original_url,
-                        preview_image_url=preview_url,
-                    )
+            original_url = validate_https_url(content.get("original_url"), field="original_url")
+            preview_url = validate_https_url(content.get("preview_url") or original_url, field="preview_url")
+            messages.append(
+                ImageMessage(
+                    original_content_url=original_url,
+                    preview_image_url=preview_url,
                 )
+            )
 
         elif broadcast.message_type == BroadcastType.FLEX:
-            alt_text = content.get("alt_text", broadcast.title)
-            flex_content = content.get("flex", {})
-            if flex_content:
-                container = FlexContainer.from_dict(flex_content)
-                messages.append(FlexMessage(alt_text=alt_text, contents=container))
+            alt_text = content.get("alt_text") or broadcast.title
+            messages.append(build_validated_flex_message(content.get("flex"), alt_text))
 
         elif broadcast.message_type == BroadcastType.MULTI:
-            for item in content.get("messages", []):
+            raw_items = content.get("messages")
+            if not isinstance(raw_items, list) or not raw_items:
+                raise BroadcastValidationError("Broadcast has no valid messages: multi messages list is empty")
+            for item in raw_items[:LINE_MAX_MESSAGES_PER_REQUEST]:
+                if not isinstance(item, dict):
+                    raise BroadcastValidationError("Broadcast has no valid messages: invalid multi message item")
                 msg_type = item.get("type", "text")
-                if msg_type == "text" and item.get("text"):
-                    messages.append(TextMessage(text=item["text"]))
-                elif msg_type == "image" and item.get("original_url"):
+                if msg_type == "text":
+                    messages.append(TextMessage(text=validate_text_content(item.get("text"))))
+                elif msg_type == "image":
+                    orig = validate_https_url(item.get("original_url"), field="original_url")
+                    prev = validate_https_url(item.get("preview_url") or orig, field="preview_url")
+                    messages.append(ImageMessage(original_content_url=orig, preview_image_url=prev))
+                elif msg_type == "flex":
                     messages.append(
-                        ImageMessage(
-                            original_content_url=item["original_url"],
-                            preview_image_url=item.get("preview_url", item["original_url"]),
+                        build_validated_flex_message(
+                            item.get("flex"),
+                            item.get("alt_text") or "Flex Message",
                         )
                     )
-                elif msg_type == "flex" and item.get("flex"):
-                    container = FlexContainer.from_dict(item["flex"])
-                    messages.append(
-                        FlexMessage(alt_text=item.get("alt_text", "Flex Message"), contents=container)
+                else:
+                    raise BroadcastValidationError(
+                        f"Broadcast has no valid messages: unsupported multi item type '{msg_type}'"
                     )
 
         elif broadcast.message_type == BroadcastType.OBJECT_REF:
-            object_id = content.get("object_id", "")
-            if object_id:
-                resolved = await resolve_object(object_id, db)
-                if resolved:
-                    messages.append(resolved)
-                else:
-                    logger.warning("Broadcast %s: reply object '%s' not found", broadcast.id, object_id)
+            object_id = str(content.get("object_id") or "").strip()
+            if not object_id:
+                raise BroadcastValidationError("Broadcast has no valid messages: object_id is required")
+            resolved = await resolve_object(object_id, db)
+            if resolved is None:
+                logger.warning("Broadcast %s: reply object '%s' not found", broadcast.id, object_id)
+                raise BroadcastValidationError(
+                    f"Broadcast has no valid messages: reply object '{object_id}' not found or invalid"
+                )
+            validate_line_message(resolved)
+            messages.append(resolved)
 
-        return messages[:5]  # LINE API limit
+        else:
+            raise BroadcastValidationError(
+                f"Broadcast has no valid messages: unsupported message_type '{broadcast.message_type}'"
+            )
+
+        if not messages:
+            raise BroadcastValidationError("Broadcast has no valid messages")
+        return messages[:LINE_MAX_MESSAGES_PER_REQUEST]
 
     @staticmethod
     def _snapshot(messages: list) -> list[dict]:
@@ -262,17 +306,21 @@ class BroadcastService:
 
     @staticmethod
     def _restore_snapshot(snapshot: list[dict]) -> list:
-        """Rebuild LINE messages from the scheduled snapshot."""
-        from linebot.v3.messaging import Message
-
+        """Rebuild and validate LINE messages from the scheduled snapshot."""
+        if not isinstance(snapshot, list) or not snapshot:
+            raise BroadcastValidationError("Broadcast has no valid messages: scheduled snapshot is empty")
         messages = []
-        for item in snapshot:
+        for item in snapshot[:LINE_MAX_MESSAGES_PER_REQUEST]:
             try:
-                messages.append(Message.from_dict(dict(item)))
+                msg = Message.from_dict(dict(item))
             except Exception as exc:
                 logger.error("Broadcast snapshot message is unreadable: %s", exc)
-                return []
-        return messages[:5]
+                raise BroadcastValidationError(
+                    f"Broadcast has no valid messages: unreadable scheduled snapshot ({exc})"
+                ) from exc
+            validate_line_message(msg)
+            messages.append(msg)
+        return messages
 
     # ------------------------------------------------------------------ #
     #  Send
@@ -284,19 +332,21 @@ class BroadcastService:
             raise ValueError(f"Cannot send broadcast in status {broadcast.status}")
 
         claimed_version = self._version(broadcast)
-        # A scheduled send replays the snapshot approved at schedule time. Any
-        # other case (draft send, pre-snapshot row) builds now; the version
-        # guard below pins the campaign fields for that path. A mutable
-        # OBJECT_REF template edit after scheduling cannot alter the snapshot
-        # (F17).
         snapshot = getattr(broadcast, "scheduled_content_snapshot", None)
-        if snapshot is not None:
-            messages = self._restore_snapshot(snapshot)
-        else:
-            messages = await self._build_messages(broadcast, db)
-        if not messages:
+        try:
+            if snapshot is not None:
+                messages = self._restore_snapshot(snapshot)
+            elif broadcast.status == BroadcastStatus.SCHEDULED:
+                raise BroadcastValidationError(
+                    "Broadcast has no valid messages: scheduled snapshot missing, requires reapproval"
+                )
+            else:
+                messages = await self._build_messages(broadcast, db)
+            if not messages:
+                raise BroadcastValidationError("Broadcast has no valid messages to send")
+        except BroadcastValidationError:
             await self._mark_invalid(db, broadcast, expected_version=claimed_version)
-            raise BroadcastValidationError("Broadcast has no valid messages to send")
+            raise
 
         # Atomic claim: exactly one sender may flip DRAFT/SCHEDULED to SENDING.
         # The version guard pins the snapshot/payload being sent; the lease
@@ -312,6 +362,7 @@ class BroadcastService:
                 Broadcast.payload_version == claimed_version,
             )
             .values(status=BroadcastStatus.SENDING, send_lease_owner=lease_owner)
+            .execution_options(synchronize_session=False)
         )
         if claimed.rowcount != 1:
             raise BroadcastClaimConflict(
@@ -439,38 +490,41 @@ class BroadcastService:
         if not snapshot_messages:
             raise BroadcastValidationError("Broadcast has no valid messages to schedule")
 
+        snapshot_payload = self._snapshot(snapshot_messages)
+        expected_version = self._version(broadcast)
         result = await db.execute(
             update(Broadcast)
             .where(
                 Broadcast.id == broadcast.id,
                 Broadcast.status == BroadcastStatus.DRAFT,
-                Broadcast.payload_version == self._version(broadcast),
+                Broadcast.payload_version == expected_version,
             )
             .values(
                 status=BroadcastStatus.SCHEDULED,
                 scheduled_at=scheduled_at,
                 payload_version=Broadcast.payload_version + 1,
-                scheduled_content_snapshot=self._snapshot(snapshot_messages),
+                scheduled_content_snapshot=snapshot_payload,
             )
+            .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
             raise BroadcastClaimConflict(
                 f"Cannot schedule broadcast {broadcast.id}: status changed, refresh and try again"
             )
-        broadcast.status = BroadcastStatus.SCHEDULED
-        broadcast.scheduled_at = scheduled_at
-        broadcast.payload_version = self._version(broadcast) + 1
-        broadcast.scheduled_content_snapshot = self._snapshot(snapshot_messages)
-        await db.commit()
-        await db.refresh(broadcast)
+        await self._commit_cas_update(
+            db,
+            broadcast,
+            status=BroadcastStatus.SCHEDULED,
+            scheduled_at=scheduled_at,
+            payload_version=expected_version + 1,
+            scheduled_content_snapshot=snapshot_payload,
+        )
         return broadcast
 
     async def cancel_broadcast(self, db: AsyncSession, broadcast: Broadcast) -> Broadcast:
         if broadcast.status in (BroadcastStatus.COMPLETED, BroadcastStatus.FAILED):
             raise ValueError(f"Cannot cancel broadcast in status {broadcast.status}")
-        # Same compare-and-swap as the send claim: only DRAFT/SCHEDULED may
-        # become CANCELLED. A sender that already claimed SENDING wins; the
-        # stale cancel sees rowcount 0 and must not overwrite the final status.
+        expected_version = self._version(broadcast)
         claimed = await db.execute(
             update(Broadcast)
             .where(
@@ -478,7 +532,7 @@ class BroadcastService:
                 Broadcast.status.in_(
                     [BroadcastStatus.DRAFT, BroadcastStatus.SCHEDULED]
                 ),
-                Broadcast.payload_version == self._version(broadcast),
+                Broadcast.payload_version == expected_version,
             )
             .values(
                 status=BroadcastStatus.CANCELLED,
@@ -486,38 +540,34 @@ class BroadcastService:
                 payload_version=Broadcast.payload_version + 1,
                 scheduled_content_snapshot=None,
             )
+            .execution_options(synchronize_session=False)
         )
         if claimed.rowcount != 1:
             raise BroadcastClaimConflict(
                 f"Cannot cancel broadcast {broadcast.id}: "
                 "send already started or status changed"
             )
-        await db.commit()
-        broadcast.status = BroadcastStatus.CANCELLED
-        broadcast.scheduled_at = None
-        broadcast.payload_version = self._version(broadcast) + 1
-        broadcast.scheduled_content_snapshot = None
-        await db.refresh(broadcast)
+        await self._commit_cas_update(
+            db,
+            broadcast,
+            status=BroadcastStatus.CANCELLED,
+            scheduled_at=None,
+            payload_version=expected_version + 1,
+            scheduled_content_snapshot=None,
+        )
         return broadcast
 
-    async def get_due_scheduled(self, db: AsyncSession, limit: int = 20) -> List[Broadcast]:
-        """Fetch scheduled broadcasts whose send time has arrived.
-
-        ``SELECT ... FOR UPDATE SKIP LOCKED`` lets concurrent pollers claim rows
-        without blocking each other. The durable double-send guard is the
-        ``SCHEDULED -> SENDING`` transition in ``send_broadcast`` (a row not in
-        SCHEDULED is rejected), so a row never sends twice across poll cycles even
-        after the lock is released on commit.
-        """
+    async def get_due_scheduled(self, db: AsyncSession, limit: int = 20) -> List[int]:
+        """Fetch due scheduled broadcast IDs without loading payload or snapshot blobs."""
         now = datetime.now(timezone.utc)
         result = await db.execute(
-            select(Broadcast)
+            select(Broadcast.id)
             .where(
                 Broadcast.status == BroadcastStatus.SCHEDULED,
                 Broadcast.scheduled_at.isnot(None),
                 Broadcast.scheduled_at <= now,
             )
-            .order_by(Broadcast.scheduled_at)
+            .order_by(Broadcast.scheduled_at, Broadcast.id)
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
@@ -580,6 +630,8 @@ class BroadcastService:
         """Operator resolution of an unknown provider outcome."""
         if outcome not in ("completed", "failed"):
             raise ValueError("outcome must be completed or failed")
+        resolved_status = BroadcastStatus.COMPLETED if outcome == "completed" else BroadcastStatus.FAILED
+        resolved_sent_at = datetime.now(timezone.utc) if outcome == "completed" else None
         result = await db.execute(
             update(Broadcast)
             .where(
@@ -587,20 +639,23 @@ class BroadcastService:
                 self._reconcilable_condition(older_than_seconds),
             )
             .values(
-                status=BroadcastStatus.COMPLETED if outcome == "completed" else BroadcastStatus.FAILED,
-                sent_at=datetime.now(timezone.utc) if outcome == "completed" else None,
+                status=resolved_status,
+                sent_at=resolved_sent_at,
                 send_lease_owner=None,
             )
+            .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
             raise BroadcastClaimConflict(
                 f"Cannot resolve broadcast {broadcast.id}: not stale or status changed"
             )
-        broadcast.status = BroadcastStatus.COMPLETED if outcome == "completed" else BroadcastStatus.FAILED
-        broadcast.sent_at = datetime.now(timezone.utc) if outcome == "completed" else None
-        broadcast.send_lease_owner = None
-        await db.commit()
-        await db.refresh(broadcast)
+        await self._commit_cas_update(
+            db,
+            broadcast,
+            status=resolved_status,
+            sent_at=resolved_sent_at,
+            send_lease_owner=None,
+        )
         return broadcast
 
     async def _mark_invalid(
@@ -615,6 +670,7 @@ class BroadcastService:
             update(Broadcast)
             .where(Broadcast.id == broadcast.id)
             .values(status=BroadcastStatus.INVALID, send_lease_owner=None)
+            .execution_options(synchronize_session=False)
         )
         if expected_version is not None:
             query = query.where(Broadcast.payload_version == expected_version)
@@ -632,7 +688,13 @@ class BroadcastService:
             raise BroadcastClaimConflict(
                 f"Cannot mark broadcast {broadcast.id} invalid: payload changed"
             )
+        is_orm = sa_inspect(broadcast, raiseerr=False) is not None
+        if not is_orm:
+            broadcast.status = BroadcastStatus.INVALID
+            broadcast.send_lease_owner = None
         await db.commit()
+        if is_orm and hasattr(db, "expire"):
+            db.expire(broadcast)
         broadcast.status = BroadcastStatus.INVALID
         broadcast.send_lease_owner = None
 
@@ -770,6 +832,7 @@ class BroadcastService:
         status: BroadcastStatus,
         lease_owner: str,
     ) -> None:
+        sent_at = datetime.now(timezone.utc) if status == BroadcastStatus.COMPLETED else broadcast.sent_at
         result = await db.execute(
             update(Broadcast)
             .where(
@@ -779,21 +842,22 @@ class BroadcastService:
             )
             .values(
                 status=status,
-                sent_at=datetime.now(timezone.utc) if status == BroadcastStatus.COMPLETED else broadcast.sent_at,
+                sent_at=sent_at,
                 success_count=broadcast.success_count,
                 failure_count=broadcast.failure_count,
                 total_recipients=broadcast.total_recipients,
                 send_lease_owner=None,
             )
+            .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
             raise BroadcastClaimConflict(
                 f"Cannot finalize broadcast {broadcast.id}: send lease lost"
             )
-        broadcast.status = status
-        broadcast.send_lease_owner = None
-        if status == BroadcastStatus.COMPLETED:
-            broadcast.sent_at = datetime.now(timezone.utc)
+        if sa_inspect(broadcast, raiseerr=False) is None:
+            broadcast.status = status
+            broadcast.send_lease_owner = None
+            broadcast.sent_at = sent_at
         await db.commit()
 
     async def _persist_progress(
@@ -812,13 +876,15 @@ class BroadcastService:
                 Broadcast.send_lease_owner == lease_owner,
             )
             .values(success_count=sent, failure_count=failed)
+            .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
             raise BroadcastClaimConflict(
                 f"Cannot persist broadcast {broadcast.id} progress: send lease lost"
             )
-        broadcast.success_count = sent
-        broadcast.failure_count = failed
+        if sa_inspect(broadcast, raiseerr=False) is None:
+            broadcast.success_count = sent
+            broadcast.failure_count = failed
         await db.commit()
 
     async def get_broadcast_stats(self, db: AsyncSession) -> dict:

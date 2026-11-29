@@ -291,7 +291,13 @@ async def test_cancel_wins_then_send_is_rejected_with_no_line_call():
     assert row["status"] == BroadcastStatus.CANCELLED
 
     with pytest.raises(BroadcastClaimConflict):
-        await svc.send_broadcast(send_db, _broadcast(status=BroadcastStatus.SCHEDULED))
+        await svc.send_broadcast(
+            send_db,
+            _broadcast(
+                status=BroadcastStatus.SCHEDULED,
+                scheduled_content_snapshot=[{"type": "text", "text": "Hello"}],
+            ),
+        )
     api.broadcast.assert_not_awaited()
     assert row["status"] == BroadcastStatus.CANCELLED
 
@@ -302,7 +308,10 @@ async def test_send_wins_sending_then_cancel_claim_gets_rowcount_zero():
     claim cannot flip the row and its commit must not overwrite with CANCELLED."""
     svc = BroadcastService()
     row = {"status": BroadcastStatus.SCHEDULED, "scheduled_at": None}
-    bc = _broadcast(status=BroadcastStatus.SCHEDULED)
+    bc = _broadcast(
+        status=BroadcastStatus.SCHEDULED,
+        scheduled_content_snapshot=[{"type": "text", "text": "Hello"}],
+    )
 
     async def slow(*a, **k):
         await asyncio.sleep(0)
