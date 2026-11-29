@@ -11,7 +11,7 @@ import { ViewToggle } from '@/components/admin/ViewToggle'
 import { CalendarDays, BellRing, ChevronLeft, ChevronRight, LayoutList, Pencil, Phone, Plus, RefreshCw, Search, UserMinus, UserPlus } from 'lucide-react'
 import { ViewerHide, useIsViewer } from '@/components/admin/ViewerHide';
 import { logger } from '@/lib/logger'
-import { formatThaiDate, formatThaiDateTime } from '@/lib/format-date'
+import { formatThaiDate } from '@/lib/format-date'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { AssignModal } from '@/components/admin/AssignModal'
 import { DatePresetFilter } from '@/components/admin/DatePresetFilter'
@@ -20,7 +20,9 @@ import { EditContactDialog, WalkinBookingDialog } from '@/components/admin/Walki
 import BookingMonthCalendar from '@/components/admin/BookingMonthCalendar'
 import {
   BOOKING_STATUS_LABELS,
+  BookingApiError,
   assignBooking,
+  describeReminderStatus,
   fetchAdminAvailabilityRange,
   fetchAdminBookings,
   fetchBookingSettings,
@@ -49,7 +51,7 @@ const STATUS_VARIANT: Record<BookingStatus, 'success' | 'danger' | 'info' | 'war
   NOSHOW: 'warning',
 }
 
-// One full page from the API. "Next" shows when the page came back full —
+// One full page from the API. "Next" shows when the page came back full,
 // the same heuristic as the requests list.
 const PAGE_SIZE = 100
 // would silently re-take a seat another citizen may already hold.
@@ -77,6 +79,10 @@ export default function AdminBookingsPage() {
   const [calendarEnabled, setCalendarEnabled] = useState(true)
   const [resendEnabled, setResendEnabled] = useState(true)
   const [resending, setResending] = useState<Booking | null>(null)
+  const [confirmUncertainResend, setConfirmUncertainResend] = useState<{
+    booking: Booking
+    message: string
+  } | null>(null)
   const [emailEnabled, setEmailEnabled] = useState(true)
   const [assignEnabled, setAssignEnabled] = useState(false)
   const [unassignedOnly, setUnassignedOnly] = useState(false)
@@ -126,7 +132,7 @@ export default function AdminBookingsPage() {
     }
   }, [dateParams, isBlocked, statusFilter, serviceTypeFilter, debouncedSearch, unassignedOnly, page])
 
-  // Same 500ms debounce as the requests list — each keystroke must not
+  // Same 500ms debounce as the requests list: each keystroke must not
   // become an API call. A filter change always restarts from the first page.
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -196,18 +202,31 @@ export default function AdminBookingsPage() {
     }
   }
 
-  const handleResend = async (booking: Booking) => {
+  const handleResend = async (booking: Booking, confirmUncertain = false) => {
     setUpdatingId(booking.id)
     setError(null)
     try {
-      const updated = await resendBookingReminder(booking.id)
+      const updated = await resendBookingReminder(booking.id, { confirmUncertain })
       setBookings((current) => current.map((b) => (b.id === updated.id ? updated : b)))
+      setResending(null)
+      setConfirmUncertainResend(null)
     } catch (err) {
+      if (
+        !confirmUncertain &&
+        err instanceof BookingApiError &&
+        err.status === 409 &&
+        err.message.includes('ยังไม่ชัดเจน')
+      ) {
+        setResending(null)
+        setConfirmUncertainResend({ booking, message: err.message })
+        return
+      }
       logger.error('Failed to resend booking reminder:', err)
       setError(err instanceof Error ? err.message : 'ส่งเตือนซ้ำไม่สำเร็จ')
+      setResending(null)
+      setConfirmUncertainResend(null)
     } finally {
       setUpdatingId(null)
-      setResending(null)
     }
   }
 
@@ -418,7 +437,9 @@ export default function AdminBookingsPage() {
         </p>
       ) : (
         <ul className="space-y-2">
-          {bookings.map((booking) => (
+          {bookings.map((booking) => {
+            const reminderView = describeReminderStatus(booking)
+            return (
             <li
               key={booking.id}
               className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900"
@@ -436,15 +457,25 @@ export default function AdminBookingsPage() {
                 </p>
                 <p className="text-sm text-slate-500">{booking.service_type}</p>
                 {booking.note && <p className="mt-1 text-xs text-slate-400">{booking.note}</p>}
-                <p className="mt-1 text-xs text-slate-400">
-                  {booking.reminder_sent_at && booking.reminder_failed_at
-                    ? `ผลการส่งไม่แน่นอน ${formatThaiDateTime(booking.reminder_sent_at)}`
-                    : booking.reminder_sent_at
-                      ? `เตือนแล้ว ${formatThaiDateTime(booking.reminder_sent_at)}`
-                      : booking.reminder_failed_at
-                        ? `ส่งเตือนไม่สำเร็จ (ลองใหม่ได้) ${formatThaiDateTime(booking.reminder_failed_at)}`
-                        : 'ยังไม่เคยเตือน'}
-                </p>
+                <div className="mt-1 space-y-0.5 text-xs">
+                  <p
+                    className={
+                      reminderView.state === 'NOT_SENT'
+                        ? 'text-danger-text dark:text-danger-light'
+                        : reminderView.state === 'UNKNOWN'
+                          ? 'text-warning-text dark:text-warning-light'
+                          : 'text-slate-400'
+                    }
+                  >
+                    {reminderView.primaryText}
+                  </p>
+                  {reminderView.priorConfirmedText && (
+                    <p className="text-slate-400">{reminderView.priorConfirmedText}</p>
+                  )}
+                  {reminderView.channelSummary && (
+                    <p className="text-slate-500">{reminderView.channelSummary}</p>
+                  )}
+                </div>
               </div>
 
               {booking.phone_number && (
@@ -540,7 +571,8 @@ export default function AdminBookingsPage() {
                 </ViewerHide>
               )}
             </li>
-          ))}
+            )
+          })}
         </ul>
       ))}
 
@@ -599,7 +631,9 @@ export default function AdminBookingsPage() {
       />
       <ConfirmDialog
         isOpen={resending !== null}
-        onClose={() => setResending(null)}
+        onClose={() => {
+          if (updatingId === null) setResending(null)
+        }}
         onConfirm={() => {
           if (resending) void handleResend(resending)
         }}
@@ -611,6 +645,25 @@ export default function AdminBookingsPage() {
         }
         confirmText="ส่งเตือน"
         isLoading={resending !== null && updatingId === resending.id}
+      />
+      <ConfirmDialog
+        isOpen={confirmUncertainResend !== null}
+        onClose={() => {
+          if (updatingId === null) setConfirmUncertainResend(null)
+        }}
+        onConfirm={() => {
+          if (confirmUncertainResend) {
+            void handleResend(confirmUncertainResend.booking, true)
+          }
+        }}
+        title="ยืนยันการส่งเตือนซ้ำ"
+        description={confirmUncertainResend?.message}
+        confirmText="ยืนยันส่งซ้ำ"
+        variant="warning"
+        isLoading={
+          confirmUncertainResend !== null &&
+          updatingId === confirmUncertainResend.booking.id
+        }
       />
       {assignEnabled && assigning !== null && (
         <AssignModal

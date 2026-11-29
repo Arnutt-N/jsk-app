@@ -19,10 +19,15 @@ from sqlalchemy.pool import NullPool
 from app.api.v1.endpoints import admin_bookings
 from app.core.config import settings
 from app.models.audit_log import AuditLog
-from app.models.booking import Booking, BookingStatus
+from app.models.booking import Booking, BookingReminderChannel, BookingStatus
 from app.models.user import User, UserRole
 from app.services import booking_notifications, booking_service
-from app.services.booking_service import BookingConfig, ReminderUnit, local_now
+from app.services.booking_service import (
+    BookingConfig,
+    ChannelSendPlan,
+    ReminderUnit,
+    local_now,
+)
 from app.services.delivery_outcome import DeliveryOutcome
 from app.tasks import booking_reminder
 
@@ -135,13 +140,8 @@ async def test_staff_resend_during_a_scheduled_claim_makes_one_provider_call():
             ),
             patch.object(
                 booking_notifications,
-                "resolve_raw_for_push",
+                "resolve_line_push_target",
                 new=AsyncMock(return_value="U123"),
-            ),
-            patch.object(
-                booking_notifications,
-                "load_booking_config",
-                new=AsyncMock(return_value=_config()),
             ),
             patch.object(
                 admin_bookings,
@@ -153,12 +153,9 @@ async def test_staff_resend_during_a_scheduled_claim_makes_one_provider_call():
                 token = await booking_service.claim_reminder(db, booking_id)
                 await db.commit()
                 assert token is not None
-                booking = await booking_service.load_booking_for_reminder(db, booking_id, token=token)
-                await booking_notifications.send_booking_reminder_outcome(
-                    db, booking, booking.user
+                await booking_service.execute_scheduled_reminder(
+                    db, booking_id=booking_id, token=token, config=_config()
                 )
-                await booking_service.finalize_reminder(db, booking_id, token)
-                await db.commit()
 
     try:
         assert calls == ["provider"]
@@ -192,14 +189,7 @@ async def test_cancellation_before_final_handoff_skips_the_provider():
                 )
                 await other.commit()
 
-            send = AsyncMock(return_value=DeliveryOutcome.SENT)
-            cancelled = SimpleNamespace(
-                id=booking_id,
-                status=BookingStatus.CANCELLED,
-                booking_date=local_now().date() + timedelta(days=7),
-                booking_time=time(9, 30),
-                user=SimpleNamespace(id=citizen_id),
-            )
+            send = AsyncMock()
             with (
                 patch.object(
                     booking_reminder, "load_booking_config",
@@ -207,22 +197,17 @@ async def test_cancellation_before_final_handoff_skips_the_provider():
                 ),
                 patch.object(
                     booking_reminder, "get_due_reminders",
-                    new=AsyncMock(return_value=[cancelled.id]),
+                    new=AsyncMock(return_value=[booking_id]),
                 ),
                 patch.object(
                     booking_reminder, "claim_reminder",
                     new=AsyncMock(return_value=token),
                 ),
                 patch.object(
-                    booking_reminder, "load_booking_for_reminder",
-                    new=AsyncMock(return_value=cancelled),
+                    booking_notifications, "send_email_channel", new=send,
                 ),
                 patch.object(
-                    booking_reminder, "verify_reminder_lease",
-                    new=AsyncMock(return_value=True),
-                ),
-                patch.object(
-                    booking_reminder, "send_booking_reminder_outcome", new=send,
+                    booking_notifications, "send_line_channel", new=send,
                 ),
             ):
                 await booking_reminder._process_due_reminders(db)
@@ -246,9 +231,14 @@ async def test_unknown_staff_outcome_records_failure_without_a_sent_marker():
                     new=AsyncMock(return_value=_config()),
                 ),
                 patch.object(
-                    admin_bookings,
-                    "send_booking_reminder_outcome",
-                    new=AsyncMock(return_value=DeliveryOutcome.UNKNOWN),
+                    booking_notifications,
+                    "resolve_line_push_target",
+                    new=AsyncMock(return_value="U123"),
+                ),
+                patch.object(
+                    booking_notifications,
+                    "send_line_channel",
+                    new=AsyncMock(return_value=(DeliveryOutcome.UNKNOWN, "timeout")),
                 ),
             ):
                 result = await admin_bookings.resend_booking_reminder(
@@ -286,8 +276,23 @@ async def test_unknown_outcome_is_not_auto_resent():
         async with Session() as db:
             token = await booking_service.claim_reminder(db, booking_id)
             await db.commit()
-            await booking_service.clear_reminder_outcome(
-                db, booking_id, token, outcome=DeliveryOutcome.UNKNOWN
+            plans = [
+                ChannelSendPlan(
+                    channel="email",
+                    recipient="citizen@example.com",
+                    payload={"subject": "s", "body": "b"},
+                    attempt_id=None,
+                )
+            ]
+            await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token,
+                plans=plans,
+                fresh_results={"email": (DeliveryOutcome.UNKNOWN, "smtp timeout")},
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
             )
             await db.commit()
             assert booking_id not in await booking_service.get_due_reminders(
@@ -309,7 +314,24 @@ async def test_temporary_failure_retries_after_the_backoff():
         async with Session() as db:
             token = await booking_service.claim_reminder(db, booking_id)
             await db.commit()
-            await booking_service.fail_reminder(db, booking_id, token)
+            plans = [
+                ChannelSendPlan(
+                    channel="line",
+                    recipient="U123",
+                    payload={"alt_text": "t", "contents": {}},
+                    attempt_id="att-temp",
+                )
+            ]
+            await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token,
+                plans=plans,
+                fresh_results={"line": (DeliveryOutcome.NOT_SENT, "err")},
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
+            )
             await db.commit()
 
             async def due_ids():
@@ -350,7 +372,6 @@ async def test_temporary_and_definite_provider_errors_are_distinguished():
         booking_time=time(9, 30),
         contact_name="t",
     )
-    user = SimpleNamespace(id=1)
 
     class ApiError(Exception):
         def __init__(self, status: int):
@@ -360,30 +381,27 @@ async def test_temporary_and_definite_provider_errors_are_distinguished():
     temporary = ApiError(503)
     definite = ApiError(400)
 
-    with (
-        patch.object(
-            booking_notifications, "load_booking_config",
-            new=AsyncMock(return_value=_config(email_enabled=False, line_enabled=True)),
-        ),
-        patch.object(
-            booking_notifications, "resolve_raw_for_push",
-            new=AsyncMock(return_value="U123"),
-        ),
+    snapshot = booking_notifications.build_line_reminder_snapshot(booking)
+    with patch.object(
+        booking_notifications.line_service, "push_messages",
+        new=AsyncMock(side_effect=temporary),
     ):
-        with patch.object(
-            booking_notifications.line_service, "push_messages",
-            new=AsyncMock(side_effect=temporary),
-        ):
-            temp_outcome = await booking_notifications.send_booking_reminder_outcome(
-                AsyncMock(), booking, user
-            )
-        with patch.object(
-            booking_notifications.line_service, "push_messages",
-            new=AsyncMock(side_effect=definite),
-        ):
-            definite_outcome = await booking_notifications.send_booking_reminder_outcome(
-                AsyncMock(), booking, user
-            )
+        temp_outcome, _ = await booking_notifications.send_line_channel(
+            "U123",
+            alt_text=snapshot["alt_text"],
+            contents=snapshot["contents"],
+            retry_key="k-temp",
+        )
+    with patch.object(
+        booking_notifications.line_service, "push_messages",
+        new=AsyncMock(side_effect=definite),
+    ):
+        definite_outcome, _ = await booking_notifications.send_line_channel(
+            "U123",
+            alt_text=snapshot["alt_text"],
+            contents=snapshot["contents"],
+            retry_key="k-def",
+        )
 
     assert temp_outcome is DeliveryOutcome.UNKNOWN
     assert definite_outcome is DeliveryOutcome.NOT_SENT
@@ -399,29 +417,47 @@ async def test_refused_staff_resend_keeps_the_earlier_confirmed_delivery():
         async with Session() as db:
             token = await booking_service.claim_reminder(db, booking_id)
             await db.commit()
-            await booking_service.clear_reminder_outcome(
-                db, booking_id, token, outcome=DeliveryOutcome.SENT
+            plans = [
+                ChannelSendPlan(
+                    channel="line",
+                    recipient="U123",
+                    payload={"alt_text": "t", "contents": {}},
+                    attempt_id="att-ok",
+                )
+            ]
+            await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token,
+                plans=plans,
+                fresh_results={"line": (DeliveryOutcome.SENT, None)},
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
             )
-            # Move the confirmed time past the staff cooldown so a resend is
-            # allowed, then have the provider refuse that retry.
+            # Move timestamps past the staff cooldown so a resend is allowed.
+            past = local_now() - timedelta(seconds=booking_service.REMINDER_STAFF_COOLDOWN_SECONDS + 1)
             await db.execute(
                 update(Booking)
                 .where(Booking.id == booking_id)
-                .values(
-                    reminder_sent_at=func.now()
-                    - func.make_interval(
-                        0, 0, 0, 0, 0, 0, booking_service.REMINDER_STAFF_COOLDOWN_SECONDS + 1
-                    )
-                )
+                .values(reminder_sent_at=past, reminder_latest_at=past)
             )
             await db.commit()
 
             retry = await booking_service.claim_reminder_for_staff(db, booking_id)
             await db.commit()
             assert retry is not None
-            assert await booking_service.clear_reminder_outcome(
-                db, booking_id, retry, outcome=DeliveryOutcome.NOT_SENT
+            won, _, _ = await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=retry,
+                plans=plans,
+                fresh_results={"line": (DeliveryOutcome.NOT_SENT, "refused")},
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=past,
             )
+            assert won is True
             await db.commit()
 
             sent, failed, claimed = await _state(Session, booking_id)
@@ -458,7 +494,17 @@ async def test_citizen_cancel_releases_lease_and_fails_the_final_gate():
 
             _sent, _failed, claimed = await _state(Session, booking_id)
             assert claimed is None
-            assert await booking_service.verify_reminder_lease(db, booking_id, token) is False
+            won, _, _ = await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token,
+                plans=[],
+                fresh_results={},
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
+            )
+            assert won is False
     finally:
         await _cleanup(Session, booking_id, citizen_id, None)
         await engine.dispose()
@@ -466,70 +512,119 @@ async def test_citizen_cancel_releases_lease_and_fails_the_final_gate():
 
 @pytest.mark.asyncio
 async def test_reminder_attempt_id_is_reused_until_an_outcome_is_recorded():
-    """A crashed attempt retries under the same provider key (F10)."""
+    """A crashed LINE attempt retries under the same provider key (F10/#07)."""
     engine = _fresh_engine()
     Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     booking_id, citizen_id, _ = await _seed(Session)
     try:
-        async with Session() as db:
-            token1 = await booking_service.claim_reminder(db, booking_id)
-            await db.commit()
-            assert token1 is not None
-            first = (
-                await db.execute(
-                    select(Booking.reminder_attempt_id).where(Booking.id == booking_id)
+        with patch.object(
+            booking_notifications,
+            "resolve_line_push_target",
+            new=AsyncMock(return_value="U123"),
+        ):
+            async with Session() as db:
+                token1 = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token1 is not None
+                _, plans1, _, _ = await booking_service._prepare_claimed_channels(
+                    db,
+                    booking_id=booking_id,
+                    token=token1,
+                    config=_config(email_enabled=False, line_enabled=True),
+                    initiated_by_staff=False,
+                    confirm_uncertain=False,
                 )
-            ).scalar_one()
-            assert first
+                await db.commit()
+                assert len(plans1) == 1
+                first = (
+                    await db.execute(
+                        select(BookingReminderChannel.attempt_id).where(
+                            BookingReminderChannel.booking_id == booking_id,
+                            BookingReminderChannel.channel == "line",
+                        )
+                    )
+                ).scalar_one()
+                assert first and plans1[0].attempt_id == first
 
-            # Simulate a crash after the provider call: the lease expires with
-            # no outcome recorded.
-            await db.execute(
-                update(Booking)
-                .where(Booking.id == booking_id)
-                .values(
-                    reminder_claimed_at=func.now()
-                    - func.make_interval(
-                        0, 0, 0, 0, 0, 0, booking_service.REMINDER_CLAIM_TTL_SECONDS + 1
+                # Simulate a crash after submission: lease expires with UNKNOWN channel state.
+                await db.execute(
+                    update(Booking)
+                    .where(Booking.id == booking_id)
+                    .values(
+                        reminder_claimed_at=func.now()
+                        - func.make_interval(
+                            0, 0, 0, 0, 0, 0, booking_service.REMINDER_CLAIM_TTL_SECONDS + 1
+                        )
                     )
                 )
-            )
-            await db.commit()
+                await db.commit()
 
-            token2 = await booking_service.claim_reminder(db, booking_id)
-            await db.commit()
-            assert token2 is not None
-            second = (
-                await db.execute(
-                    select(Booking.reminder_attempt_id).where(Booking.id == booking_id)
+                token2 = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token2 is not None
+                _, plans2, _, _ = await booking_service._prepare_claimed_channels(
+                    db,
+                    booking_id=booking_id,
+                    token=token2,
+                    config=_config(email_enabled=False, line_enabled=True),
+                    initiated_by_staff=False,
+                    confirm_uncertain=False,
                 )
-            ).scalar_one()
-            assert second == first
+                await db.commit()
+                second = (
+                    await db.execute(
+                        select(BookingReminderChannel.attempt_id).where(
+                            BookingReminderChannel.booking_id == booking_id,
+                            BookingReminderChannel.channel == "line",
+                        )
+                    )
+                ).scalar_one()
+                assert second == first and plans2[0].attempt_id == first
 
-            # A definite failure releases the id, so the next attempt gets a
-            # fresh provider key.
-            await booking_service.fail_reminder(db, booking_id, token2)
-            await db.execute(
-                update(Booking)
-                .where(Booking.id == booking_id)
-                .values(
-                    reminder_failed_at=func.now()
-                    - func.make_interval(
-                        0, 0, 0, 0, 0, 0, booking_service.REMINDER_RETRY_DELAY_SECONDS + 1
+                # A definite failure releases the id, so the next attempt gets a fresh provider key.
+                await booking_service._finalize_claimed_channels(
+                    db,
+                    booking_id=booking_id,
+                    token=token2,
+                    plans=plans2,
+                    fresh_results={"line": (DeliveryOutcome.NOT_SENT, "bad target")},
+                    pre_resolved={},
+                    prior_sent_at={},
+                    prior_booking_sent_at=None,
+                )
+                await db.execute(
+                    update(Booking)
+                    .where(Booking.id == booking_id)
+                    .values(
+                        reminder_failed_at=func.now()
+                        - func.make_interval(
+                            0, 0, 0, 0, 0, 0, booking_service.REMINDER_RETRY_DELAY_SECONDS + 1
+                        )
                     )
                 )
-            )
-            await db.commit()
+                await db.commit()
 
-            token3 = await booking_service.claim_reminder(db, booking_id)
-            await db.commit()
-            assert token3 is not None
-            third = (
-                await db.execute(
-                    select(Booking.reminder_attempt_id).where(Booking.id == booking_id)
+                token3 = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token3 is not None
+                _, plans3, _, _ = await booking_service._prepare_claimed_channels(
+                    db,
+                    booking_id=booking_id,
+                    token=token3,
+                    config=_config(email_enabled=False, line_enabled=True),
+                    initiated_by_staff=False,
+                    confirm_uncertain=False,
                 )
-            ).scalar_one()
-            assert third and third != first
+                await db.commit()
+                third = (
+                    await db.execute(
+                        select(BookingReminderChannel.attempt_id).where(
+                            BookingReminderChannel.booking_id == booking_id,
+                            BookingReminderChannel.channel == "line",
+                        )
+                    )
+                ).scalar_one()
+                assert third and third != first and plans3[0].attempt_id == third
     finally:
         await _cleanup(Session, booking_id, citizen_id, None)
         await engine.dispose()
@@ -547,8 +642,23 @@ async def test_scheduler_finalize_unknown_writes_both_markers_on_a_real_db():
             await db.commit()
             assert token is not None
 
-            ok = await booking_service.finalize_reminder(
-                db, booking_id, token, outcome=DeliveryOutcome.UNKNOWN
+            plans = [
+                ChannelSendPlan(
+                    channel="line",
+                    recipient="U123",
+                    payload={"alt_text": "t", "contents": {}},
+                    attempt_id="att-unk",
+                )
+            ]
+            ok, _, _ = await booking_service._finalize_claimed_channels(
+                db,
+                booking_id=booking_id,
+                token=token,
+                plans=plans,
+                fresh_results={"line": (DeliveryOutcome.UNKNOWN, "timeout")},
+                pre_resolved={},
+                prior_sent_at={},
+                prior_booking_sent_at=None,
             )
             await db.commit()
             assert ok is True

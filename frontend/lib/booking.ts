@@ -8,12 +8,22 @@
 import { API_BASE } from '@/lib/constants/api'
 import {
   formatThaiDate as baseFormatThaiDate,
+  formatThaiDateTime,
   type FormatThaiDateOptions,
 } from '@/lib/format-date'
 
 export type ReminderUnit = 'DAY' | 'HOUR'
 
 export type BookingStatus = 'CONFIRMED' | 'CANCELLED' | 'COMPLETED' | 'NOSHOW'
+
+export type ReminderOutcomeState = 'SENT' | 'UNKNOWN' | 'NOT_SENT'
+
+export interface ReminderStatusView {
+  state: ReminderOutcomeState | 'NONE'
+  primaryText: string
+  priorConfirmedText: string | null
+  channelSummary: string | null
+}
 
 export interface Slot {
   time: string // "09:30:00"
@@ -52,8 +62,14 @@ export interface Booking {
   note: string | null
   reminder_sent_at: string | null
   // Failure marker from a definite provider refusal. Present on payloads from
-  // the updated backend; absent on older ones — both mean "no known failure".
+  // the updated backend; absent on older ones - both mean "no known failure".
   reminder_failed_at?: string | null
+  reminder_latest_outcome?: ReminderOutcomeState | null
+  reminder_latest_at?: string | null
+  reminder_email_outcome?: ReminderOutcomeState | null
+  reminder_email_sent_at?: string | null
+  reminder_line_outcome?: ReminderOutcomeState | null
+  reminder_line_sent_at?: string | null
   assigned_staff_id: number | null
   email: string | null
 }
@@ -211,6 +227,92 @@ export function describeReminder(settings: {
   if (!settings.reminder_enabled) return 'ปิดการแจ้งเตือนล่วงหน้า'
   const unit = settings.reminder_lead_unit === 'DAY' ? 'วัน' : 'ชั่วโมง'
   return `แจ้งเตือนล่วงหน้า ${settings.reminder_lead_value} ${unit} ก่อนถึงเวลานัด`
+}
+
+const CHANNEL_OUTCOME_LABELS: Record<ReminderOutcomeState, string> = {
+  SENT: 'สำเร็จ',
+  UNKNOWN: 'ไม่แน่นอน',
+  NOT_SENT: 'ไม่สำเร็จ',
+}
+
+function buildChannelSummary(booking: Booking): string | null {
+  const emailOut = booking.reminder_email_outcome ?? null
+  const lineOut = booking.reminder_line_outcome ?? null
+  if (!emailOut || !lineOut || emailOut === lineOut) return null
+  return `อีเมล: ${CHANNEL_OUTCOME_LABELS[emailOut]} / LINE: ${CHANNEL_OUTCOME_LABELS[lineOut]}`
+}
+
+/** Resolve distinct reminder state from per-channel & latest scalars without conflating refused resends with uncertain ones. */
+export function describeReminderStatus(booking: Booking): ReminderStatusView {
+  const latestOutcome = booking.reminder_latest_outcome ?? null
+  const latestAt = booking.reminder_latest_at ?? null
+  const sentAt = booking.reminder_sent_at ?? null
+  const failedAt = booking.reminder_failed_at ?? null
+  const channelSummary = buildChannelSummary(booking)
+
+  let state: ReminderOutcomeState | 'NONE'
+  if (latestOutcome) {
+    state = latestOutcome
+  } else if (sentAt && failedAt) {
+    state = 'UNKNOWN'
+  } else if (sentAt) {
+    state = 'SENT'
+  } else if (failedAt) {
+    state = 'NOT_SENT'
+  } else {
+    return {
+      state: 'NONE',
+      primaryText: 'ยังไม่เคยเตือน',
+      priorConfirmedText: null,
+      channelSummary,
+    }
+  }
+
+  if (state === 'SENT') {
+    const stamp = latestAt ?? sentAt
+    return {
+      state,
+      primaryText: stamp ? `เตือนแล้ว ${formatThaiDateTime(stamp)}` : 'เตือนแล้ว',
+      priorConfirmedText: null,
+      channelSummary,
+    }
+  }
+
+  const priorConfirmedText =
+    sentAt && (!latestAt || sentAt !== latestAt) && (state === 'NOT_SENT' || latestOutcome === 'UNKNOWN')
+      ? `เตือนสำเร็จก่อนหน้า ${formatThaiDateTime(sentAt)}`
+      : null
+
+  if (state === 'UNKNOWN') {
+    const stamp = latestAt ?? failedAt ?? sentAt
+    return {
+      state,
+      primaryText: stamp ? `ผลการส่งไม่แน่นอน ${formatThaiDateTime(stamp)}` : 'ผลการส่งไม่แน่นอน',
+      priorConfirmedText,
+      channelSummary,
+    }
+  }
+
+  const stamp = latestAt ?? failedAt
+  const primaryText = sentAt
+    ? (stamp ? `ส่งเตือนซ้ำไม่สำเร็จ ${formatThaiDateTime(stamp)}` : 'ส่งเตือนซ้ำไม่สำเร็จ')
+    : (stamp ? `ส่งเตือนไม่สำเร็จ (ลองใหม่ได้) ${formatThaiDateTime(stamp)}` : 'ส่งเตือนไม่สำเร็จ (ลองใหม่ได้)')
+  return {
+    state,
+    primaryText,
+    priorConfirmedText,
+    channelSummary,
+  }
+}
+
+export class BookingApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'BookingApiError'
+    this.status = status
+  }
 }
 
 // --- API -------------------------------------------------------------------
@@ -394,11 +496,15 @@ export async function fetchStaffDirectory(): Promise<StaffDirectoryEntry[]> {
   return body.filter(isStaffDirectoryEntry)
 }
 
-export async function resendBookingReminder(bookingId: number): Promise<Booking> {
-  const res = await fetch(`${ADMIN_BASE}/${bookingId}/remind`, {
+export async function resendBookingReminder(
+  bookingId: number,
+  options?: { confirmUncertain?: boolean },
+): Promise<Booking> {
+  const suffix = options?.confirmUncertain ? '?confirm_uncertain=true' : ''
+  const res = await fetch(`${ADMIN_BASE}/${bookingId}/remind${suffix}`, {
     method: 'POST',
   })
-  if (!res.ok) throw new Error(await readError(res, 'ส่งเตือนซ้ำไม่สำเร็จ'))
+  if (!res.ok) throw new BookingApiError(await readError(res, 'ส่งเตือนซ้ำไม่สำเร็จ'), res.status)
   return res.json()
 }
 

@@ -8,20 +8,32 @@ free of I/O means those can all be pinned down by fast tests. The only part that
 touches the database is counting what is already booked.
 """
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from enum import Enum
 from inspect import isawaitable
-from typing import AbstractSet, Mapping, Optional, Sequence
+from typing import AbstractSet, Any, Mapping, Optional, Sequence
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, DateTime, func, or_, select, text, type_coerce, update
+from sqlalchemy import (
+    ColumnElement,
+    DateTime,
+    and_,
+    exists,
+    func,
+    or_,
+    select,
+    text,
+    type_coerce,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.booking import Booking, BookingStatus
+from app.models.booking import Booking, BookingReminderChannel, BookingStatus
 from app.models.business_hours import FULL_DAY_CLOSE, BusinessHours
 from app.services.business_hours_service import BANGKOK_TZ
-from app.services.delivery_outcome import DeliveryOutcome
+from app.services.delivery_outcome import DeliveryOutcome, aggregate_outcomes
 
 
 class BookingError(Exception):
@@ -46,6 +58,18 @@ class DuplicateBookingError(BookingError):
 
 class BookingNotCancellableError(BookingError):
     """Already cancelled/completed, or the appointment time has passed."""
+
+
+class UncertainReminderRetryExpiredError(BookingError):
+    """Previous LINE reminder outcome is UNKNOWN past the 23h55m safe retry window."""
+
+
+class ReminderUnavailableError(BookingError):
+    """Booking is missing, cancelled, or past its appointment time after claim."""
+
+
+class ReminderLeaseLostError(BookingError):
+    """Reminder claim lease was lost or cancelled while delivery was in flight."""
 
 
 # Statuses that still occupy a seat. A cancelled booking frees its place;
@@ -554,17 +578,66 @@ async def update_booking_contact(
 
 # --- advance reminders ------------------------------------------------------
 
-# A reminder claim that has not been resolved within this window is assumed
-# abandoned (worker crash) and becomes eligible for another worker to reclaim.
 REMINDER_CLAIM_TTL_SECONDS = 300
-
-# A definite failure is retried after this delay while the appointment is still
-# upcoming. Bounded: the claim TTL, retry delay, and final time check all cap the
-# number of automatic attempts before the appointment passes.
 REMINDER_RETRY_DELAY_SECONDS = 60
-
-# Staff double-tap protection for a confirmed send.
 REMINDER_STAFF_COOLDOWN_SECONDS = 60
+LINE_RETRY_KEY_MAX_AGE_SECONDS = 23 * 3600 + 55 * 60
+
+CHANNEL_EMAIL = "email"
+CHANNEL_LINE = "line"
+
+
+@dataclass(frozen=True)
+class ChannelSendPlan:
+    channel: str
+    recipient: str
+    payload: dict[str, Any]
+    attempt_id: str | None
+
+
+@dataclass(frozen=True)
+class ReminderExecutionResult:
+    overall_outcome: DeliveryOutcome
+    channel_outcomes: dict[str, DeliveryOutcome]
+    channels_attempted: tuple[str, ...]
+    booking_id: int
+    lost_lease: bool = False
+    not_sendable: bool = False
+    skipped: bool = False
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _outcome_label(outcome: DeliveryOutcome) -> str:
+    if outcome in (DeliveryOutcome.SENT, DeliveryOutcome.CONFIRMED):
+        return "SENT"
+    if outcome in (DeliveryOutcome.UNKNOWN, DeliveryOutcome.TEMPORARY_FAILURE):
+        return "UNKNOWN"
+    return "NOT_SENT"
+
+
+def _label_to_outcome(label: str | None) -> DeliveryOutcome | None:
+    if label == "SENT":
+        return DeliveryOutcome.SENT
+    if label == "UNKNOWN":
+        return DeliveryOutcome.UNKNOWN
+    if label == "NOT_SENT":
+        return DeliveryOutcome.NOT_SENT
+    return None
+
+
+def _encrypt_target(raw: str) -> str:
+    from app.services.credential_service import credential_service
+
+    return credential_service.encrypt_line_id(raw)
+
+
+def _decrypt_target(token: str) -> str:
+    from app.services.credential_service import credential_service
+
+    return credential_service.decrypt_line_id(token)
 
 
 def _lease_is_stale() -> ColumnElement[bool]:
@@ -577,36 +650,40 @@ def _lease_is_stale() -> ColumnElement[bool]:
     )
 
 
-def reminder_window(config: BookingConfig, now: datetime) -> tuple:
-    """The (earliest, latest) appointment time that is due for a reminder now.
+def _due_eligibility_filter() -> ColumnElement[bool]:
+    line_key_expired = exists(
+        select(BookingReminderChannel.id).where(
+            BookingReminderChannel.booking_id == Booking.id,
+            BookingReminderChannel.channel == CHANNEL_LINE,
+            BookingReminderChannel.outcome == "UNKNOWN",
+            BookingReminderChannel.first_submitted_at.is_not(None),
+            BookingReminderChannel.first_submitted_at
+            <= func.now()
+            - func.make_interval(0, 0, 0, 0, 0, 0, LINE_RETRY_KEY_MAX_AGE_SECONDS),
+        )
+    )
+    return or_(
+        Booking.reminder_sent_at.is_(None),
+        and_(Booking.reminder_line_outcome == "UNKNOWN", ~line_key_expired),
+    )
 
-    Lower bound is `now`: an appointment already in the past must never trigger
-    a reminder, however far behind the scheduler has fallen.
-    """
+
+def reminder_window(config: BookingConfig, now: datetime) -> tuple:
+    """Return the (earliest, latest) appointment time due for an advance reminder."""
     return now, now + config.reminder_lead
 
 
 async def get_due_reminders(
     db: AsyncSession, *, window_start: datetime, window_end: datetime, limit: int = 100
 ) -> list[int]:
-    """IDs of confirmed, unsent, unclaimed bookings due in the window.
-
-    Discovery only needs the ids: the scheduler reloads each winning booking
-    (with its user) after the claim. Selecting full rows plus an eager user here
-    would be discarded work (F20).
-
-    A definite failure is retried only after a short backoff so a temporary
-    provider refusal does not stop reminders for the rest of the lease window.
-    """
-    # Postgres evaluates `date + time` as a timestamp; type_coerce tells
-    # SQLAlchemy the result type without altering the emitted SQL.
+    """IDs of confirmed, unclaimed bookings due for first delivery or retry."""
     appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
 
     result = await db.execute(
         select(Booking.id)
         .where(
             Booking.status == BookingStatus.CONFIRMED,
-            Booking.reminder_sent_at.is_(None),
+            _due_eligibility_filter(),
             or_(
                 Booking.reminder_failed_at.is_(None),
                 Booking.reminder_failed_at
@@ -626,14 +703,13 @@ async def get_due_reminders(
 async def load_booking_for_reminder(
     db: AsyncSession, booking_id: int, token: Optional[datetime] = None
 ) -> Optional[Booking]:
-    """Re-read one booking with its user eagerly loaded, for the reminder push.
-
-    Passing `token` scopes the reload to the lease this worker won: if another
-    worker reclaimed it, the row is not returned and no push may be made.
-    """
+    """Re-read one booking with its user and channel states eagerly loaded."""
     stmt = (
         select(Booking)
-        .options(selectinload(Booking.user))
+        .options(
+            selectinload(Booking.user),
+            selectinload(Booking.reminder_channels),
+        )
         .where(Booking.id == booking_id)
     )
     if token is not None:
@@ -642,56 +718,19 @@ async def load_booking_for_reminder(
     return result.scalar_one_or_none()
 
 
-async def verify_reminder_lease(
-    db: AsyncSession, booking_id: int, token: datetime
-) -> bool:
-    """Confirm this worker still owns the lease."""
-    result = await db.execute(
-        select(Booking.id).where(
-            Booking.id == booking_id,
-            Booking.reminder_claimed_at == token,
-        )
-    )
-    owner = result.scalar_one_or_none()
-    if isawaitable(owner):  # AsyncMock db in unit tests.
-        owner = await owner
-    return owner is not None
-
-
-async def verify_reminder_sendable(
-    db: AsyncSession, booking_id: int, token: datetime
-) -> bool:
-    """Final pre-send gate: this worker owns a still-confirmed future booking.
-
-    Re-checks status and appointment time together with the token, because a
-    cancellation can land between the caller's reload and the provider call
-    (F09).
-    """
-    appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
-    result = await db.execute(
-        select(Booking.id).where(
-            Booking.id == booking_id,
-            Booking.reminder_claimed_at == token,
-            Booking.status == BookingStatus.CONFIRMED,
-            appointment_at > local_now(),
-        )
-    )
-    owner = result.scalar_one_or_none()
-    if isawaitable(owner):  # AsyncMock db in unit tests.
-        owner = await owner
-    return owner is not None
-
-
 async def claim_reminder_for_staff(
     db: AsyncSession, booking_id: int
 ) -> Optional[datetime]:
-    """Take the same active-attempt lease as the scheduler, for staff resend.
-
-    Returns the lease token only when the booking is confirmed, upcoming, and no
-    active lease is held. An existing reminder marker does not block a manual
-    resend, but a currently running attempt does.
-    """
+    """Take the active-attempt lease for staff resend, enforcing SENT/UNKNOWN cooldown."""
     appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
+    cooldown_cutoff = func.now() - func.make_interval(
+        0, 0, 0, 0, 0, 0, REMINDER_STAFF_COOLDOWN_SECONDS
+    )
+    cooldown_ok = or_(
+        Booking.reminder_latest_outcome == "NOT_SENT",
+        (Booking.reminder_latest_outcome.is_(None) & Booking.reminder_sent_at.is_(None)),
+        func.coalesce(Booking.reminder_latest_at, Booking.reminder_sent_at) < cooldown_cutoff,
+    )
     result = await db.execute(
         update(Booking)
         .where(
@@ -699,44 +738,29 @@ async def claim_reminder_for_staff(
             Booking.status == BookingStatus.CONFIRMED,
             _lease_is_stale(),
             appointment_at > local_now(),
-            or_(
-                Booking.reminder_sent_at.is_(None),
-                Booking.reminder_sent_at
-                < func.now()
-                - func.make_interval(0, 0, 0, 0, 0, 0, REMINDER_STAFF_COOLDOWN_SECONDS),
-            ),
+            cooldown_ok,
         )
         .values(
             reminder_claimed_at=func.now(),
             reminder_failed_at=None,
-            # Reuse a pending attempt's id so a provider retry dedupes; a fresh
-            # attempt after a recorded outcome gets a new id (F10).
-            reminder_attempt_id=func.coalesce(Booking.reminder_attempt_id, str(uuid4())),
         )
         .returning(Booking.reminder_claimed_at)
     )
     token = result.scalar_one_or_none()
-    if isawaitable(token):  # AsyncMock db in unit tests.
+    if isawaitable(token):
         token = await token
     return token
 
 
 async def claim_reminder(db: AsyncSession, booking_id: int) -> Optional[datetime]:
-    """Take a short-lived reminder lease; return its token for the winner only.
-
-    The conditional UPDATE — not the surrounding transaction or any row lock —
-    is what makes the reminder single-delivery across the two uvicorn workers.
-    It also re-checks status and future time at claim, closing the window where
-    a booking was cancelled after the due query selected it. A lost race, a
-    cancellation, or an appointment already past returns None.
-    """
+    """Take a short-lived reminder lease; return its token for the winning worker."""
     appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
     result = await db.execute(
         update(Booking)
         .where(
             Booking.id == booking_id,
             Booking.status == BookingStatus.CONFIRMED,
-            Booking.reminder_sent_at.is_(None),
+            _due_eligibility_filter(),
             or_(
                 Booking.reminder_failed_at.is_(None),
                 Booking.reminder_failed_at
@@ -746,98 +770,646 @@ async def claim_reminder(db: AsyncSession, booking_id: int) -> Optional[datetime
             _lease_is_stale(),
             appointment_at > local_now(),
         )
-        .values(
-            reminder_claimed_at=func.now(),
-            reminder_attempt_id=func.coalesce(Booking.reminder_attempt_id, str(uuid4())),
-        )
+        .values(reminder_claimed_at=func.now())
         .returning(Booking.reminder_claimed_at)
     )
-    return result.scalar_one_or_none()
-
-
-async def finalize_reminder(
-    db: AsyncSession,
-    booking_id: int,
-    token: datetime,
-    outcome: DeliveryOutcome = DeliveryOutcome.SENT,
-) -> bool:
-    """Mark a claimed reminder delivered, only if this worker still owns the lease.
-
-    `token` is the value returned by the winning `claim_reminder`. Matching it in
-    the WHERE clause means a stale worker whose lease expired and was reclaimed
-    cannot confirm delivery for the newer owner.
-    """
-    result = await db.execute(
-        update(Booking)
-        .where(
-            Booking.id == booking_id,
-            Booking.reminder_claimed_at == token,
-            Booking.reminder_sent_at.is_(None),
-        )
-        .values(
-            reminder_sent_at=func.now(),
-            reminder_failed_at=func.now() if outcome is DeliveryOutcome.UNKNOWN else None,
-            reminder_claimed_at=None,
-            reminder_attempt_id=None,
-        )
-    )
-    return result.rowcount == 1
+    token = result.scalar_one_or_none()
+    if isawaitable(token):
+        token = await token
+    return token
 
 
 async def clear_reminder_claim(
     db: AsyncSession, booking_id: int, token: datetime
 ) -> None:
-    """Release a lease when the booking is no longer due."""
+    """Release an active claim lease when the booking is no longer due."""
     await db.execute(
         update(Booking)
         .where(
             Booking.id == booking_id,
             Booking.reminder_claimed_at == token,
         )
-        .values(reminder_claimed_at=None, reminder_attempt_id=None)
+        .values(reminder_claimed_at=None)
     )
 
 
-async def fail_reminder(
-    db: AsyncSession, booking_id: int, token: datetime
+async def _upsert_channel_row(
+    db: AsyncSession,
+    *,
+    booking_id: int,
+    channel: str,
+    outcome: str,
+    attempt_id: str | None = None,
+    first_submitted_at: datetime | None = None,
+    recipient_encrypted: str | None = None,
+    payload_snapshot: dict[str, Any] | None = None,
+    delivered_at: datetime | None = None,
+    last_attempted_at: datetime | None = None,
+    last_error: str | None = None,
+    update_delivered_at: bool = False,
+    update_snapshot_fields: bool = False,
 ) -> None:
-    """Stop automatic retries after a definite provider refusal."""
-    await db.execute(
-        update(Booking)
+    insert_values: dict[str, Any] = {
+        "booking_id": booking_id,
+        "channel": channel,
+        "outcome": outcome,
+        "attempt_id": attempt_id,
+        "first_submitted_at": first_submitted_at,
+        "recipient_encrypted": recipient_encrypted,
+        "payload_snapshot": payload_snapshot,
+        "delivered_at": delivered_at,
+        "last_attempted_at": last_attempted_at,
+        "last_error": last_error[:255] if last_error else None,
+    }
+    update_set: dict[str, Any] = {
+        "outcome": outcome,
+        "last_error": last_error[:255] if last_error else None,
+        "updated_at": func.now(),
+    }
+    if last_attempted_at is not None:
+        update_set["last_attempted_at"] = last_attempted_at
+    if update_delivered_at:
+        update_set["delivered_at"] = delivered_at
+    if update_snapshot_fields:
+        update_set["attempt_id"] = attempt_id
+        update_set["first_submitted_at"] = first_submitted_at
+        update_set["recipient_encrypted"] = recipient_encrypted
+        update_set["payload_snapshot"] = payload_snapshot
+
+    stmt = pg_insert(BookingReminderChannel).values(**insert_values)
+    stmt = stmt.on_conflict_do_update(
+        constraint="uq_booking_reminder_channels_booking_channel",
+        set_=update_set,
+    )
+    await db.execute(stmt)
+
+
+async def _prepare_claimed_channels(
+    db: AsyncSession,
+    *,
+    booking_id: int,
+    token: datetime,
+    config: BookingConfig,
+    initiated_by_staff: bool,
+    confirm_uncertain: bool,
+) -> tuple[
+    Optional[Booking],
+    list[ChannelSendPlan],
+    dict[str, tuple[DeliveryOutcome, str | None]],
+    dict[str, datetime | None],
+]:
+    """Verify claim/eligibility in one query, freeze snapshots, and prepare outbound plans."""
+    from app.services.booking_email import build_reminder_email
+    from app.services.booking_notifications import (
+        build_line_reminder_snapshot,
+        resolve_line_push_target,
+    )
+
+    appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
+    stmt = (
+        select(Booking)
+        .options(
+            selectinload(Booking.user),
+            selectinload(Booking.reminder_channels),
+        )
         .where(
             Booking.id == booking_id,
             Booking.reminder_claimed_at == token,
-            Booking.reminder_sent_at.is_(None),
+            Booking.status == BookingStatus.CONFIRMED,
+            appointment_at > local_now(),
         )
-        .values(
-            reminder_failed_at=func.now(),
-            reminder_claimed_at=None,
-            reminder_attempt_id=None,
+        .execution_options(populate_existing=True)
+    )
+    booking = (await db.execute(stmt)).scalar_one_or_none()
+    if booking is None:
+        await clear_reminder_claim(db, booking_id, token)
+        return None, [], {}, {}
+
+    now = _utc_now()
+    existing_by_channel = {ch.channel: ch for ch in (booking.reminder_channels or [])}
+    plans: list[ChannelSendPlan] = []
+    pre_resolved: dict[str, tuple[DeliveryOutcome, str | None]] = {}
+    channel_sent_at: dict[str, datetime | None] = {}
+
+    if getattr(config, "email_enabled", False):
+        existing_email = existing_by_channel.get(CHANNEL_EMAIL)
+        if existing_email is not None and existing_email.outcome == "SENT":
+            pre_resolved[CHANNEL_EMAIL] = (DeliveryOutcome.SENT, None)
+            channel_sent_at[CHANNEL_EMAIL] = existing_email.delivered_at
+        elif existing_email is not None and existing_email.outcome == "UNKNOWN":
+            if not initiated_by_staff:
+                pre_resolved[CHANNEL_EMAIL] = (
+                    DeliveryOutcome.UNKNOWN,
+                    "email_outcome_unknown",
+                )
+            elif not confirm_uncertain:
+                await clear_reminder_claim(db, booking_id, token)
+                raise UncertainReminderRetryExpiredError(
+                    f"Prior email reminder outcome for booking {booking_id} is uncertain"
+                )
+            else:
+                target_email = booking.email or (
+                    _decrypt_target(existing_email.recipient_encrypted)
+                    if existing_email.recipient_encrypted
+                    else None
+                )
+                if not target_email:
+                    pre_resolved[CHANNEL_EMAIL] = (
+                        DeliveryOutcome.UNKNOWN,
+                        "email_outcome_unknown",
+                    )
+                else:
+                    subject, body = build_reminder_email(booking)
+                    payload = {"subject": subject, "body": body}
+                    enc_email = _encrypt_target(target_email)
+                    await _upsert_channel_row(
+                        db,
+                        booking_id=booking_id,
+                        channel=CHANNEL_EMAIL,
+                        outcome="UNKNOWN",
+                        attempt_id=None,
+                        first_submitted_at=now,
+                        recipient_encrypted=enc_email,
+                        payload_snapshot=payload,
+                        last_attempted_at=now,
+                        update_snapshot_fields=True,
+                    )
+                    plans.append(
+                        ChannelSendPlan(
+                            channel=CHANNEL_EMAIL,
+                            recipient=target_email,
+                            payload=payload,
+                            attempt_id=None,
+                        )
+                    )
+        elif booking.email:
+            subject, body = build_reminder_email(booking)
+            payload = {"subject": subject, "body": body}
+            enc_email = _encrypt_target(booking.email)
+            await _upsert_channel_row(
+                db,
+                booking_id=booking_id,
+                channel=CHANNEL_EMAIL,
+                outcome="UNKNOWN",
+                attempt_id=None,
+                first_submitted_at=now,
+                recipient_encrypted=enc_email,
+                payload_snapshot=payload,
+                last_attempted_at=now,
+                update_snapshot_fields=True,
+            )
+            plans.append(
+                ChannelSendPlan(
+                    channel=CHANNEL_EMAIL,
+                    recipient=booking.email,
+                    payload=payload,
+                    attempt_id=None,
+                )
+            )
+
+    if getattr(config, "line_enabled", False):
+        existing_line = existing_by_channel.get(CHANNEL_LINE)
+        if existing_line is not None and existing_line.outcome == "SENT":
+            pre_resolved[CHANNEL_LINE] = (DeliveryOutcome.SENT, None)
+            channel_sent_at[CHANNEL_LINE] = existing_line.delivered_at
+        elif (
+            existing_line is not None
+            and existing_line.outcome == "UNKNOWN"
+            and existing_line.attempt_id
+        ):
+            submitted_at = existing_line.first_submitted_at
+            expired = (
+                submitted_at is not None
+                and (now - submitted_at).total_seconds() >= LINE_RETRY_KEY_MAX_AGE_SECONDS
+            )
+            if expired and not confirm_uncertain:
+                await clear_reminder_claim(db, booking_id, token)
+                raise UncertainReminderRetryExpiredError(
+                    f"LINE retry key for booking {booking_id} expired after 23h55m"
+                )
+            if expired:
+                raw_line_id = await resolve_line_push_target(db, booking.user)
+                if not raw_line_id and existing_line.recipient_encrypted:
+                    raw_line_id = _decrypt_target(existing_line.recipient_encrypted)
+                if not raw_line_id:
+                    await _upsert_channel_row(
+                        db,
+                        booking_id=booking_id,
+                        channel=CHANNEL_LINE,
+                        outcome="NOT_SENT",
+                        last_attempted_at=now,
+                        last_error="no_line_identity",
+                        update_snapshot_fields=True,
+                    )
+                    pre_resolved[CHANNEL_LINE] = (DeliveryOutcome.NOT_SENT, "no_line_identity")
+                else:
+                    new_attempt = str(uuid4())
+                    payload = build_line_reminder_snapshot(booking)
+                    enc_line = _encrypt_target(raw_line_id)
+                    await _upsert_channel_row(
+                        db,
+                        booking_id=booking_id,
+                        channel=CHANNEL_LINE,
+                        outcome="UNKNOWN",
+                        attempt_id=new_attempt,
+                        first_submitted_at=now,
+                        recipient_encrypted=enc_line,
+                        payload_snapshot=payload,
+                        last_attempted_at=now,
+                        update_snapshot_fields=True,
+                    )
+                    plans.append(
+                        ChannelSendPlan(
+                            channel=CHANNEL_LINE,
+                            recipient=raw_line_id,
+                            payload=payload,
+                            attempt_id=new_attempt,
+                        )
+                    )
+            else:
+                frozen_line = (
+                    _decrypt_target(existing_line.recipient_encrypted)
+                    if existing_line.recipient_encrypted
+                    else await resolve_line_push_target(db, booking.user)
+                )
+                frozen_payload = (
+                    dict(existing_line.payload_snapshot)
+                    if isinstance(existing_line.payload_snapshot, dict)
+                    else build_line_reminder_snapshot(booking)
+                )
+                if not frozen_line:
+                    await _upsert_channel_row(
+                        db,
+                        booking_id=booking_id,
+                        channel=CHANNEL_LINE,
+                        outcome="NOT_SENT",
+                        last_attempted_at=now,
+                        last_error="no_line_identity",
+                        update_snapshot_fields=True,
+                    )
+                    pre_resolved[CHANNEL_LINE] = (DeliveryOutcome.NOT_SENT, "no_line_identity")
+                else:
+                    await _upsert_channel_row(
+                        db,
+                        booking_id=booking_id,
+                        channel=CHANNEL_LINE,
+                        outcome="UNKNOWN",
+                        last_attempted_at=now,
+                        update_snapshot_fields=False,
+                    )
+                    plans.append(
+                        ChannelSendPlan(
+                            channel=CHANNEL_LINE,
+                            recipient=frozen_line,
+                            payload=frozen_payload,
+                            attempt_id=existing_line.attempt_id,
+                        )
+                    )
+        else:
+            raw_line_id = await resolve_line_push_target(db, booking.user)
+            if not raw_line_id:
+                await _upsert_channel_row(
+                    db,
+                    booking_id=booking_id,
+                    channel=CHANNEL_LINE,
+                    outcome="NOT_SENT",
+                    last_attempted_at=now,
+                    last_error="no_line_identity",
+                    update_snapshot_fields=True,
+                )
+                pre_resolved[CHANNEL_LINE] = (DeliveryOutcome.NOT_SENT, "no_line_identity")
+            else:
+                new_attempt = str(uuid4())
+                payload = build_line_reminder_snapshot(booking)
+                enc_line = _encrypt_target(raw_line_id)
+                await _upsert_channel_row(
+                    db,
+                    booking_id=booking_id,
+                    channel=CHANNEL_LINE,
+                    outcome="UNKNOWN",
+                    attempt_id=new_attempt,
+                    first_submitted_at=now,
+                    recipient_encrypted=enc_line,
+                    payload_snapshot=payload,
+                    last_attempted_at=now,
+                    update_snapshot_fields=True,
+                )
+                plans.append(
+                    ChannelSendPlan(
+                        channel=CHANNEL_LINE,
+                        recipient=raw_line_id,
+                        payload=payload,
+                        attempt_id=new_attempt,
+                    )
+                )
+
+    return booking, plans, pre_resolved, channel_sent_at
+
+
+async def _finalize_claimed_channels(
+    db: AsyncSession,
+    *,
+    booking_id: int,
+    token: datetime,
+    plans: list[ChannelSendPlan],
+    fresh_results: dict[str, tuple[DeliveryOutcome, str | None]],
+    pre_resolved: dict[str, tuple[DeliveryOutcome, str | None]],
+    prior_sent_at: dict[str, datetime | None],
+    prior_booking_sent_at: datetime | None,
+) -> tuple[bool, DeliveryOutcome, dict[str, DeliveryOutcome]]:
+    """Persist per-channel results and update Booking summary scalars under the lease."""
+    now = _utc_now()
+    locked_row = (
+        await db.execute(
+            select(Booking)
+            .options(selectinload(Booking.reminder_channels))
+            .where(Booking.id == booking_id, Booking.reminder_claimed_at == token)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
+    ).scalar_one_or_none()
+    if locked_row is None:
+        return False, DeliveryOutcome.NOT_SENT, {}
+
+    plan_by_ch = {plan.channel: plan for plan in plans}
+    for ch, (outcome, err) in fresh_results.items():
+        plan = plan_by_ch[ch]
+        label = _outcome_label(outcome)
+        if outcome is DeliveryOutcome.SENT:
+            await _upsert_channel_row(
+                db,
+                booking_id=booking_id,
+                channel=ch,
+                outcome="SENT",
+                attempt_id=None,
+                first_submitted_at=plan_by_ch[ch].attempt_id and now or None,
+                recipient_encrypted=_encrypt_target(plan.recipient),
+                payload_snapshot=plan.payload,
+                delivered_at=now,
+                last_attempted_at=now,
+                last_error=None,
+                update_delivered_at=True,
+                update_snapshot_fields=True,
+            )
+            prior_sent_at[ch] = now
+        elif outcome is DeliveryOutcome.UNKNOWN:
+            await _upsert_channel_row(
+                db,
+                booking_id=booking_id,
+                channel=ch,
+                outcome="UNKNOWN",
+                last_attempted_at=now,
+                last_error=err,
+                update_snapshot_fields=False,
+            )
+        else:
+            await _upsert_channel_row(
+                db,
+                booking_id=booking_id,
+                channel=ch,
+                outcome=label,
+                attempt_id=None,
+                first_submitted_at=None,
+                recipient_encrypted=None,
+                payload_snapshot=None,
+                last_attempted_at=now,
+                last_error=err,
+                update_snapshot_fields=True,
+            )
+
+    combined_raw: dict[str, tuple[DeliveryOutcome, str | None]] = {}
+    for ch, val in pre_resolved.items():
+        combined_raw[ch] = val
+    for ch, val in fresh_results.items():
+        combined_raw[ch] = val
+
+    channel_outcomes = {ch: val[0] for ch, val in combined_raw.items()}
+
+    # Compute overall health across configured reachable targets while keeping
+    # walk-in "no_line_identity" from downgrading a confirmed email reminder.
+    reachable_outcomes = [
+        val[0]
+        for val in combined_raw.values()
+        if val[1] != "no_line_identity"
+    ]
+    if not reachable_outcomes:
+        reachable_outcomes = list(channel_outcomes.values())
+
+    if fresh_results:
+        fresh_list = [val[0] for val in fresh_results.values()]
+        if all(o is DeliveryOutcome.SENT for o in fresh_list) and all(
+            o is DeliveryOutcome.SENT for o in reachable_outcomes
+        ):
+            latest_overall = DeliveryOutcome.SENT
+        elif any(o is DeliveryOutcome.UNKNOWN for o in reachable_outcomes):
+            latest_overall = DeliveryOutcome.UNKNOWN
+        elif any(o is DeliveryOutcome.SENT for o in fresh_list) and not any(
+            o in (DeliveryOutcome.NOT_SENT, DeliveryOutcome.UNKNOWN)
+            for o in reachable_outcomes
+        ):
+            latest_overall = DeliveryOutcome.SENT
+        elif any(o is DeliveryOutcome.NOT_SENT for o in fresh_list):
+            latest_overall = DeliveryOutcome.NOT_SENT
+        else:
+            latest_overall = aggregate_outcomes(reachable_outcomes)
+    elif reachable_outcomes:
+        latest_overall = aggregate_outcomes(reachable_outcomes)
+    else:
+        latest_overall = DeliveryOutcome.NOT_SENT
+
+    existing_map = {ch.channel: ch for ch in (locked_row.reminder_channels or [])}
+    email_outcome_str = (
+        _outcome_label(channel_outcomes[CHANNEL_EMAIL])
+        if CHANNEL_EMAIL in channel_outcomes
+        else (existing_map[CHANNEL_EMAIL].outcome if CHANNEL_EMAIL in existing_map else None)
+    )
+    line_outcome_str = (
+        _outcome_label(channel_outcomes[CHANNEL_LINE])
+        if CHANNEL_LINE in channel_outcomes
+        else (existing_map[CHANNEL_LINE].outcome if CHANNEL_LINE in existing_map else None)
+    )
+    email_sent_at = prior_sent_at.get(
+        CHANNEL_EMAIL,
+        existing_map[CHANNEL_EMAIL].delivered_at if CHANNEL_EMAIL in existing_map else None,
+    )
+    line_sent_at = prior_sent_at.get(
+        CHANNEL_LINE,
+        existing_map[CHANNEL_LINE].delivered_at if CHANNEL_LINE in existing_map else None,
     )
 
+    fresh_outcomes = [val[0] for val in fresh_results.values()]
+    any_confirmed_now = any(o is DeliveryOutcome.SENT for o in fresh_outcomes)
+    any_unknown_now = any(o is DeliveryOutcome.UNKNOWN for o in fresh_outcomes)
+    latest_label = _outcome_label(latest_overall)
 
-async def clear_reminder_outcome(
-    db: AsyncSession, booking_id: int, token: datetime, *, outcome: DeliveryOutcome
-) -> bool:
-    """Resolve a staff lease using the existing reminder markers.
-
-    Accepted delivery sets only the sent marker. Unknown delivery sets both:
-    the sent marker keeps it out of automatic resend, the failure marker tells
-    the UI the result was not confirmed. A definite failure records only the
-    failure marker; it never clears an earlier confirmed delivery, so a refused
-    retry cannot make the scheduler re-send to someone already reminded (F05).
-    """
-    now = func.now()
-    if outcome is DeliveryOutcome.SENT:
-        values = {"reminder_sent_at": now, "reminder_failed_at": None}
-    elif outcome is DeliveryOutcome.UNKNOWN:
-        values = {"reminder_sent_at": now, "reminder_failed_at": now}
+    update_values: dict[str, Any] = {
+        "reminder_claimed_at": None,
+        "reminder_latest_outcome": latest_label,
+        "reminder_latest_at": now,
+        "reminder_email_outcome": email_outcome_str,
+        "reminder_email_sent_at": email_sent_at,
+        "reminder_line_outcome": line_outcome_str,
+        "reminder_line_sent_at": line_sent_at,
+    }
+    if any_confirmed_now:
+        update_values["reminder_sent_at"] = now
+        if latest_overall is DeliveryOutcome.SENT:
+            update_values["reminder_failed_at"] = None
+        else:
+            update_values["reminder_failed_at"] = now
+    elif latest_overall is DeliveryOutcome.SENT and prior_booking_sent_at is not None:
+        update_values["reminder_failed_at"] = None
+    elif any_unknown_now:
+        if prior_booking_sent_at is None:
+            update_values["reminder_sent_at"] = now
+        update_values["reminder_failed_at"] = now
     else:
-        values = {"reminder_failed_at": now}
-    result = await db.execute(
+        # Definite failure preserves any earlier confirmed reminder_sent_at cleanly (#11).
+        update_values["reminder_failed_at"] = now
+
+    await db.execute(
         update(Booking)
         .where(Booking.id == booking_id, Booking.reminder_claimed_at == token)
-        .values(**values, reminder_claimed_at=None, reminder_attempt_id=None)
+        .values(**update_values)
     )
-    return result.rowcount == 1
+    return True, latest_overall, channel_outcomes
+
+
+async def _run_claimed_channels(
+    db: AsyncSession,
+    *,
+    booking_id: int,
+    token: datetime,
+    config: BookingConfig,
+    initiated_by_staff: bool,
+    confirm_uncertain: bool = False,
+) -> ReminderExecutionResult:
+    """Shared DB-free execution pipeline for scheduled and staff-triggered reminders."""
+    from app.services.booking_notifications import send_email_channel, send_line_channel
+
+    try:
+        booking, plans, pre_resolved, prior_sent_at = await _prepare_claimed_channels(
+            db,
+            booking_id=booking_id,
+            token=token,
+            config=config,
+            initiated_by_staff=initiated_by_staff,
+            confirm_uncertain=confirm_uncertain,
+        )
+    except UncertainReminderRetryExpiredError:
+        if not initiated_by_staff:
+            await db.execute(
+                update(Booking)
+                .where(Booking.id == booking_id)
+                .values(reminder_failed_at=_utc_now(), reminder_claimed_at=None)
+            )
+            await db.commit()
+            return ReminderExecutionResult(
+                overall_outcome=DeliveryOutcome.UNKNOWN,
+                channel_outcomes={CHANNEL_LINE: DeliveryOutcome.UNKNOWN},
+                channels_attempted=(),
+                booking_id=booking_id,
+                skipped=True,
+            )
+        await db.commit()
+        raise
+
+    if booking is None:
+        await db.commit()
+        return ReminderExecutionResult(
+            overall_outcome=DeliveryOutcome.NOT_SENT,
+            channel_outcomes={},
+            channels_attempted=(),
+            booking_id=booking_id,
+            not_sendable=True,
+        )
+
+    prior_booking_sent_at = booking.reminder_sent_at
+    # Commit snapshot & claim lease cleanly before network calls so zero DB TX stays open.
+    await db.commit()
+
+    fresh_results: dict[str, tuple[DeliveryOutcome, str | None]] = {}
+    for plan in plans:
+        if plan.channel == CHANNEL_EMAIL:
+            fresh_results[CHANNEL_EMAIL] = await send_email_channel(
+                plan.recipient,
+                subject=plan.payload["subject"],
+                body=plan.payload["body"],
+            )
+        elif plan.channel == CHANNEL_LINE:
+            fresh_results[CHANNEL_LINE] = await send_line_channel(
+                plan.recipient,
+                alt_text=plan.payload["alt_text"],
+                contents=plan.payload["contents"],
+                retry_key=plan.attempt_id,
+            )
+
+    won, latest_overall, channel_outcomes = await _finalize_claimed_channels(
+        db,
+        booking_id=booking_id,
+        token=token,
+        plans=plans,
+        fresh_results=fresh_results,
+        pre_resolved=pre_resolved,
+        prior_sent_at=prior_sent_at,
+        prior_booking_sent_at=prior_booking_sent_at,
+    )
+    if not won:
+        await db.rollback()
+        return ReminderExecutionResult(
+            overall_outcome=DeliveryOutcome.NOT_SENT,
+            channel_outcomes=channel_outcomes,
+            channels_attempted=tuple(p.channel for p in plans),
+            booking_id=booking_id,
+            lost_lease=True,
+        )
+
+    await db.commit()
+    return ReminderExecutionResult(
+        overall_outcome=latest_overall,
+        channel_outcomes=channel_outcomes,
+        channels_attempted=tuple(channel_outcomes.keys()),
+        booking_id=booking_id,
+    )
+
+
+async def execute_scheduled_reminder(
+    db: AsyncSession,
+    *,
+    booking_id: int,
+    token: datetime,
+    config: BookingConfig,
+) -> ReminderExecutionResult:
+    """Run one scheduled reminder claim through the shared per-channel pipeline."""
+    return await _run_claimed_channels(
+        db,
+        booking_id=booking_id,
+        token=token,
+        config=config,
+        initiated_by_staff=False,
+        confirm_uncertain=False,
+    )
+
+
+async def execute_staff_reminder_resend(
+    db: AsyncSession,
+    *,
+    booking_id: int,
+    token: datetime,
+    config: BookingConfig,
+    confirm_uncertain: bool = False,
+) -> ReminderExecutionResult:
+    """Run one staff resend claim through the shared per-channel pipeline."""
+    result = await _run_claimed_channels(
+        db,
+        booking_id=booking_id,
+        token=token,
+        config=config,
+        initiated_by_staff=True,
+        confirm_uncertain=confirm_uncertain,
+    )
+    if result.not_sendable:
+        raise ReminderUnavailableError("Booking is no longer sendable")
+    if result.lost_lease:
+        raise ReminderLeaseLostError("Reminder claim lease lost during delivery")
+    return result

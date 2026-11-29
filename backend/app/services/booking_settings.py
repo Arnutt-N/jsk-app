@@ -8,12 +8,16 @@ back to its default and is logged rather than propagated.
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from time import monotonic
 from typing import Any, Optional
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pubsub_manager import pubsub_manager
+from app.core.redis_client import redis_client
 from app.services.booking_service import BookingConfig, ReminderUnit
 from app.services.settings_service import SettingsService
 
@@ -222,35 +226,123 @@ async def _read_booking_config(db: AsyncSession) -> BookingConfig:
 
 
 _CONFIG_CACHE_TTL_SECONDS = 60.0
+BOOKING_CONFIG_VERSION_KEY = "booking:config:version"
+BOOKING_CONFIG_CHANNEL = "booking:config:invalidate"
+_WORKER_ORIGIN = uuid4().hex
 
 _cached_config: Optional[BookingConfig] = None
 _cached_at = 0.0
+_cached_version: Optional[str] = None
+_cache_epoch = 0
+
+
+@dataclass(frozen=True)
+class BookingSettingsUpdate:
+    """Authoritative partial update payload; None channel toggles preserve stored values."""
+
+    enabled: bool
+    service_types: tuple[str, ...]
+    slot_minutes: int
+    slot_capacity: int
+    advance_days: int
+    blackout_dates: frozenset[date]
+    reminder_enabled: bool
+    reminder_lead_value: int
+    reminder_lead_unit: ReminderUnit
+    walkin_enabled: bool = True
+    calendar_enabled: bool = True
+    resend_enabled: bool = True
+    assign_enabled: bool = False
+    email_enabled: Optional[bool] = None
+    line_enabled: Optional[bool] = None
+
+
+class BookingConfigCache:
+    """Coherent local + Redis versioned cache for booking configuration."""
+
+    async def get_remote_version(self) -> Optional[str]:
+        if not (redis_client.is_connected and redis_client._redis):
+            return None
+        try:
+            raw = await redis_client.get(BOOKING_CONFIG_VERSION_KEY)
+            return str(raw) if raw is not None else None
+        except Exception as exc:
+            logger.warning("Failed to read booking config version from Redis: %s", exc)
+            return None
+
+    async def publish_invalidation(self) -> None:
+        _invalidate_booking_config_cache()
+        if not (redis_client.is_connected and redis_client._redis):
+            return
+        version = uuid4().hex
+        try:
+            await redis_client.set(BOOKING_CONFIG_VERSION_KEY, version)
+        except Exception as exc:
+            logger.warning("Failed to update Redis booking config version: %s", exc)
+        try:
+            await pubsub_manager.publish(
+                BOOKING_CONFIG_CHANNEL,
+                {"type": "invalidate", "origin": _WORKER_ORIGIN, "version": version},
+            )
+        except Exception as exc:
+            logger.warning("Failed to publish booking config invalidation: %s", exc)
+
+
+booking_config_cache = BookingConfigCache()
 
 
 def _invalidate_booking_config_cache() -> None:
-    global _cached_config, _cached_at
+    global _cached_config, _cached_at, _cached_version, _cache_epoch
     _cached_config = None
     _cached_at = 0.0
+    _cached_version = None
+    _cache_epoch += 1
+
+
+async def handle_booking_config_invalidation(data: dict) -> None:
+    """Clear local booking config cache when another worker commits new settings."""
+    if data.get("origin") == _WORKER_ORIGIN:
+        return
+    _invalidate_booking_config_cache()
+
+
+async def invalidate_booking_config_cluster() -> None:
+    """Clear local cache and notify peer workers after settings commit."""
+    await booking_config_cache.publish_invalidation()
 
 
 async def load_booking_config(db: AsyncSession, *, fresh: bool = False) -> BookingConfig:
-    global _cached_config, _cached_at
+    global _cached_config, _cached_at, _cached_version
     now = monotonic()
+    start_epoch = _cache_epoch
+    remote_version = await booking_config_cache.get_remote_version()
+    version_matches = remote_version is None or remote_version == _cached_version
     if (
         not fresh
         and _cached_config is not None
         and (now - _cached_at) < _CONFIG_CACHE_TTL_SECONDS
+        and version_matches
     ):
         return _cached_config
     config = await _read_booking_config(db)
-    _cached_config = config
-    _cached_at = now
+    # Prevent an in-flight reader started before an invalidation from repopulating stale state.
+    if start_epoch == _cache_epoch:
+        after_version = await booking_config_cache.get_remote_version()
+        if after_version == remote_version:
+            _cached_config = config
+            _cached_at = now
+            _cached_version = remote_version
     return config
 
 
-async def save_booking_config(db: AsyncSession, config: BookingConfig) -> BookingConfig:
-    """Persist a validated config. Validation belongs to the API schema layer."""
-    values = {
+async def save_booking_config(
+    db: AsyncSession,
+    config: BookingConfig | BookingSettingsUpdate,
+    *,
+    invalidate_cache: bool = True,
+) -> BookingConfig:
+    """Persist booking config atomically and optionally invalidate local cache."""
+    values: dict[str, str] = {
         KEY_ENABLED: "true" if config.enabled else "false",
         KEY_SERVICE_TYPES: json.dumps(list(config.service_types), ensure_ascii=False),
         KEY_SLOT_MINUTES: str(config.slot_minutes),
@@ -266,11 +358,14 @@ async def save_booking_config(db: AsyncSession, config: BookingConfig) -> Bookin
         KEY_CALENDAR_ENABLED: "true" if config.calendar_enabled else "false",
         KEY_RESEND_ENABLED: "true" if config.resend_enabled else "false",
         KEY_ASSIGN_ENABLED: "true" if config.assign_enabled else "false",
-        KEY_EMAIL_ENABLED: "true" if config.email_enabled else "false",
-        KEY_LINE_ENABLED: "true" if config.line_enabled else "false",
     }
-    # One transaction for the whole config: the caller commits it together with
-    # its audit row, so a failure leaves every old value in place (F07).
+    if config.email_enabled is not None:
+        values[KEY_EMAIL_ENABLED] = "true" if config.email_enabled else "false"
+    if config.line_enabled is not None:
+        values[KEY_LINE_ENABLED] = "true" if config.line_enabled else "false"
+
     await SettingsService.set_many(db, values)
-    _invalidate_booking_config_cache()
-    return config
+    result = config if isinstance(config, BookingConfig) else await _read_booking_config(db)
+    if invalidate_cache:
+        _invalidate_booking_config_cache()
+    return result

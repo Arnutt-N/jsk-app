@@ -7,13 +7,8 @@ from fastapi import HTTPException
 
 from app.api.v1.endpoints import admin_bookings
 from app.models.booking import BookingStatus
-from app.services.booking_service import local_now
+from app.services.booking_service import ReminderExecutionResult, local_now
 from app.services.delivery_outcome import DeliveryOutcome as ReminderOutcome
-
-
-@pytest.fixture(autouse=True)
-def _clear_outcome_ok(monkeypatch):
-    monkeypatch.setattr(admin_bookings, "clear_reminder_outcome", AsyncMock(return_value=True))
 
 
 def _config(**overrides):
@@ -41,6 +36,13 @@ def _stored_booking(**overrides):
 
 
 def _patches(db, booking, sent=True, claimed=1):
+    outcome = ReminderOutcome.SENT if sent else ReminderOutcome.NOT_SENT
+    exec_result = ReminderExecutionResult(
+        overall_outcome=outcome,
+        channel_outcomes={"line": outcome},
+        channels_attempted=("line",),
+        booking_id=booking.id,
+    )
     claim = patch.object(
         admin_bookings.booking_service,
         "claim_reminder_for_staff",
@@ -55,7 +57,9 @@ def _patches(db, booking, sent=True, claimed=1):
         new=AsyncMock(return_value=booking),
     )
     sender = patch.object(
-        admin_bookings, "send_booking_reminder_outcome", new=AsyncMock(return_value=ReminderOutcome.SENT if sent else ReminderOutcome.NOT_SENT)
+        admin_bookings,
+        "execute_staff_reminder_resend",
+        new=AsyncMock(return_value=exec_result),
     )
     audit = patch.object(admin_bookings, "create_audit_log", new=AsyncMock())
     return claim, config, loader, sender, audit

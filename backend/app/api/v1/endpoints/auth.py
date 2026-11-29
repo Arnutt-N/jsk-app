@@ -132,36 +132,25 @@ async def _load_admin_user(
         User.role.in_(_ADMIN_AUTH_ROLES),
     )
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update(key_share=True)
     result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 
-# F-010: a real bcrypt hash of a value nobody knows, verified on the
-# not-found path so an unknown identifier costs the same as a wrong password.
-# Generated once at import time (not per request) — bcrypt hashing is the cost
-# we are trying to equalise, not pay twice.
 _DUMMY_PASSWORD_HASH = "$2b$10$pqS9jurIH9EAmLQJsO/cp.4zuUlV4B8CnvhccIR7p.6TBpiY.o4c2"
 
 
 async def _find_admin_by_identifier(
-    db: AsyncSession, identifier: str
+    db: AsyncSession, identifier: str, *, for_update: bool = False
 ) -> Optional[User]:
-    """Find a console user by username OR email (case-insensitive).
-
-    The login field accepts either value so staff can sign in with whichever
-    they remember. Email comparison is lowercased on both sides; rows with a
-    NULL email never match the email branch."""
-    # F-009: resolve in two steps instead of one OR. A single OR can match two
-    # DIFFERENT rows (one user's username equals another user's email), and
-    # `scalar_one_or_none()` then raises MultipleResultsFound — a 500 on an
-    # ordinary login attempt. Username wins; email is the fallback.
-    by_username = await db.execute(
-        select(User).where(
-            User.role.in_(_ADMIN_AUTH_ROLES),
-            User.username == identifier,
-        )
+    """Find a console user by username OR email (case-insensitive)."""
+    username_stmt = select(User).where(
+        User.role.in_(_ADMIN_AUTH_ROLES),
+        User.username == identifier,
     )
+    if for_update:
+        username_stmt = username_stmt.with_for_update(key_share=True)
+    by_username = await db.execute(username_stmt)
     found = by_username.scalars().first()
     if found is not None:
         return found
@@ -169,12 +158,13 @@ async def _find_admin_by_identifier(
     email = normalize_email(identifier)
     if email is None:
         return None
-    by_email = await db.execute(
-        select(User).where(
-            User.role.in_(_ADMIN_AUTH_ROLES),
-            email_matches(User.email, identifier),
-        )
+    email_stmt = select(User).where(
+        User.role.in_(_ADMIN_AUTH_ROLES),
+        email_matches(User.email, identifier),
     )
+    if for_update:
+        email_stmt = email_stmt.with_for_update(key_share=True)
+    by_email = await db.execute(email_stmt)
     return by_email.scalars().first()
 
 
@@ -328,7 +318,10 @@ async def forgot_password(
             detail="ส่งคำขอถี่เกินไป กรุณาลองใหม่ภายหลัง",
         )
     identifier = payload.username_or_email
-    user = await _find_admin_by_identifier(db, identifier)
+    # Canonical lock order (User -> PasswordResetToken via FOR NO KEY UPDATE)
+    # prevents deadlocks against concurrent reset_password / update_user / refresh.
+    user = await _find_admin_by_identifier(db, identifier, for_update=True)
+    email_task: tuple[str, str, str, int] | None = None
     if (
         user is not None
         and user.is_active
@@ -361,19 +354,16 @@ async def forgot_password(
             "ถ้าไม่ได้ขอเอง ไม่ต้องทำอะไร\n"
             "ข้อความนี้ส่งอัตโนมัติ กรุณาอย่าตอบกลับ"
         )
-        outcome = await send_booking_email(user.email, subject, body)
-        sent = as_outcome(outcome) is DeliveryOutcome.SENT
-        if not sent:
-            logger.error("password reset email failed for user_id=%s", user.id)
         await create_audit_log(
             db,
             admin_id=user.id,
             action="password_reset_requested",
             resource_type="auth",
             resource_id=str(user.id),
-            details={"emailed": sent},
+            details={"token_issued": True},
         )
         await db.commit()
+        email_task = (user.email, subject, body, user.id)
     else:
         await create_audit_log(
             db,
@@ -384,6 +374,20 @@ async def forgot_password(
             details={"username_masked": _mask_username(identifier)},
         )
         await db.commit()
+
+    # Send email only AFTER token commit so an aborted transaction never emails a token.
+    if email_task is not None:
+        recipient_email, subject, body, target_user_id = email_task
+        try:
+            outcome = await send_booking_email(recipient_email, subject, body)
+            if as_outcome(outcome) is not DeliveryOutcome.SENT:
+                logger.error("password reset email failed for user_id=%s", target_user_id)
+        except Exception as exc:
+            logger.error(
+                "password reset email raised for user_id=%s: %s",
+                target_user_id,
+                type(exc).__name__,
+            )
     return {"detail": "ถ้ามีบัญชีที่ตรงกัน ระบบส่งลิงก์ไปทางอีเมลแล้ว"}
 
 
@@ -405,6 +409,7 @@ async def reset_password(
     token_hash = _hash_reset_token(payload.token)
 
     async def _fail_invalid() -> None:
+        await db.rollback()
         await create_audit_log(
             db,
             admin_id=None,

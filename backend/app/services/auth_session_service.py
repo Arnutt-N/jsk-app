@@ -35,6 +35,7 @@ from app.models.auth_session import (
     AuthSession,
 )
 from app.models.password_reset_token import PasswordResetToken
+from app.models.user import User
 from app.models.ws_ticket import WsTicket
 
 # Opportunistic-delete retention windows (PRD open question, ratified in the
@@ -116,6 +117,18 @@ async def rotate_refresh_session(
 
     now = _now()
     token_hash = _hash(jti)
+
+    sub_raw = token_payload.get("sub")
+    try:
+        sub_user_id = int(sub_raw) if sub_raw is not None else None
+    except (TypeError, ValueError):
+        sub_user_id = None
+    if sub_user_id is not None:
+        # Canonical lock order (User FOR NO KEY UPDATE -> AuthSession) serializes
+        # safely with password resets without deadlocking PG FK checks.
+        await db.execute(
+            select(User.id).where(User.id == sub_user_id).with_for_update(key_share=True)
+        )
 
     claim_stmt = (
         update(AuthSession)

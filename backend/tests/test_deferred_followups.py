@@ -6,7 +6,7 @@ F02: fake-DB claim test pins the lease token and the TTL window.
 F03: every LINE reply site in the intake handlers is tagged `reply(...)` so
      the outbox reply status is accurate.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,7 +15,7 @@ import pytest
 from app.api.v1.endpoints import webhook as webhook_module
 from app.models.booking import BookingStatus
 from app.models.webhook_event import WebhookEvent
-from app.services import booking_service
+from app.services import booking_notifications, booking_service
 from app.services.delivery_outcome import DeliveryOutcome
 from app.tasks import booking_reminder
 
@@ -25,14 +25,20 @@ def _booking(booking_id=1):
         id=booking_id,
         queue_number=f"260813-{booking_id:03d}",
         service_type="ปรึกษากฎหมาย",
-        booking_date=__import__("datetime").date(2026, 8, 13),
-        booking_time=__import__("datetime").time(9, 0),
+        contact_name="สมชาย ใจดี",
+        booking_date=booking_service.local_now().date() + timedelta(days=2),
+        booking_time=time(9, 0),
+        email=None,
         status=BookingStatus.CONFIRMED,
+        reminder_sent_at=None,
+        reminder_failed_at=None,
+        reminder_claimed_at=TOKEN,
+        reminder_channels=[],
         user=SimpleNamespace(id=99),
     )
 
 
-TOKEN = datetime(2026, 8, 12, 8, 30)
+TOKEN = datetime(2026, 8, 12, 8, 30, tzinfo=timezone.utc)
 
 
 # --- F06: scheduler UNKNOWN writes both markers (DB-backed) ---
@@ -41,22 +47,20 @@ TOKEN = datetime(2026, 8, 12, 8, 30)
 @pytest.mark.asyncio
 async def test_scheduler_unknown_outcome_writes_both_markers(monkeypatch):
     """The real finalize UPDATE must set sent + failed for UNKNOWN."""
-    row = SimpleNamespace(
-        reminder_sent_at=None,
-        reminder_failed_at=None,
-        reminder_claimed_at=TOKEN,
-    )
+    row = _booking()
     captured = {}
 
     class _Result:
         rowcount = 1
 
+        def scalar_one_or_none(self):
+            return row
+
     class _Db:
         async def execute(self, stmt):
             sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
-            captured["sql"] = sql
-            # Apply the finalize values the real UPDATE would write.
-            if "SET reminder_sent_at" in sql:
+            if "UPDATE bookings" in sql and "reminder_sent_at" in sql:
+                captured["sql"] = sql
                 row.reminder_sent_at = datetime.now(timezone.utc)
                 if "reminder_failed_at" in sql:
                     row.reminder_failed_at = row.reminder_sent_at
@@ -66,39 +70,32 @@ async def test_scheduler_unknown_outcome_writes_both_markers(monkeypatch):
         async def commit(self):
             pass
 
+        async def rollback(self):
+            pass
+
     monkeypatch.setattr(
         booking_reminder, "load_booking_config",
         AsyncMock(return_value=SimpleNamespace(
             enabled=True, reminder_enabled=True,
-            email_enabled=True, line_enabled=True,
-            reminder_lead=timedelta(days=1),
+            email_enabled=False, line_enabled=True,
+            reminder_lead=timedelta(days=5),
         )),
     )
     monkeypatch.setattr(booking_reminder, "local_now", lambda: NOW)
     monkeypatch.setattr(
         booking_reminder, "get_due_reminders",
-        AsyncMock(return_value=[_booking().id]),
+        AsyncMock(return_value=[row.id]),
     )
     monkeypatch.setattr(
         booking_reminder, "claim_reminder", AsyncMock(return_value=TOKEN)
     )
+    monkeypatch.setattr(booking_service, "_upsert_channel_row", AsyncMock())
+    monkeypatch.setattr(booking_service, "_encrypt_target", lambda s: f"enc:{s}")
+    monkeypatch.setattr(booking_notifications, "resolve_line_push_target", AsyncMock(return_value="U99"))
     monkeypatch.setattr(
-        booking_reminder, "load_booking_for_reminder",
-        AsyncMock(return_value=_booking()),
-    )
-    monkeypatch.setattr(
-        booking_reminder, "verify_reminder_lease", AsyncMock(return_value=True)
-    )
-    monkeypatch.setattr(
-        booking_reminder, "verify_reminder_sendable", AsyncMock(return_value=True)
-    )
-    monkeypatch.setattr(
-        booking_reminder, "send_booking_reminder_outcome",
-        AsyncMock(return_value=DeliveryOutcome.UNKNOWN),
-    )
-    # Real finalize_reminder against the fake db that applies its SET values.
-    monkeypatch.setattr(
-        booking_reminder, "finalize_reminder", booking_service.finalize_reminder
+        booking_notifications,
+        "send_line_channel",
+        AsyncMock(return_value=(DeliveryOutcome.UNKNOWN, "timeout")),
     )
 
     await booking_reminder._process_due_reminders(_Db())

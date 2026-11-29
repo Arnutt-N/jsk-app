@@ -41,20 +41,26 @@ from app.services import booking_service
 from app.services.booking_notifications import (
     notify_booking_confirmed,
     notify_staff_new_booking,
-    send_booking_reminder_outcome,
 )
 from app.services.booking_service import (
     MAX_AVAILABILITY_RANGE_DAYS,
-    BookingConfig,
     BookingNotCancellableError,
     BookingWindowError,
     DuplicateBookingError,
+    ReminderLeaseLostError,
+    ReminderUnavailableError,
     SlotFullError,
     SlotUnavailableError,
+    UncertainReminderRetryExpiredError,
     UnknownServiceTypeError,
-    clear_reminder_outcome,
+    execute_staff_reminder_resend,
 )
-from app.services.booking_settings import load_booking_config, save_booking_config
+from app.services.booking_settings import (
+    BookingSettingsUpdate,
+    invalidate_booking_config_cluster,
+    load_booking_config,
+    save_booking_config,
+)
 from app.services.delivery_outcome import DeliveryOutcome
 from app.services.line_service import line_service
 
@@ -410,6 +416,7 @@ RESEND_COOLDOWN_SECONDS = 60
 )
 async def resend_booking_reminder(
     booking_id: int = Path(ge=1),
+    confirm_uncertain: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     staff=Depends(get_current_staff),
 ):
@@ -426,34 +433,36 @@ async def resend_booking_reminder(
     if appointment_at <= booking_service.local_now():
         raise HTTPException(status_code=409, detail="คิวเลยเวลาแล้ว ส่งเตือนไม่ได้")
 
-    # One active-attempt guard for both entry points: take the same short-lived
-    # lease the scheduler uses. A running automated or staff attempt returns 429
-    # and never reaches the provider.
     token = await booking_service.claim_reminder_for_staff(db, booking_id)
     if token is None:
         await db.rollback()
         raise HTTPException(
-            status_code=429, detail="มีกำลังส่งเตือนอยู่แล้ว กรุณารอครู่แล้วลองใหม่"
+            status_code=429, detail="มีกำลังส่งเตือนอยู่แล้ว หรือเพิ่งส่งไปเมื่อสักครู่ กรุณารอสักครู่"
         )
     await db.commit()
 
-    # Re-read under the claimed lease. A cancellation or a reclaimed lease can
-    # land after the claim commit; never send with the pre-claim snapshot.
-    fresh = await booking_service.load_booking_for_reminder(db, booking_id, token)
-    if fresh is None or fresh.status != BookingStatus.CONFIRMED:
-        await booking_service.clear_reminder_claim(db, booking_id, token)
-        await db.commit()
-        raise HTTPException(status_code=409, detail="สถานะการจองเปลี่ยนแล้ว กรุณาตรวจสอบใหม่")
-    fresh_appointment = datetime.combine(fresh.booking_date, fresh.booking_time)
-    if fresh_appointment <= booking_service.local_now():
-        await booking_service.clear_reminder_claim(db, booking_id, token)
-        await db.commit()
-        raise HTTPException(status_code=409, detail="คิวเลยเวลาแล้ว ส่งเตือนไม่ได้")
+    try:
+        result = await execute_staff_reminder_resend(
+            db,
+            booking_id=booking_id,
+            token=token,
+            config=config,
+            confirm_uncertain=confirm_uncertain,
+        )
+    except UncertainReminderRetryExpiredError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="ผลส่งเตือนก่อนหน้ายังไม่ชัดเจน (อีเมลค้างตรวจ หรือข้อความ LINE เกิน 23 ชม. 55 นาทีแล้ว) หากยืนยันส่งใหม่ กรุณากดยืนยันอีกครั้ง",
+        ) from exc
+    except ReminderUnavailableError as exc:
+        raise HTTPException(
+            status_code=409, detail="สถานะการจองเปลี่ยนแล้ว กรุณาตรวจสอบใหม่"
+        ) from exc
+    except ReminderLeaseLostError as exc:
+        raise HTTPException(
+            status_code=409, detail="สถานะการจองเปลี่ยนแล้วระหว่างส่งเตือน"
+        ) from exc
 
-    outcome = await send_booking_reminder_outcome(db, fresh, fresh.user)
-    cleared = await clear_reminder_outcome(db, booking_id, token, outcome=outcome)
-    if cleared is False:
-        raise HTTPException(status_code=409, detail="สถานะการจองเปลี่ยนแล้วระหว่างส่งเตือน")
     await create_audit_log(
         db=db,
         admin_id=staff.id,
@@ -461,20 +470,16 @@ async def resend_booking_reminder(
         resource_type="booking",
         resource_id=str(booking_id),
         details={
-            "queue_number": fresh.queue_number,
-            "outcome": outcome.value,
-            "channels": [
-                name
-                for name, enabled in (
-                    ("email", getattr(config, "email_enabled", False)),
-                    ("line", getattr(config, "line_enabled", False)),
-                )
-                if enabled
-            ],
+            "queue_number": booking.queue_number,
+            "outcome": result.overall_outcome.value,
+            "channels": list(result.channels_attempted),
+            "channel_outcomes": {
+                ch: val.value for ch, val in result.channel_outcomes.items()
+            },
         },
     )
     await db.commit()
-    if outcome is DeliveryOutcome.NOT_SENT:
+    if result.overall_outcome is DeliveryOutcome.NOT_SENT:
         raise HTTPException(
             status_code=502, detail="ส่งเตือนไม่สำเร็จ กรุณาลองใหม่"
         )
@@ -679,8 +684,7 @@ async def update_booking_settings(
     db: AsyncSession = Depends(get_db),
     admin=Depends(get_current_admin),
 ):
-    stored = await load_booking_config(db)
-    config = BookingConfig(
+    update_payload = BookingSettingsUpdate(
         enabled=payload.enabled,
         service_types=tuple(payload.service_types),
         slot_minutes=payload.slot_minutes,
@@ -694,14 +698,10 @@ async def update_booking_settings(
         calendar_enabled=payload.calendar_enabled,
         resend_enabled=payload.resend_enabled,
         assign_enabled=payload.assign_enabled,
-        email_enabled=payload.email_enabled
-        if payload.email_enabled is not None
-        else stored.email_enabled,
-        line_enabled=payload.line_enabled
-        if payload.line_enabled is not None
-        else stored.line_enabled,
+        email_enabled=payload.email_enabled,
+        line_enabled=payload.line_enabled,
     )
-    await save_booking_config(db, config)
+    config = await save_booking_config(db, update_payload, invalidate_cache=False)
     await create_audit_log(
         db=db,
         admin_id=admin.id,
@@ -709,15 +709,16 @@ async def update_booking_settings(
         resource_type="booking_settings",
         resource_id=None,
         details={
-            "enabled": payload.enabled,
-            "reminder_enabled": payload.reminder_enabled,
-            "reminder_lead": f"{payload.reminder_lead_value} {payload.reminder_lead_unit.value}",
-            "slot_capacity": payload.slot_capacity,
+            "enabled": config.enabled,
+            "reminder_enabled": config.reminder_enabled,
+            "reminder_lead": f"{config.reminder_lead_value} {config.reminder_lead_unit.value}",
+            "slot_capacity": config.slot_capacity,
             "email_enabled": config.email_enabled,
             "line_enabled": config.line_enabled,
         },
     )
     await db.commit()
+    await invalidate_booking_config_cluster()
     return BookingSettingsOut(
         **{
             **payload.model_dump(),
