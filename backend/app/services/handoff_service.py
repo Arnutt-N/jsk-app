@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import ChatMode, User
 from app.services.live_chat_service import live_chat_service
-from app.services.outbox import Outbox, drain_outbox
+from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
 from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
@@ -190,7 +190,7 @@ class HandoffService:
     ) -> bool:
         """Shared initiate + apology path (single-use-token discipline)."""
         # Initiate handoff
-        box = outbox if outbox is not None else []
+        box = outbox if outbox is not None else new_outbox()
         try:
             await live_chat_service.initiate_handoff(user, reply_token, db, commit=commit, outbox=box)
             if outbox is None:
@@ -201,7 +201,7 @@ class HandoffService:
             # Try to notify the user that handoff failed
             try:
                 from app.services.line_service import line_service
-                box.append(partial(line_service.reply_text, reply_token, "ขออภัย ไม่สามารถเชื่อมต่อเจ้าหน้าที่ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง"))
+                box.append(reply(partial(line_service.reply_text, reply_token, "ขออภัย ไม่สามารถเชื่อมต่อเจ้าหน้าที่ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง")))
                 if outbox is None:
                     await drain_outbox(box)
                 # Handled (apology queued): the caller must NOT append a

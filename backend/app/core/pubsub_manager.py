@@ -92,23 +92,23 @@ class PubSubManager:
 
         logger.info("Redis Pub/Sub disconnected")
 
-    async def publish(self, channel: str, message: dict):
+    async def publish(self, channel: str, message: dict) -> bool:
         """
         Publish a message to a channel.
-        
-        Args:
-            channel: Redis channel name
-            message: Message dict to publish
+
+        Returns True when Redis accepted the publish call, False otherwise.
         """
         if not self._redis:
             logger.warning("Redis not connected, skipping publish")
-            return
+            return False
 
         try:
             await self._redis.publish(channel, json.dumps(message))
             logger.debug(f"Published to {channel}: {message.get('type', 'unknown')}")
+            return True
         except Exception as e:
             logger.error(f"Failed to publish to {channel}: {e}")
+            return False
 
     async def subscribe(self, channel: str, callback: Callable):
         """

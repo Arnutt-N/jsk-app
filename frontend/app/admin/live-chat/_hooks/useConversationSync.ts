@@ -8,7 +8,12 @@ import type { ConnectionState, ConversationUpdatePayload } from '@/lib/websocket
 import type { CurrentChat } from '../_types';
 import { useLiveChatStore } from '../_store/liveChatStore';
 import { API_BASE } from '../_lib/constants';
-import { mergeConversationUpdate, reorderConversationsToTop } from './liveChatApi';
+import {
+  compareMessagesChronological,
+  isPreviewStale,
+  mergeConversationUpdate,
+  reorderConversationsToTop,
+} from './liveChatApi';
 
 const getStore = () => useLiveChatStore.getState();
 
@@ -134,14 +139,23 @@ export function useConversationSync({ selectedIdRef, wsStatusRef }: UseConversat
     const isSelected = currentSelectedId === data.line_user_id;
     const list = [...getStore().conversations];
     const idx = list.findIndex((c) => c.line_user_id === data.line_user_id);
+    const existingConversation = idx >= 0 ? list[idx] : null;
+    const stalePreview = Boolean(
+      data.last_message && isPreviewStale(existingConversation?.last_message, data.last_message),
+    );
+
     let unread = 0;
     if (typeof data.unread_count === 'number') {
       unread = data.unread_count;
-    } else if (!isSelected) {
-      unread = idx === -1 ? 1 : (list[idx]?.unread_count || 0) + 1;
+    } else if (existingConversation) {
+      const currentUnread = existingConversation.unread_count || 0;
+      unread = (!isSelected && Boolean(data.last_message) && !stalePreview)
+        ? currentUnread + 1
+        : currentUnread;
     } else {
-      unread = idx === -1 ? 0 : (list[idx]?.unread_count || 0);
+      unread = (!isSelected && Boolean(data.last_message)) ? 1 : 0;
     }
+
     const acknowledgedThrough = acknowledgedThroughRef.current[data.line_user_id];
     if (
       acknowledgedThrough
@@ -150,13 +164,7 @@ export function useConversationSync({ selectedIdRef, wsStatusRef }: UseConversat
     ) {
       unread = 0;
     }
-    const existingConversation = idx >= 0 ? list[idx] : null;
-    // Prefer the SIDEBAR row as the merge base; fall back to `currentChat` only
-    // when the room is not in the list yet (e.g. a `?chat=` deep link).
-    // Basing the *selected* room on `currentChat` was the row-jump bug: the
-    // JOIN_ROOM sync omits `last_message`, and so did the detail response that
-    // fills `currentChat`, so the clicked row lost the very field the sidebar
-    // sorts on and dropped to the bottom of the list.
+
     const baseChat = existingConversation
       ? ({ ...existingConversation, messages: undefined } as CurrentChat)
       : currentSelectedId === data.line_user_id
@@ -167,10 +175,7 @@ export function useConversationSync({ selectedIdRef, wsStatusRef }: UseConversat
       data,
       unread,
     );
-    // Only reorder when the payload carries a new last_message (a real message
-    // event). Updates without one (e.g. the JOIN_ROOM state sync) must not
-    // change list position — otherwise clicking a user makes it jump.
-    if (data.last_message) {
+    if (data.last_message && !stalePreview) {
       getStore().setConversations(reorderConversationsToTop(getStore().conversations, updated));
     } else {
       const current = getStore().conversations;
@@ -187,8 +192,6 @@ export function useConversationSync({ selectedIdRef, wsStatusRef }: UseConversat
       const updatedChat = mergeConversationUpdate(getStore().currentChat, data, unread);
       getStore().setCurrentChat(updatedChat);
       if (data.messages) {
-        // Merge: preserve local optimistic messages still pending ack so they
-        // don't flicker out and back in on every conversation_update event.
         const pending = getStore().pendingMessages;
         const optimisticMessages = messagesRef.current.filter(
           (m) => m.temp_id && pending.has(m.temp_id),
@@ -197,7 +200,9 @@ export function useConversationSync({ selectedIdRef, wsStatusRef }: UseConversat
         const survivingOptimistic = optimisticMessages.filter(
           (m) => !serverIds.has(m.id),
         );
-        getStore().setMessages([...data.messages, ...survivingOptimistic]);
+        getStore().setMessages(
+          [...data.messages, ...survivingOptimistic].sort(compareMessagesChronological),
+        );
       }
     }
   }, [selectedIdRef]);

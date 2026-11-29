@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging_utils import mask_line_id, mask_phone
 from app.models.service_request import ServiceRequest
 from app.services.flex_messages import build_booking_list, build_request_status_list
-from app.services.outbox import Outbox, drain_outbox, reply
+from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
 
 from ._deps import get_line_service
 
@@ -23,7 +23,7 @@ async def handle_check_booking(
     line_user_id: str, reply_token: str, db: AsyncSession, outbox: Outbox | None = None
 ):
     """Reply with the citizen's own bookings as a Flex bubble."""
-    box = outbox if outbox is not None else []
+    box = outbox if outbox is not None else new_outbox()
     line_svc = get_line_service()
     try:
         from app.services.booking_service import list_user_bookings
@@ -45,7 +45,7 @@ async def handle_check_status(
     line_user_id: str, reply_token: str, db: AsyncSession, outbox: Outbox | None = None
 ):
     """Fetch latest 5 requests and reply with Flex Message or ask for Phone."""
-    box = outbox if outbox is not None else []
+    box = outbox if outbox is not None else new_outbox()
     line_svc = get_line_service()
     try:
         from app.services.user_identity_service import child_filter, resolve_by_line_id
@@ -92,7 +92,7 @@ async def handle_bind_phone(
     requests to their own LINE account, so this handler only confirms
     presence and directs the citizen to staff for verified linking.
     """
-    box = outbox if outbox is not None else []
+    box = outbox if outbox is not None else new_outbox()
     line_svc = get_line_service()
     try:
         from app.services.user_identity_service import resolve_by_line_id

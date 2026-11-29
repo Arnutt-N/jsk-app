@@ -57,76 +57,112 @@ class UnreadCountsMixin:
     async def get_unread_counts_for_admins(
         self,
         line_user_id: str,
-        admin_ids: list[str],
+        admin_ids: list[Union[int, str]],
         db: AsyncSession,
         user: Any = None,
-    ) -> dict[str, int]:
+        user_id: int | None = None,
+    ) -> dict[Union[int, str], int]:
         """Unread counts for one conversation across many admins.
 
-        Replaces the per-admin loop in the webhook fan-out: one Redis MGET and
-        at most two count queries, independent of how many staff are connected
-        (F22). Admins without a read marker see the full incoming count.
+        Parses Redis markers first, skips the full-history count whenever every
+        connected admin holds a valid marker, and uses a single scalar count when
+        all valid markers share one timestamp (with a ``min_read_at`` lower bound
+        otherwise). Returns zero DB work if the LINE user has no persisted row.
         """
-        admin_ids = list(admin_ids)
-        if not admin_ids:
+        unique_admins = list(dict.fromkeys(admin_ids))
+        if not unique_admins:
             return {}
-
-        if user is None:
-            user = await resolve_by_line_id(db, line_user_id)
-        owner_id = user.id if user else None
 
         read_keys = [
             ConnectionManager.build_read_key(str(admin_id), line_user_id)
-            for admin_id in admin_ids
+            for admin_id in unique_admins
         ]
         raw_markers = await redis_client.mget(read_keys)
 
-        total = (
-            await db.scalar(
-                select(func.count(Message.id)).where(
-                    child_filter(Message, line_user_id, owner_id),
-                    Message.direction == MessageDirection.INCOMING,
-                )
-            )
-        ) or 0
-
-        counts: dict[str, int] = {}
-        marker_rows: list[tuple[str, datetime]] = []
-        for admin_id, raw_marker in zip(admin_ids, raw_markers):
+        parsed_markers: list[tuple[Union[int, str], str, datetime]] = []
+        missing_admins: list[Union[int, str]] = []
+        for admin_id, raw_marker in zip(unique_admins, raw_markers):
             if raw_marker:
                 try:
-                    marker_rows.append((str(admin_id), datetime.fromisoformat(raw_marker)))
+                    parsed_markers.append(
+                        (admin_id, str(admin_id), datetime.fromisoformat(raw_marker))
+                    )
                     continue
                 except ValueError:
                     pass
-            counts[admin_id] = int(total)
+            missing_admins.append(admin_id)
 
-        if marker_rows:
-            marker = (
-                values(
-                    column("admin_id", String()),
-                    column("read_at", DateTime(timezone=True)),
-                    name="admin_read_markers",
+        if user is not None:
+            owner_id = getattr(user, "id", None)
+        elif user_id is not None:
+            owner_id = user_id
+        else:
+            resolved = await resolve_by_line_id(db, line_user_id)
+            owner_id = resolved.id if resolved else None
+
+        if owner_id is None:
+            return {admin_id: 0 for admin_id in unique_admins}
+
+        counts: dict[Union[int, str], int] = {}
+
+        if missing_admins:
+            total = (
+                await db.scalar(
+                    select(func.count(Message.id)).where(
+                        child_filter(Message, line_user_id, owner_id),
+                        Message.direction == MessageDirection.INCOMING,
+                    )
                 )
-                .data(marker_rows)
-                .alias("admin_read_markers")
+            ) or 0
+            for admin_id in missing_admins:
+                counts[admin_id] = int(total)
+
+        if not parsed_markers:
+            return counts
+
+        distinct_timestamps = {read_at for _, _, read_at in parsed_markers}
+        if len(distinct_timestamps) == 1 and not missing_admins:
+            only_read_at = next(iter(distinct_timestamps))
+            unread_count = (
+                await db.scalar(
+                    select(func.count(Message.id)).where(
+                        child_filter(Message, line_user_id, owner_id),
+                        Message.direction == MessageDirection.INCOMING,
+                        Message.created_at > only_read_at,
+                    )
+                )
+            ) or 0
+            for admin_id, _, _ in parsed_markers:
+                counts[admin_id] = int(unread_count)
+            return counts
+
+        min_read_at = min(distinct_timestamps)
+        marker = (
+            values(
+                column("admin_id", String()),
+                column("read_at", DateTime(timezone=True)),
+                name="admin_read_markers",
             )
-            result = await db.execute(
-                select(
-                    marker.c.admin_id,
-                    func.count(Message.id).label("unread_count"),
-                )
-                .select_from(Message, marker)
-                .where(
-                    child_filter(Message, line_user_id, owner_id),
-                    Message.direction == MessageDirection.INCOMING,
-                    Message.created_at > marker.c.read_at,
-                )
-                .group_by(marker.c.admin_id)
+            .data([(admin_key, read_at) for _, admin_key, read_at in parsed_markers])
+            .alias("admin_read_markers")
+        )
+        result = await db.execute(
+            select(
+                marker.c.admin_id,
+                func.count(Message.id).label("unread_count"),
             )
-            by_admin = {str(key): int(value) for key, value in result.all()}
-            for admin_id, _read_at in marker_rows:
-                counts[admin_id] = by_admin.get(admin_id, 0)
+            .select_from(Message, marker)
+            .where(
+                child_filter(Message, line_user_id, owner_id),
+                Message.direction == MessageDirection.INCOMING,
+                Message.created_at > min_read_at,
+                Message.created_at > marker.c.read_at,
+            )
+            .group_by(marker.c.admin_id)
+        )
+        by_admin = {str(key): int(value) for key, value in result.all()}
+        for admin_id, admin_key, _read_at in parsed_markers:
+            counts[admin_id] = by_admin.get(admin_key, 0)
 
         return counts
 

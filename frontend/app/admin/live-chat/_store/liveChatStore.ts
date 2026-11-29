@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
 import type { Message, ConnectionState } from '@/lib/websocket/types'
 import type { ClaimContender, Conversation, CurrentChat, OnlineOperator } from '../_types'
+import { compareMessagesChronological } from '../_hooks/liveChatApi'
 
 // ──────────────────────────────────────────────
 // UI state for new features (not in current reducer)
@@ -46,6 +47,7 @@ interface LiveChatState {
   // temp_ids whose failure must NOT be retried (e.g. the backend confirmed the
   // message already reached LINE — a resend would duplicate it for the customer)
   nonRetryableMessages: Set<string>
+  httpKnownMessageIds: Set<number>
   hasMoreHistory: boolean
   isLoadingHistory: boolean
   // L9.4 (unread divider): Captures the unread count at the moment a
@@ -78,6 +80,8 @@ interface LiveChatActions {
   setCurrentChat: (chat: CurrentChat | null) => void
   setMessages: (messages: Message[]) => void
   addMessage: (message: Message) => void
+  upsertOrderedRoomMessage: (message: Message) => { inserted: boolean; upgradedOptimistic: boolean }
+  recordHttpKnownMessages: (messages: Message[]) => void
   prependMessages: (messages: Message[]) => void
   setLoading: (loading: boolean) => void
   setBackendOnline: (online: boolean) => void
@@ -150,6 +154,7 @@ const initialState: LiveChatState = {
   pendingMessages: new Set(),
   failedMessages: new Map(),
   nonRetryableMessages: new Set(),
+  httpKnownMessageIds: new Set(),
   hasMoreHistory: true,
   isLoadingHistory: false,
   initialUnreadCount: 0,
@@ -175,14 +180,88 @@ export const useLiveChatStore = create<LiveChatStore>()(
       setConversations: (conversations) => set({ conversations }),
       selectChat: (id) => set({ selectedId: id }),
       setCurrentChat: (chat) => set({ currentChat: chat }),
-      setMessages: (messages) => set({ messages }),
-      addMessage: (message) => set((s) => ({
-        messages: [...s.messages, message],
-        liveMessage: message.direction === 'INCOMING'
-          ? `ข้อความใหม่จาก ${message.operator_name || s.currentChat?.display_name || 'ผู้ใช้'}`
-          : s.liveMessage,
-      })),
-      prependMessages: (messages) => set((s) => ({ messages: [...messages, ...s.messages] })),
+      setMessages: (messages) => set((s) => {
+        const nextKnown = new Set(s.httpKnownMessageIds)
+        for (const msg of messages) {
+          if (msg.id > 0) nextKnown.add(msg.id)
+        }
+        return {
+          messages: [...messages].sort(compareMessagesChronological),
+          httpKnownMessageIds: nextKnown,
+        }
+      }),
+      recordHttpKnownMessages: (messages) => set((s) => {
+        const nextKnown = new Set(s.httpKnownMessageIds)
+        for (const msg of messages) {
+          if (msg.id > 0) nextKnown.add(msg.id)
+        }
+        return { httpKnownMessageIds: nextKnown }
+      }),
+      upsertOrderedRoomMessage: (message) => {
+        let outcome = { inserted: false, upgradedOptimistic: false }
+        set((s) => {
+          const existingIdx = s.messages.findIndex(
+            (m) => (message.id > 0 && m.id === message.id)
+              || (Boolean(message.temp_id) && m.temp_id === message.temp_id),
+          )
+          const nextKnown = new Set(s.httpKnownMessageIds)
+          if (message.id > 0) nextKnown.add(message.id)
+
+          if (existingIdx >= 0) {
+            const current = s.messages[existingIdx]
+            const upgradedOptimistic = Boolean(
+              message.temp_id
+              && current.temp_id === message.temp_id
+              && current.id === 0
+              && message.id > 0,
+            )
+            const merged: Message = { ...current, ...message }
+            const nextMessages = [...s.messages]
+            nextMessages[existingIdx] = merged
+            nextMessages.sort(compareMessagesChronological)
+            outcome = { inserted: false, upgradedOptimistic }
+            return { messages: nextMessages, httpKnownMessageIds: nextKnown }
+          }
+
+          const nextMessages = [...s.messages, message].sort(compareMessagesChronological)
+          outcome = { inserted: true, upgradedOptimistic: false }
+          return {
+            messages: nextMessages,
+            httpKnownMessageIds: nextKnown,
+            liveMessage: message.direction === 'INCOMING'
+              ? `ข้อความใหม่จาก ${message.operator_name || s.currentChat?.display_name || 'ผู้ใช้'}`
+              : s.liveMessage,
+          }
+        })
+        return outcome
+      },
+      addMessage: (message) => set((s) => {
+        const nextKnown = new Set(s.httpKnownMessageIds)
+        if (message.id > 0) nextKnown.add(message.id)
+        return {
+          messages: [...s.messages, message],
+          httpKnownMessageIds: nextKnown,
+          liveMessage: message.direction === 'INCOMING'
+            ? `ข้อความใหม่จาก ${message.operator_name || s.currentChat?.display_name || 'ผู้ใช้'}`
+            : s.liveMessage,
+        }
+      }),
+      prependMessages: (messages) => set((s) => {
+        const nextKnown = new Set(s.httpKnownMessageIds)
+        const existingIds = new Set(s.messages.filter((m) => m.id > 0).map((m) => m.id))
+        const uniqueOlder: Message[] = []
+        for (const msg of messages) {
+          if (msg.id > 0) {
+            nextKnown.add(msg.id)
+            if (existingIds.has(msg.id)) continue
+          }
+          uniqueOlder.push(msg)
+        }
+        return {
+          messages: [...uniqueOlder, ...s.messages].sort(compareMessagesChronological),
+          httpKnownMessageIds: nextKnown,
+        }
+      }),
       setLoading: (loading) => set({ loading }),
       setBackendOnline: (online) => set({ backendOnline: online }),
       setFilterStatus: (status) => set({ filterStatus: status }),
@@ -297,6 +376,7 @@ export const useLiveChatStore = create<LiveChatStore>()(
         pendingMessages: new Set(),
         failedMessages: new Map(),
         nonRetryableMessages: new Set(),
+        httpKnownMessageIds: new Set(),
         hasMoreHistory: true,
         isLoadingHistory: false,
         initialUnreadCount: 0,

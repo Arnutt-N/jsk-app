@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.api.v1.endpoints.webhook import process_webhook_events
+from app.services.delivery_outcome import DeliveryOutcome
 from app.services.message_intake.commands import handle_check_status
 from app.services.message_intake.message_handler import handle_message_event
-from app.services.outbox import drain_outbox, new_outbox
+from app.services.outbox import OutboxKind, drain_outbox, ephemeral, new_outbox, reply
 
 
 @pytest.mark.asyncio
@@ -15,7 +16,7 @@ async def test_drain_sends_all_and_isolates_failures():
     first = AsyncMock()
     failing = AsyncMock(side_effect=RuntimeError("boom"))
     last = AsyncMock()
-    box = [first, failing, last]
+    box = [ephemeral(first), ephemeral(failing), ephemeral(last)]
 
     await drain_outbox(box)  # must not raise
 
@@ -85,10 +86,12 @@ async def test_webhook_drains_after_commit_in_order(monkeypatch):
 
     async def _handle(event, _db, box):
         calls.append("handle")
-        box.append(AsyncMock())
+        box.append(reply(AsyncMock()))
 
     handle = AsyncMock(side_effect=_handle)
-    drain = AsyncMock(side_effect=lambda *a, **k: (calls.append("drain"), 0)[1])
+    drain = AsyncMock(
+        side_effect=lambda *a, **k: (calls.append("drain"), {OutboxKind.REPLY: DeliveryOutcome.SENT})[1]
+    )
     db = AsyncMock()
     db.get = AsyncMock(return_value=None)
     db.rollback = AsyncMock()
@@ -103,7 +106,7 @@ async def test_webhook_drains_after_commit_in_order(monkeypatch):
     monkeypatch.setattr(webhook_module, "MessageEvent", _FakeMessageEvent)
     monkeypatch.setattr(webhook_module, "AsyncSessionLocal", lambda: _FakeSessionContext(db))
     monkeypatch.setattr(webhook_module, "handle_message_event", handle)
-    monkeypatch.setattr(webhook_module, "drain_outbox", drain)
+    monkeypatch.setattr(webhook_module, "drain_outbox_outcomes", drain)
     monkeypatch.setattr(webhook_module, "redis_client", redis)
 
     await process_webhook_events([_make_event()])
@@ -133,7 +136,7 @@ async def test_webhook_skips_drain_when_handler_raises(monkeypatch):
     monkeypatch.setattr(webhook_module, "MessageEvent", _FakeMessageEvent)
     monkeypatch.setattr(webhook_module, "AsyncSessionLocal", lambda: _FakeSessionContext(db))
     monkeypatch.setattr(webhook_module, "handle_message_event", handle)
-    monkeypatch.setattr(webhook_module, "drain_outbox", drain)
+    monkeypatch.setattr(webhook_module, "drain_outbox_outcomes", drain)
     monkeypatch.setattr(webhook_module, "redis_client", redis)
 
     await process_webhook_events([_make_event()])  # must not raise
@@ -164,10 +167,12 @@ async def test_postback_drains_after_commit_in_order(monkeypatch):
 
     async def _handle(event, _db, box):
         calls.append("handle")
-        box.append(AsyncMock())
+        box.append(reply(AsyncMock()))
 
     handle = AsyncMock(side_effect=_handle)
-    drain = AsyncMock(side_effect=lambda *a, **k: (calls.append("drain"), 0)[1])
+    drain = AsyncMock(
+        side_effect=lambda *a, **k: (calls.append("drain"), {OutboxKind.REPLY: DeliveryOutcome.SENT})[1]
+    )
     db = AsyncMock()
     db.get = AsyncMock(return_value=None)
     db.rollback = AsyncMock()
@@ -182,7 +187,7 @@ async def test_postback_drains_after_commit_in_order(monkeypatch):
     monkeypatch.setattr(webhook_module, "PostbackEvent", _FakePostbackEvent)
     monkeypatch.setattr(webhook_module, "AsyncSessionLocal", lambda: _FakeSessionContext(db))
     monkeypatch.setattr(webhook_module, "handle_postback_event", handle)
-    monkeypatch.setattr(webhook_module, "drain_outbox", drain)
+    monkeypatch.setattr(webhook_module, "drain_outbox_outcomes", drain)
     monkeypatch.setattr(webhook_module, "redis_client", redis)
 
     await process_webhook_events([_make_postback_event()])

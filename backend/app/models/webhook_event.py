@@ -8,7 +8,7 @@ payload lets a receipt acknowledged before a crash be replayed after restart
 """
 import enum
 
-from sqlalchemy import JSON, Column, DateTime, Enum, String
+from sqlalchemy import JSON, Column, DateTime, Enum, Index, String, text
 from sqlalchemy.sql import func
 
 from app.db.base import Base
@@ -44,4 +44,13 @@ class WebhookEvent(Base):
         ),
         nullable=False,
         server_default=ReplyDeliveryStatus.NONE.value,
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_webhook_events_pending_ordered",
+            "received_at",
+            "event_id",
+            postgresql_where=text("inbound_applied_at IS NULL AND inbound_error IS NULL"),
+        ),
     )

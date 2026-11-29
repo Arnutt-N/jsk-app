@@ -23,7 +23,7 @@ from app.core.config import settings
 from app.models.message import Message, MessageDirection, SenderRole
 from app.models.webhook_effect import WebhookEffect
 from app.models.webhook_event import ReplyDeliveryStatus, WebhookEvent
-from app.services.outbox import other, reply
+from app.services.outbox import effect_room, effect_sidebar, ephemeral, new_outbox, reply
 from app.tasks import webhook_recovery
 
 
@@ -87,10 +87,11 @@ async def test_finalize_without_a_reply_keeps_the_default_status():
 def test_box_has_reply_distinguishes_internal_only_boxes():
     assert webhook_module._box_has_reply([]) is False
     assert webhook_module._box_has_reply(None) is False
-    assert webhook_module._box_has_reply([other(AsyncMock())]) is False
+    assert webhook_module._box_has_reply([ephemeral(AsyncMock())]) is False
+    assert webhook_module._box_has_reply([effect_room(AsyncMock()), effect_sidebar(AsyncMock())]) is False
     assert webhook_module._box_has_reply([reply(AsyncMock())]) is True
-    # Legacy untagged callables are treated as replies for compatibility.
-    assert webhook_module._box_has_reply([AsyncMock()]) is True
+    with pytest.raises(TypeError):
+        new_outbox().append(AsyncMock())
 
 
 @pytest.mark.asyncio
@@ -125,26 +126,20 @@ async def test_effect_recovery_delivers_each_internal_effect_once(monkeypatch):
             broadcast_to_room=AsyncMock(),
         )
         notify = AsyncMock()
-        user = SimpleNamespace(
-            id=1, display_name="Crash User", picture_url=None, chat_mode=None
-        )
+        monkeypatch.setattr("app.services.webhook_effect_service.line_id_hash", lambda uid: f"hash:{uid}")
         monkeypatch.setattr("app.tasks.webhook_recovery.AsyncSessionLocal", lambda: Session())
         monkeypatch.setattr(
             "app.services.message_intake._deps.get_ws_manager", lambda: ws
         )
         monkeypatch.setattr(
-            "app.services.message_intake.broadcast.notify_admins_conversation_update",
+            "app.services.message_intake.broadcast.notify_sidebar_from_snapshot",
             notify,
-        )
-        monkeypatch.setattr(
-            "app.services.user_identity_service.resolve_by_line_id",
-            AsyncMock(return_value=user),
         )
 
         assert await webhook_recovery._recover_effects() == 1
         ws.broadcast_to_room.assert_awaited_once()
         notify.assert_awaited_once()
-        assert notify.await_args.args[0] == "Ucrash00000000000000001"
+        assert notify.await_args.args[0].line_user_id == "Ucrash00000000000000001"
 
         # A second pass must not deliver a processed effect again.
         assert await webhook_recovery._recover_effects() == 0
@@ -153,6 +148,8 @@ async def test_effect_recovery_delivers_each_internal_effect_once(monkeypatch):
         async with Session() as db:
             row = await db.get(WebhookEffect, effect_id)
             assert row.processed_at is not None
+            assert row.room_delivered_at is not None
+            assert row.sidebar_delivered_at is not None
             assert row.attempts == 1
     finally:
         async with Session() as db:

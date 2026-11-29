@@ -42,7 +42,7 @@ from app.services.live_chat_service.choreography import (
     session_status_value,
 )
 from app.services.message_intake import notify_admins_message_sent
-from app.services.outbox import drain_outbox, new_outbox
+from app.services.outbox import drain_outbox, ephemeral, new_outbox
 from app.services.user_identity_service import child_filter, resolve_by_line_id
 
 router = APIRouter()
@@ -536,10 +536,12 @@ async def create_conversation(
 
         from linebot.v3.messaging import TextMessage
         box.append(
-            partial(
-                line_service.push_messages,
-                data.line_user_id,
-                [TextMessage(text=data.initial_message)],
+            ephemeral(
+                partial(
+                    line_service.push_messages,
+                    data.line_user_id,
+                    [TextMessage(text=data.initial_message)],
+                )
             )
         )
 
