@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 355 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 356 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-11-30 02:15 — antigravity (Antigravity / Google DeepMind) — completed
+
+Merged PRs #389-#392 on main (2a4952a) resolving all 17 Codex review findings (2026-11-29) and 5 perf items; main CI and Playwright E2E green; production DB upgraded to 20261129_03_bk_rem
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261130-0215.json`
+- Summary: `project-log-md/antigravity/session-summary-20261130-0215.md`
+
+---
 
 ### 2026-11-29 13:03 — claude_code (claude-fable-5 / anthropic) — completed
 
