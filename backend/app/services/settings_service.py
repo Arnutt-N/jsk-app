@@ -97,4 +97,3 @@ class SettingsService:
         )
         await db.execute(stmt)
         await db.flush()
-        await db.flush()

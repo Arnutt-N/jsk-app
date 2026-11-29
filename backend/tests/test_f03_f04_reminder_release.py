@@ -436,7 +436,7 @@ async def test_refused_staff_resend_keeps_the_earlier_confirmed_delivery():
                 prior_booking_sent_at=None,
             )
             # Move timestamps past the staff cooldown so a resend is allowed.
-            past = local_now() - timedelta(seconds=booking_service.REMINDER_STAFF_COOLDOWN_SECONDS + 1)
+            past = booking_service._utc_now() - timedelta(seconds=booking_service.REMINDER_STAFF_COOLDOWN_SECONDS + 1)
             await db.execute(
                 update(Booking)
                 .where(Booking.id == booking_id)
