@@ -23,6 +23,7 @@ import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import PageHeader from '@/app/admin/components/PageHeader';
+import { type CapturedQueryScope, shouldApplyQueryRefresh } from '@/lib/query-epoch';
 import { logger } from '@/lib/logger';
 
 interface BroadcastDetail {
@@ -78,6 +79,9 @@ export default function BroadcastDetailPage() {
     const [resolveOutcome, setResolveOutcome] = useState<'completed' | 'failed' | null>(null);
 
     const requestRef = useRef(0);
+    const queryEpochRef = useRef(0);
+    const queryScopeRef = useRef<CapturedQueryScope>({ epoch: 0, key: broadcastId });
+    const latestFetchRef = useRef<() => Promise<string | undefined>>(async () => undefined);
 
     const fetchBroadcast = useCallback(async () => {
         // The newest call owns the detail, error and loading indicator; a
@@ -102,22 +106,33 @@ export default function BroadcastDetailPage() {
     }, [API_BASE, broadcastId]);
 
     useEffect(() => {
+        latestFetchRef.current = fetchBroadcast;
+        queryScopeRef.current = { epoch: queryEpochRef.current, key: broadcastId };
         const run = async () => {
             await fetchBroadcast();
         };
         void run();
         return () => {
             requestRef.current += 1;
+            queryEpochRef.current += 1;
         };
-    }, [fetchBroadcast]);
+    }, [fetchBroadcast, broadcastId]);
+
+    const triggerActiveRefresh = (capturedScope: CapturedQueryScope): Promise<string | undefined> => {
+        if (shouldApplyQueryRefresh(queryScopeRef.current, capturedScope)) {
+            return fetchBroadcast();
+        }
+        return latestFetchRef.current();
+    };
 
     const handleSend = async () => {
+        const capturedScope = { ...queryScopeRef.current };
         setActionLoading(true);
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${broadcastId}/send`, { method: 'POST' });
             if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Failed'); }
             setSendModal(false);
-            fetchBroadcast();
+            void triggerActiveRefresh(capturedScope);
         } catch (err: unknown) {
             toast({ variant: 'error', title: 'ส่งไม่สำเร็จ', description: err instanceof Error ? err.message : 'กรุณาลองใหม่' });
         } finally {
@@ -127,17 +142,18 @@ export default function BroadcastDetailPage() {
 
     const handleCancel = async () => {
         const statusBeforeCancel = broadcast?.status;
+        const capturedScope = { ...queryScopeRef.current };
         setActionLoading(true);
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${broadcastId}/cancel`, { method: 'POST' });
             if (res.status === 409) {
                 setCancelModal(false);
-                await fetchBroadcast();
+                await triggerActiveRefresh(capturedScope);
                 toast({ variant: 'warning', title: 'สถานะเปลี่ยนแล้ว', description: 'สถานะเปลี่ยนระหว่างยกเลิก กรุณาตรวจสอบสถานะล่าสุด' });
                 return;
             }
             if (res.status === 400) {
-                const freshStatus = await fetchBroadcast();
+                const freshStatus = await triggerActiveRefresh(capturedScope);
                 if (freshStatus && freshStatus !== statusBeforeCancel) {
                     setCancelModal(false);
                     toast({ variant: 'warning', title: 'สถานะเปลี่ยนแล้ว', description: 'สถานะเปลี่ยนระหว่างยกเลิก กรุณาตรวจสอบสถานะล่าสุด' });
@@ -146,7 +162,7 @@ export default function BroadcastDetailPage() {
             }
             if (!res.ok) throw new Error('Failed');
             setCancelModal(false);
-            fetchBroadcast();
+            void triggerActiveRefresh(capturedScope);
         } catch {
             toast({ variant: 'error', title: 'ยกเลิกไม่สำเร็จ', description: 'กรุณาลองใหม่' });
         } finally {
@@ -157,6 +173,7 @@ export default function BroadcastDetailPage() {
     const handleResolve = async () => {
         if (!resolveOutcome) return;
         const outcome = resolveOutcome;
+        const capturedScope = { ...queryScopeRef.current };
         setActionLoading(true);
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${broadcastId}/resolve`, {
@@ -165,7 +182,7 @@ export default function BroadcastDetailPage() {
                 body: JSON.stringify({ outcome }),
             });
             if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Failed'); }
-            fetchBroadcast();
+            void triggerActiveRefresh(capturedScope);
             toast({ variant: 'success', title: 'บันทึกผลส่งแล้ว', description: outcome === 'completed' ? 'บันทึกเป็นส่งสำเร็จ' : 'บันทึกเป็นล้มเหลว' });
         } catch (err: unknown) {
             toast({ variant: 'error', title: 'บันทึกผลส่งไม่สำเร็จ', description: err instanceof Error ? err.message : 'กรุณาลองใหม่' });
@@ -483,10 +500,10 @@ export default function BroadcastDetailPage() {
                 </div>
             </div>
 
-            {/* Resolve confirmation — terminal state, so require explicit choice. */}
+            {/* Resolve confirmation: terminal state requires explicit choice. */}
             <Modal
                 isOpen={resolveOutcome !== null}
-                onClose={() => setResolveOutcome(null)}
+                onClose={() => { if (!actionLoading) setResolveOutcome(null); }}
                 title={resolveOutcome === 'completed' ? 'ยืนยันบันทึกว่าส่งสำเร็จ' : 'ยืนยันบันทึกว่าล้มเหลว'}
                 maxWidth="sm"
             >
@@ -497,7 +514,7 @@ export default function BroadcastDetailPage() {
                             : 'การบันทึกนี้จะเปลี่ยนสถานะเป็นล้มเหลว และจะต้องสร้างข้อความใหม่เพื่อส่งอีกครั้ง'}
                     </p>
                     <div className="flex justify-end gap-2 pt-2">
-                        <Button variant="ghost" onClick={() => setResolveOutcome(null)}>ยกเลิก</Button>
+                        <Button variant="ghost" disabled={actionLoading} onClick={() => { if (!actionLoading) setResolveOutcome(null); }}>ยกเลิก</Button>
                         <Button
                             variant={resolveOutcome === 'completed' ? 'primary' : 'danger'}
                             onClick={handleResolve}
@@ -510,13 +527,13 @@ export default function BroadcastDetailPage() {
             </Modal>
 
             {/* Send Modal */}
-            <Modal isOpen={sendModal} onClose={() => setSendModal(false)} title="ยืนยันการส่ง Broadcast" maxWidth="sm">
+            <Modal isOpen={sendModal} onClose={() => { if (!actionLoading) setSendModal(false); }} title="ยืนยันการส่ง Broadcast" maxWidth="sm">
                 <div className="space-y-4">
                     <p className="text-sm text-gray-600 dark:text-gray-400">
                         คุณต้องการส่งข้อความ <b>{broadcast.title}</b> ถึงผู้ติดตามทั้งหมดเลยใช่หรือไม่?
                     </p>
                     <div className="flex justify-end gap-2 pt-2">
-                        <Button variant="ghost" onClick={() => setSendModal(false)}>ยกเลิก</Button>
+                        <Button variant="ghost" disabled={actionLoading} onClick={() => { if (!actionLoading) setSendModal(false); }}>ยกเลิก</Button>
                         <Button onClick={handleSend} disabled={actionLoading} className="gap-2">
                             <Send className="w-4 h-4" />
                             {actionLoading ? 'กำลังส่ง...' : 'ส่ง'}
@@ -526,11 +543,11 @@ export default function BroadcastDetailPage() {
             </Modal>
 
             {/* Cancel Modal */}
-            <Modal isOpen={cancelModal} onClose={() => setCancelModal(false)} title="ยกเลิกการส่ง" maxWidth="sm">
+            <Modal isOpen={cancelModal} onClose={() => { if (!actionLoading) setCancelModal(false); }} title="ยกเลิกการส่ง" maxWidth="sm">
                 <div className="space-y-4">
                     <p className="text-sm text-gray-600 dark:text-gray-400">ต้องการยกเลิกการตั้งเวลาส่งข้อความนี้ใช่หรือไม่?</p>
                     <div className="flex justify-end gap-2 pt-2">
-                        <Button variant="ghost" onClick={() => setCancelModal(false)}>ไม่ยกเลิก</Button>
+                        <Button variant="ghost" disabled={actionLoading} onClick={() => { if (!actionLoading) setCancelModal(false); }}>ไม่ยกเลิก</Button>
                         <Button variant="danger" onClick={handleCancel} disabled={actionLoading}>
                             ยกเลิก
                         </Button>
@@ -538,13 +555,10 @@ export default function BroadcastDetailPage() {
                 </div>
             </Modal>
 
-            {/* Delete confirmation — shared ConfirmDialog. Title and confirm
-                label were previously misleading ("ยืนยันการส่ง" / "ไม่ยกเลิก");
-                fixed during the migration to match the actual destructive
-                action. */}
+            {/* Delete confirmation via shared ConfirmDialog. */}
             <ConfirmDialog
                 isOpen={deleteModal}
-                onClose={() => setDeleteModal(false)}
+                onClose={() => { if (!actionLoading) setDeleteModal(false); }}
                 onConfirm={handleDelete}
                 title="ยืนยันการลบ"
                 description={

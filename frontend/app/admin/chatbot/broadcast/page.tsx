@@ -30,6 +30,7 @@ import { DatePresetFilter } from '@/components/admin/DatePresetFilter';
 import { useDatePresetFilter } from '@/hooks/useDatePresetFilter';
 import PageHeader from '@/app/admin/components/PageHeader';
 import { logger } from '@/lib/logger';
+import { type CapturedQueryScope, shouldApplyQueryRefresh } from '@/lib/query-epoch';
 
 interface Broadcast {
     id: number;
@@ -85,6 +86,16 @@ export default function BroadcastListPage() {
     const API_BASE = '/api/v1';
 
     const requestRef = useRef(0);
+    const activeQueryKey = JSON.stringify({
+        statusFilter,
+        startDate: dateParams.start_date ?? null,
+        endDate: dateParams.end_date ?? null,
+        isDateBlocked,
+        page,
+    });
+    const queryEpochRef = useRef(0);
+    const queryScopeRef = useRef<CapturedQueryScope>({ epoch: 0, key: activeQueryKey });
+    const latestFetchRef = useRef<() => Promise<void>>(async () => {});
 
     const fetchBroadcasts = useCallback(async () => {
         // The newest call owns the rows, error and loading indicator; older
@@ -120,23 +131,35 @@ export default function BroadcastListPage() {
     }, [API_BASE, statusFilter, dateParams, isDateBlocked, page]);
 
     useEffect(() => {
+        latestFetchRef.current = fetchBroadcasts;
+        queryScopeRef.current = { epoch: queryEpochRef.current, key: activeQueryKey };
         const run = async () => {
             await fetchBroadcasts();
         };
         void run();
         return () => {
             requestRef.current += 1;
+            queryEpochRef.current += 1;
         };
-    }, [fetchBroadcasts]);
+    }, [fetchBroadcasts, activeQueryKey]);
+
+    const triggerActiveRefresh = (capturedScope: CapturedQueryScope) => {
+        if (shouldApplyQueryRefresh(queryScopeRef.current, capturedScope)) {
+            void fetchBroadcasts();
+            return;
+        }
+        void latestFetchRef.current();
+    };
 
     const handleDelete = async () => {
         if (!deleteTarget) return;
+        const capturedScope = { ...queryScopeRef.current };
         setActionLoading(true);
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${deleteTarget.id}`, { method: 'DELETE' });
             if (!res.ok) throw new Error('Failed to delete');
             setDeleteTarget(null);
-            fetchBroadcasts();
+            triggerActiveRefresh(capturedScope);
         } catch (err) {
             logger.error(err);
             toast({ variant: 'error', title: 'ลบไม่สำเร็จ', description: 'กรุณาลองใหม่' });
@@ -147,6 +170,7 @@ export default function BroadcastListPage() {
 
     const handleSendNow = async () => {
         if (!sendTarget) return;
+        const capturedScope = { ...queryScopeRef.current };
         setActionLoading(true);
         try {
             const res = await fetch(`${API_BASE}/admin/broadcasts/${sendTarget.id}/send`, { method: 'POST' });
@@ -155,7 +179,7 @@ export default function BroadcastListPage() {
                 throw new Error(err.detail || 'Failed to send');
             }
             setSendTarget(null);
-            fetchBroadcasts();
+            triggerActiveRefresh(capturedScope);
         } catch (err: unknown) {
             logger.error(err);
             toast({ variant: 'error', title: 'ส่งไม่สำเร็จ', description: err instanceof Error ? err.message : 'กรุณาลองใหม่' });
@@ -366,10 +390,12 @@ export default function BroadcastListPage() {
                 </div>
             </Card>
 
-            {/* Delete confirmation — shared ConfirmDialog. */}
+            {/* Delete confirmation via shared ConfirmDialog. */}
             <ConfirmDialog
                 isOpen={!!deleteTarget}
-                onClose={() => setDeleteTarget(null)}
+                onClose={() => {
+                    if (!actionLoading) setDeleteTarget(null);
+                }}
                 onConfirm={handleDelete}
                 title="ยืนยันการลบ"
                 description={
@@ -386,14 +412,29 @@ export default function BroadcastListPage() {
             />
 
             {/* Send confirmation modal */}
-            <Modal isOpen={!!sendTarget} onClose={() => setSendTarget(null)} title="ยืนยันการส่ง" maxWidth="sm">
+            <Modal
+                isOpen={!!sendTarget}
+                onClose={() => {
+                    if (!actionLoading) setSendTarget(null);
+                }}
+                title="ยืนยันการส่ง"
+                maxWidth="sm"
+            >
                 <div className="space-y-4">
                     <p className="text-sm text-text-secondary">
                         คุณต้องการส่งข้อความ <b>{sendTarget?.title}</b> ถึงผู้ติดตามทั้งหมดเลยใช่หรือไม่?
                         <br /><span className="text-xs text-amber-600 mt-2 block">* เมื่อส่งแล้วไม่สามารถยกเลิกได้</span>
                     </p>
                     <div className="flex justify-end gap-2 pt-2">
-                        <Button variant="ghost" onClick={() => setSendTarget(null)}>ยกเลิก</Button>
+                        <Button
+                            variant="ghost"
+                            disabled={actionLoading}
+                            onClick={() => {
+                                if (!actionLoading) setSendTarget(null);
+                            }}
+                        >
+                            ยกเลิก
+                        </Button>
                         <Button onClick={handleSendNow} disabled={actionLoading} className="gap-2">
                             <Send className="w-4 h-4" />
                             {actionLoading ? 'กำลังส่ง...' : 'ส่งเลย'}
