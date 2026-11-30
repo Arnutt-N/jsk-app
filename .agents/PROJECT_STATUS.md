@@ -1,6 +1,6 @@
 # Project Status: SknApp
 
-> **Last Updated:** 2026-11-30 03:30 by Antigravity (Merged PRs #389-#392 20261129 review fixes and PR #394 underscore revision fix for verify_)
+> **Last Updated:** 2026-11-30 07:38 by Antigravity (Completed read-only audit of LINE reply messages Flex, Carousel, Text, TextV2, Emoji, Quic)
 
 ## Thai Summary
 **สถานะล่าสุด (2026-10-27)** — งานตรวจโค้ดรอบใหม่ Task 22 เสร็จ: เปิดประตูตรวจโค้ดหลังบ้าน (ruff) ใน CI แล้ว, PR #301 (draft) CI เขียวครบทุกด่าน; เหลืออีก 29 งาน เริ่มจาก Phase 0 (CI tasks 13, 14, 18, 24) — ดูรายละเอียดใน `project-log-md/pi/session-summary-20261027-1225.md`
@@ -126,6 +126,7 @@
 - [2026-07-20] PR #152 (P1.1b frontend page cleanup) merged to `main` (`6fb5aa9`), CI green, Vercel deployed (dark, flag off). Backend healthy on Koyeb (`/api/v1/health` OK). COOKIE_AUTH_MODE=dual prod rollout deferred to Backlog (user decision 2026-07-20) — next agent: see Backlog top item for exact flip steps.
 
 ## Recent Completions
+- [2026-11-30 07:38] Antigravity: Completed read-only audit of LINE reply messages (Flex, Carousel, Text, TextV2, Emoji, QuickReply) vs JSK App web Design System and LINE Messaging API features (Antigravity)
 - [2026-11-30 03:30] Antigravity: Merged PRs #389-#392 (20261129 review fixes) and PR #394 (underscore revision fix for verify_migration_revision.py); verified prod DB at 20261129_03_bk_rem, Vercel frontend, and Koyeb backend deploy + smoke check green (CD 46306200904, main (Antigravity)
 - [2026-11-29 13:03] Claude Code: Closed all 25 findings from project-log-md/codex/jskapp-codebase-review-20261128.md across 4 merged PRs (#384 3d134a0, #385 4c1e174, #386 cb6ad54, #387 97effe4). Backend: webhook recovery rehydrates real SDK events + claim lease split + ter (Claude Code)
 - [2026-11-28 17:57] Claude Code: Completed the full codex review backlog: N10, N06/N07, N04/N05/N13/N14, F01-F16 plus deferred follow-ups (F02/F03/F06 test gaps closed). 28 PRs merged (#355-#382); origin/main at af9019a. All units VERIFIED in .audit/codex-backlog-run.tsv;  (Claude Code)

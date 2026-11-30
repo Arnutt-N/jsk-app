@@ -1,23 +1,24 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Cross-Platform Session Index (generated)
 
-> **Last generated**: 2026-11-30 03:30 (from newest checkpoint)
+> **Last generated**: 2026-11-30 07:38 (from newest checkpoint)
 
 ## Quick Stats
 
 | Metric | Value |
 |--------|-------|
-| Handoff checkpoints (active) | 356 |
-| Session summaries on disk | 470 |
+| Handoff checkpoints (active) | 357 |
+| Session summaries on disk | 471 |
 | Platforms | 12 (antigravity, claude_code, cline, codex, gemini_cli, kilo_code, kimi_code, muse_code, open_code, pi, qoder, zcode) |
-| Most recent | 2026-11-30 03:30 — antigravity |
+| Most recent | 2026-11-30 07:38 — antigravity |
 
 > Regenerate after any handoff: `node .agents/scripts/gen-handoff-views.cjs`
 
-## antigravity (6)
+## antigravity (7)
 
 | When | Status | Model | Provider | Checkpoint |
 |------|--------|-------|----------|------------|
+| 2026-11-30 07:38 | completed | Gemini 4 Hydrogen (High) | Google DeepMind | `handover-antigravity-20261130-0738.json` |
 | 2026-11-30 03:30 | completed | Antigravity | Google DeepMind | `handover-antigravity-20261130-0330.json` |
 | 2026-09-04 09:00 | completed | Gemini 2.5 Pro (DeepMind Antigravity) | Google DeepMind | `handover-antigravity-20260904-0900.json` |
 | 2026-06-02 00:32 | completed | — | — | `handover-antigravity-20260602-0032.json` |
