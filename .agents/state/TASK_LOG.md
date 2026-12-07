@@ -1,8 +1,26 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 355 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 357 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-11-30 07:38 — antigravity (Gemini 4 Hydrogen (High) / Google DeepMind) — completed
+
+Completed read-only audit of LINE reply messages (Flex, Carousel, Text, TextV2, Emoji, QuickReply) vs JSK App web Design System and LINE Messaging API features
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261130-0738.json`
+- Summary: `project-log-md/antigravity/session-summary-20261130-0738.md`
+
+---
+
+### 2026-11-30 03:30 — antigravity (Antigravity / Google DeepMind) — completed
+
+Merged PRs #389-#392 (20261129 review fixes) and PR #394 (underscore revision fix for verify_migration_revision.py); verified prod DB at 20261129_03_bk_rem, Vercel frontend, and Koyeb backend deploy + smoke check green (CD 46306200904, main 0d41543)
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261130-0330.json`
+- Summary: `project-log-md/antigravity/session-summary-20261130-0330.md`
+
+---
 
 ### 2026-11-29 13:03 — claude_code (claude-fable-5 / anthropic) — completed
 

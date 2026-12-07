@@ -1,0 +1,20 @@
+{
+  "handoff_version": "2.0",
+  "platform": "antigravity",
+  "agent": "antigravity",
+  "timestamp": "2026-11-30T07:38:00+07:00",
+  "branch": "chore/handoff-20261130-0739",
+  "head_commit": "deee8a4",
+  "status": "completed",
+  "work_summary": "Completed read-only audit of LINE reply messages (Flex, Carousel, Text, TextV2, Emoji, QuickReply) vs JSK App web Design System and LINE Messaging API features",
+  "priority_actions": [
+    "Confirm user color direction (Option 1 JSK Brand Blue #1D4FD7/#2463EB vs Option 2 LINE Green #00B900 + JSK Blue CTAs)",
+    "Unify backend Flex builders (flex_messages.py, csat_service.py, handoff.py) with shared JSK theme tokens and accessible neutral text (#4B5563 instead of #aaaaaa)",
+    "Fix LINE Messaging API gaps: TextMessageV2 substitution in response_parser.py, strip_flex_body legacy behavior, Imagemap width route in media.py, and LineFlexRenderer styles/aspectRatio parity"
+  ],
+  "context_for_next_agent": "Branched from chore/handoff-20261130-0330 (open PR #395, head deee8a4; main at 0d41543). Read-only audit completed; no application code modified. Key gaps found: backend Flex builders use LINE green #1DB446 and low-contrast #aaaaaa instead of JSK Brand Blue (#3C83F6/#2463EB/#1D4FD7) and #4B5563; CSS --color-line-green is #1DB954 while Landing uses #00B900 and LineFlexRenderer uses #17c950; TEXT_V2 downgrades to plain TextMessage in response_parser.py; seed_sakonnakhon_menu.py Imagemap base_url lacks /{width} route in media.py; LineFlexRenderer omits bubble.styles, image.aspectRatio, and QuickReply imageUrl. Always follow AGENTS.md workflow (PRD -> PRP -> review -> implement) and verify Iron Rules - Secrets (2026-10-13).",
+  "session_summary": "project-log-md/antigravity/session-summary-20261130-0738.md",
+  "cross_platform_read": [],
+  "model": "Gemini 4 Hydrogen (High)",
+  "provider": "Google DeepMind"
+}

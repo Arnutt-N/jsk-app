@@ -1,8 +1,8 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Handoff Board (generated)
 
-> **Last generated**: 2026-11-29 13:03 (from newest checkpoint)
-> 355 active handoffs, 12 platforms, 0 queued directed handoff(s).
+> **Last generated**: 2026-11-30 07:38 (from newest checkpoint)
+> 357 active handoffs, 12 platforms, 0 queued directed handoff(s).
 
 > Regenerate after any handoff: `node .agents/scripts/gen-handoff-views.cjs`
 
@@ -10,7 +10,7 @@
 
 | Platform | Status | Last active | Queued | Last task | Summary |
 |----------|--------|-------------|--------|-----------|---------|
-| antigravity | AVAILABLE | 2026-09-04 09:00 | 0 | P2 Thai Calendar and Date Standardization merged into main (PR #223, commit f91b12b). 3-gate codebase-review-fix pipelin | `project-log-md/antigravity/session-summary-20260904-0900.md` |
+| antigravity | AVAILABLE | 2026-11-30 07:38 | 0 | Completed read-only audit of LINE reply messages (Flex, Carousel, Text, TextV2, Emoji, QuickReply) vs JSK App web Design | `project-log-md/antigravity/session-summary-20261130-0738.md` |
 | claude_code | AVAILABLE | 2026-11-29 13:03 | 0 | Closed all 25 findings from project-log-md/codex/jskapp-codebase-review-20261128.md across 4 merged PRs (#384 3d134a0, # | `project-log-md/claude_code/session-summary-20261129-1303.md` |
 | cline | AVAILABLE | 2026-09-27 20:08 | 0 | Merged PR 236 codebase-review-fix batch F1-F7: SQL-like escaping pagination bounds broadcast fan-out dedup LINE-ID log m | `project-log-md/cline/session-summary-20260927-2008.md` |
 | codex | AVAILABLE | 2026-11-25 14:59 | 0 | Codex read-only review of PR 355 and morning release: N01-N14 plus F01-F16, with ordered fixes and measurement checks | `project-log-md/codex/session-summary-20261125-1459.md` |
@@ -35,6 +35,8 @@ _None — no blocked checkpoints._
 
 | When | From → To | Task | Checkpoint |
 |------|-----------|------|------------|
+| 2026-11-30 07:38 | antigravity → all | Completed read-only audit of LINE reply messages (Flex, Carousel, Text, TextV2, Emoji, QuickReply) vs JSK App web Design System and LINE Mes | `handover-antigravity-20261130-0738.json` |
+| 2026-11-30 03:30 | antigravity → all | Merged PRs #389-#392 (20261129 review fixes) and PR #394 (underscore revision fix for verify_migration_revision.py); verified prod DB at 202 | `handover-antigravity-20261130-0330.json` |
 | 2026-11-29 13:03 | claude_code → all | Closed all 25 findings from project-log-md/codex/jskapp-codebase-review-20261128.md across 4 merged PRs (#384 3d134a0, #385 4c1e174, #386 cb | `handover-claude_code-20261129-1303.json` |
 | 2026-11-28 17:57 | claude_code → all | Completed the full codex review backlog: N10, N06/N07, N04/N05/N13/N14, F01-F16 plus deferred follow-ups (F02/F03/F06 test gaps closed). 28  | `handover-claude_code-20261128-1757.json` |
 | 2026-11-25 14:59 | codex → all | Codex read-only review of PR 355 and morning release: N01-N14 plus F01-F16, with ordered fixes and measurement checks | `handover-codex-20261125-1459.json` |
@@ -43,5 +45,3 @@ _None — no blocked checkpoints._
 | 2026-11-25 08:45 | claude_code → all | PR #353 handoff state reviewed PASS+NOTES and merged to main as squash 18dc61a with guarded merge at head da705ff | `handover-claude_code-20261125-0845.json` |
 | 2026-11-25 01:55 | claude_code → all | PR #352 release summary reviewed PASS, no-comments corrections applied, merged to main as squash 430d527 with guarded merge at head 97c2f17 | `handover-claude_code-20261125-0155.json` |
 | 2026-11-25 00:22 | claude_code → all | Release summary written at .audit/RELEASE_SUMMARY_20261125.md indexing merged PRs, production CD verification, review verdicts, perf outcome | `handover-claude_code-20261125-0022.json` |
-| 2026-11-25 00:13 | claude_code → all | Browser simulation checklist completed: delayed upload, new-case retry, and hidden-email booking all pass with cleanup verified; no product  | `handover-claude_code-20261125-0013.json` |
-| 2026-11-24 13:13 | claude_code → all | C4 measured with 10-run interleaved A/B: lazy audit cuts pre-tab requests 9 to 8 but latency gap stays inside noise, verdict NO CHANGE. C1 a | `handover-claude_code-20261124-1313.json` |
