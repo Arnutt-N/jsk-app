@@ -15,6 +15,7 @@ import type {
   LineAction,
 } from '@/lib/line/message-types';
 import { isSafeImageUrl } from '@/lib/line/url';
+import { PREVIEW_ACCENT } from './preview-theme';
 
 const cardStyle: CSSProperties = {
   width: 260,
@@ -51,7 +52,7 @@ function PreviewButton({ action }: { action?: LineAction }) {
       style={{
         padding: '9px 12px',
         textAlign: 'center',
-        color: '#17c950',
+        color: PREVIEW_ACCENT,
         fontSize: 14,
         fontWeight: 600,
         borderTop: '1px solid #f0f0f0',
@@ -180,7 +181,7 @@ function ImageCarouselView({ t }: { t: ImageCarouselTemplate }) {
               style={{
                 padding: '6px 8px',
                 fontSize: 12,
-                color: '#17c950',
+                color: PREVIEW_ACCENT,
                 fontWeight: 600,
                 textAlign: 'center',
               }}
