@@ -1,6 +1,5 @@
 from app.services.line_theme import BRAND_PRIMARY, TEXT_SECONDARY
 
-
 _BOOKING_STATUS_MAP = {
     "CONFIRMED": {"text": "ยืนยันแล้ว", "color": "#10B981"},   # Emerald
     "CANCELLED": {"text": "ยกเลิก", "color": "#EF4444"},        # Rose
