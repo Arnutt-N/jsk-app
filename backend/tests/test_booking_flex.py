@@ -5,7 +5,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.services.flex_messages import build_booking_confirmation, build_booking_list
+from app.services.flex_messages import (
+    build_booking_confirmation,
+    build_booking_list,
+    build_request_status_list,
+)
 from app.services.message_intake import commands
 
 
@@ -32,6 +36,20 @@ def _texts(node, found=None):
     elif isinstance(node, list):
         for item in node:
             _texts(item, found)
+    return found
+
+
+def _colors(node, found=None):
+    """Collect every rendered "color" value in a Flex tree."""
+    found = [] if found is None else found
+    if isinstance(node, dict):
+        if "color" in node:
+            found.append(node["color"])
+        for value in node.values():
+            _colors(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _colors(item, found)
     return found
 
 
@@ -90,6 +108,27 @@ def test_list_drops_only_the_trailing_separator():
     assert len(rows) == 1
     assert all(c.get("type") != "separator" for c in rows[0]["contents"])
     assert any(c.get("type") == "text" for c in rows[0]["contents"])
+
+
+# --- brand palette ---
+
+
+def test_booking_bubbles_render_the_jsk_brand_palette():
+    """The palette is a promise to citizens: brand blue and a readable gray."""
+    request = SimpleNamespace(
+        id=7, topic_category="ร้องเรียน", status="PENDING", created_at=None,
+    )
+    bubbles = [
+        build_booking_confirmation(_booking()),
+        build_booking_list([_booking()]),
+        build_booking_list([]),
+        build_request_status_list([request]),
+    ]
+    colors = {color.upper() for bubble in bubbles for color in _colors(bubble)}
+    assert "#1DB446" not in colors  # old LINE green
+    assert "#AAAAAA" not in colors  # old low-contrast gray
+    assert "#1D4FD7" in colors      # BRAND_PRIMARY — brand-700
+    assert "#4B5563" in colors      # TEXT_SECONDARY
 
 
 # --- the text command ---

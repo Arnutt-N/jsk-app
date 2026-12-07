@@ -15,6 +15,7 @@ from app.models.chat_session import ChatSession, SessionStatus
 from app.models.user import ChatMode, User
 from app.services.business_hours_service import business_hours_service
 from app.services.line_service import line_service
+from app.services.line_theme import BRAND_PRIMARY
 from app.services.outbox import Outbox, drain_outbox, ephemeral, new_outbox, reply
 from app.services.telegram_service import telegram_service
 from app.services.user_identity_service import decrypt_user_line_id, resolve_by_line_id
@@ -190,7 +191,7 @@ class HandoffMixin:
                         "text": "🕐 กำลังรอเจ้าหน้าที่",
                         "weight": "bold",
                         "size": "lg",
-                        "color": "#1DB446"
+                        "color": BRAND_PRIMARY
                     },
                     {
                         "type": "separator",
