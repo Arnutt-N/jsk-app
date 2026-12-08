@@ -48,11 +48,17 @@ def resolve_payload_urls(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def strip_flex_body(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Remove body/header/footer from Flex bubbles, keeping only hero (images).
-    This is used when Text is sent as a separate balloon.
-    
-    Handles both single bubbles and carousels.
+    """Drop a bubble's header, body and footer, keeping hero, size and styles.
+
+    One caller, ``backend/app/services/message_intake/message_handler.py``:
+    the intent's ``text_content`` goes out as a separate TextMessage, and the
+    inline Flex payload would repeat that same text inside the bubble. Keeping
+    only the image avoids the duplicate. A bubble with no hero therefore
+    becomes an empty bubble, which is the accepted outcome for that shape.
+
+    Handles a single bubble and a carousel. A carousel entry that is not a
+    bubble is dropped, since LINE carousel contents are bubbles only. A
+    payload of any other type is returned unchanged.
     """
     if not payload:
         return payload

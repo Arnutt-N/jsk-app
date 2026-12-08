@@ -92,10 +92,22 @@ function renderText(node: FlexText, key: string) {
   );
 }
 
+function parseAspectRatio(value: unknown): string | undefined {
+  // Payloads arrive as untyped JSON while the author is still typing, so the
+  // declared `string` type is not a runtime guarantee.
+  if (typeof value !== 'string' || !value) return undefined;
+  const match = /^(\d+)\s*:\s*(\d+)$/.exec(value.trim());
+  if (!match) return undefined;
+  const [, w, h] = match;
+  if (Number(w) <= 0 || Number(h) <= 0) return undefined;
+  return `${w} / ${h}`;
+}
+
 function renderImage(node: FlexImage, key: string) {
   const style: CSSProperties = {
     width: node.size === 'full' ? '100%' : undefined,
     maxWidth: '100%',
+    aspectRatio: parseAspectRatio(node.aspectRatio),
     objectFit: node.aspectMode === 'cover' ? 'cover' : 'contain',
     marginTop: spacingToPx(node.margin),
     display: 'block',
@@ -171,6 +183,8 @@ function renderBox(node: FlexBox, key: string, depth: number) {
     padding: spacingToPx(node.paddingAll),
     paddingTop: node.paddingTop != null ? spacingToPx(node.paddingTop) : undefined,
     paddingBottom: node.paddingBottom != null ? spacingToPx(node.paddingBottom) : undefined,
+    paddingLeft: node.paddingStart != null ? spacingToPx(node.paddingStart) : undefined,
+    paddingRight: node.paddingEnd != null ? spacingToPx(node.paddingEnd) : undefined,
     background: node.backgroundColor,
     borderRadius: spacingToPx(node.cornerRadius),
     border: node.borderColor ? `${spacingToPx(node.borderWidth, 1)}px solid ${node.borderColor}` : undefined,
@@ -213,9 +227,23 @@ const BUBBLE_WIDTH: Record<string, number> = {
   nano: 120, micro: 160, kilo: 260, mega: 300, giga: 386,
 };
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** Reads only `styles.body.backgroundColor`; other bubble styles are ignored. */
+function bubbleBodyBackground(bubble: FlexBubble): string | undefined {
+  const body = asRecord(asRecord(bubble.styles).body);
+  const color = body.backgroundColor;
+  return typeof color === 'string' && color.trim() ? color : undefined;
+}
+
 function FlexBubbleView({ bubble }: { bubble: FlexBubble }) {
   const width = BUBBLE_WIDTH[bubble.size ?? 'mega'] ?? 300;
   const sectionStyle: CSSProperties = { padding: 12 };
+  const bodyBackground = bubbleBodyBackground(bubble);
   return (
     <div
       data-testid="flex-bubble"
@@ -231,7 +259,14 @@ function FlexBubbleView({ bubble }: { bubble: FlexBubble }) {
     >
       {bubble.header && <div style={sectionStyle}>{renderComponent(bubble.header, 'header', 0)}</div>}
       {bubble.hero && <div>{renderComponent(bubble.hero as FlexComponent, 'hero', 0)}</div>}
-      {bubble.body && <div style={sectionStyle}>{renderComponent(bubble.body, 'body', 0)}</div>}
+      {bubble.body && (
+        <div
+          data-testid="flex-bubble-body"
+          style={bodyBackground ? { ...sectionStyle, background: bodyBackground } : sectionStyle}
+        >
+          {renderComponent(bubble.body, 'body', 0)}
+        </div>
+      )}
       {bubble.footer && <div style={sectionStyle}>{renderComponent(bubble.footer, 'footer', 0)}</div>}
       {!bubble.header && !bubble.hero && !bubble.body && !bubble.footer && (
         <div style={sectionStyle}><Placeholder label="empty bubble" /></div>
