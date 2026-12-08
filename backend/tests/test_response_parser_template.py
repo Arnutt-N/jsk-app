@@ -1,7 +1,7 @@
 """Tests for template / text_v2 / quickReply support in build_message_from_object."""
 from types import SimpleNamespace
 
-from linebot.v3.messaging import TemplateMessage, TextMessage
+from linebot.v3.messaging import TemplateMessage, TextMessageV2
 
 from app.models.reply_object import ObjectType
 from app.services.response_parser import build_message_from_object
@@ -17,9 +17,10 @@ def _obj(object_type, payload, *, name="t", alt_text=None, object_id="$obj_x"):
     )
 
 
-def test_text_v2_builds_text_message():
+def test_text_v2_builds_text_v2_message():
+    """text_v2 must keep its provider type so substitution and emoji render."""
     msg = build_message_from_object(_obj(ObjectType.TEXT_V2, {"text": "hi"}))
-    assert isinstance(msg, TextMessage)
+    assert isinstance(msg, TextMessageV2)
     assert msg.text == "hi"
 
 
