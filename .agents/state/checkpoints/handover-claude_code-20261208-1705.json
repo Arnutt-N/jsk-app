@@ -1,0 +1,21 @@
+{
+  "handoff_version": "2.0",
+  "platform": "claude_code",
+  "agent": "claude_code",
+  "timestamp": "2026-12-08T17:05:00+07:00",
+  "branch": "main",
+  "head_commit": "aa6eca0",
+  "status": "completed",
+  "work_summary": "Closed the three carried-over items from the 2026-11-30 LINE audit as three merged PRs: JSK brand palette across LINE Flex bubbles and admin previews (#397), a regression test pinning the account-first lock order in password reset issuance (#398), and three proved LINE Messaging API defects (#399). main at aa6eca0, CI and CD green.",
+  "priority_actions": [
+    "Decide whether to finish the audit items left out of #399: LineFlexRenderer layout fidelity (bubble.styles, image.aspectRatio, box padding, gradient) needs a visual baseline first; strip_flex_body legacy header/body/footer semantics; adoption or rejection of Sender / quote_token / mark_messages_as_read; CSAT star-button primary/secondary bias",
+    "Confirm the four older branches in this repo can be deleted (fix/line-api-gaps, fix/line-flex-jsk-brand-colors, fix/password-reset-lock-order are squash-merged so -d refuses them; chore/handoff-20261130-0330 content landed via #396)",
+    "Delete the two released agent worktrees under .claude/worktrees/ if the harness no longer holds them; agent-a4a82d6e9896974f4 also carries a junction node_modules -> frontend/node_modules",
+    "Commit the two untracked planning files if the handoff trail should persist: .agents/PRPs/2026-12-07-line-brand-and-api-gaps.prd.md and .audit/line-brand-and-api-gaps.todo.md"
+  ],
+  "context_for_next_agent": "main at aa6eca0 (#396 handoff, #397 fc52d87, #398 f752ffc, #399 aa6eca0). No open PRs. Unit 1: backend/app/services/line_theme.py is the single palette source (BRAND_PRIMARY #1D4FD7 at 6.7:1, TEXT_SECONDARY #4B5563 at 7.6:1, brand-600 #2463EB intentionally unused); frontend previews use preview-theme.ts PREVIEW_ACCENT #1D4FD7. Unit 2 touched tests only: two invariant tests in backend/tests/test_password_reset.py assert issuance locks the account row before any password_reset_tokens statement and completion locks it after the unlocked token read. Unit 3: response_parser builds TextMessageV2 (not a TextMessage subclass, so describe_line_message and validate_line_message both got explicit V2 branches), media.py serves GET /public/files/{public_token}/{width} for LINE widths 240/300/460/700/1040 with JPEG/PNG only, handoff.py after-hours text drops the hardcoded schedule. Local full-suite failures are all 'Failed: PostgreSQL...' from the missing local DB; CI Backend Pytest is green. Verify Iron Rules - Secrets (2026-10-13) still holds.",
+  "session_summary": "project-log-md/claude_code/session-summary-20261208-1705.md",
+  "cross_platform_read": [],
+  "model": "mypro",
+  "provider": "anthropic"
+}
