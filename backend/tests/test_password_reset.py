@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException, Request
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.endpoints import auth as auth_endpoints
@@ -243,3 +244,78 @@ async def test_reset_password_is_rate_limited() -> None:
             cast(AsyncSession, db),
         )
     assert exc_info.value.status_code == 429
+
+# --- lock-order invariant (codex review 20261129 finding 10) ---------------
+#
+# Issuance inserts a token row whose FK takes a row-share lock on the account
+# row. Completion locks the account first too. Both orders must be
+# account-first, or issuance and completion deadlock on a crossed pair.
+
+def _first_statement_touching(db: "_FakeDB", table: str):
+    from sqlalchemy import Select
+
+    for stmt in db.statements:
+        if isinstance(stmt, Select) and table in str(stmt.compile(dialect=postgresql.dialect())):
+            return stmt
+    return None
+
+@pytest.mark.asyncio
+async def test_forgot_password_locks_the_account_before_touching_tokens():
+    """Removing `for_update=True` from issuance reintroduces the lock cycle."""
+    db = _FakeDB(selects=[_user_row()])
+    with (
+        patch.object(auth_endpoints.redis_client, "fixed_window_allow", return_value=True),
+        patch.object(auth_endpoints, "send_booking_email", new=AsyncMock(return_value=True)),
+    ):
+        auth_endpoints.settings.PUBLIC_APP_URL = "https://app.example.test"
+        try:
+            await auth_endpoints.forgot_password(
+                ForgotPasswordRequest(username_or_email="somying@example.com"),
+                cast(Request, _FakeRequest()),
+                cast(AsyncSession, db),
+            )
+        finally:
+            auth_endpoints.settings.PUBLIC_APP_URL = ""
+
+    user_stmt = _first_statement_touching(db, "FROM users")
+    assert user_stmt is not None, "issuance must select the account row"
+    sql = str(user_stmt.compile(dialect=postgresql.dialect())).upper()
+    assert "FOR NO KEY UPDATE" in sql or "FOR KEY SHARE" in sql, (
+        "issuance must lock the account row before deleting or inserting tokens"
+    )
+
+    # The lock must precede the first token statement.
+    first_idx = db.statements.index(user_stmt)
+    token_idx = next(
+        (i for i, s in enumerate(db.statements)
+         if "password_reset_tokens" in str(s.compile(dialect=postgresql.dialect()))),
+        None,
+    )
+    assert token_idx is not None, "issuance must clean up expired tokens"
+    assert first_idx < token_idx, "account lock must come before token writes"
+
+@pytest.mark.asyncio
+async def test_reset_password_locks_the_account_after_reading_the_token():
+    """Completion reads the token unlocked, then locks the account: same order."""
+    raw = "order-token-1234567890"
+    db = _FakeDB(selects=[_token_row(token_hash=hashlib.sha256(raw.encode()).hexdigest()), _user_row(), 1])
+
+    with patch.object(auth_endpoints.redis_client, "fixed_window_allow", return_value=True):
+        await auth_endpoints.reset_password(
+            ResetPasswordConfirm(token=raw, new_password="brandnew1"),
+            cast(Request, _FakeRequest()),
+            cast(AsyncSession, db),
+        )
+
+    token_read = _first_statement_touching(db, "password_reset_tokens")
+    user_lock = next(
+        (s for s in db.statements
+         if "FROM users" in str(s.compile(dialect=postgresql.dialect()))
+         and "FOR NO KEY UPDATE" in str(s.compile(dialect=postgresql.dialect())).upper()
+         or ("FROM users" in str(s.compile(dialect=postgresql.dialect()))
+             and "FOR KEY SHARE" in str(s.compile(dialect=postgresql.dialect())).upper())),
+        None,
+    )
+    assert user_lock is not None, "completion must lock the account row"
+    # A plain SELECT takes no row lock, so reading the token first is safe.
+    assert db.statements.index(token_read) < db.statements.index(user_lock)
