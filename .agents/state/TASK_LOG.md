@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 357 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 358 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-08 17:05 — claude_code (mypro / anthropic) — completed
+
+Closed the three carried-over items from the 2026-11-30 LINE audit as three merged PRs: JSK brand palette across LINE Flex bubbles and admin previews (#397), a regression test pinning the account-first lock order in password reset issuance (#398), and three proved LINE Messaging API defects (#399). main at aa6eca0, CI and CD green.
+
+- Checkpoint: `.agents/state/checkpoints/handover-claude_code-20261208-1705.json`
+- Summary: `project-log-md/claude_code/session-summary-20261208-1705.md`
+
+---
 
 ### 2026-11-30 07:38 — antigravity (Gemini 4 Hydrogen (High) / Google DeepMind) — completed
 
