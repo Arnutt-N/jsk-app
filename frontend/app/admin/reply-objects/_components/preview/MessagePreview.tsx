@@ -130,6 +130,9 @@ function QuickReplyChips({ quickReply }: { quickReply: unknown }) {
   if (items.length === 0) return null;
   const chip: CSSProperties = {
     flex: '0 0 auto',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
     border: `1px solid ${PREVIEW_ACCENT}`,
     color: PREVIEW_ACCENT,
     background: '#ffffff',
@@ -147,6 +150,19 @@ function QuickReplyChips({ quickReply }: { quickReply: unknown }) {
     >
       {items.map((it, i) => (
         <span key={i} style={chip}>
+          {typeof it.imageUrl === 'string' && isSafeImageUrl(it.imageUrl) ? (
+            // LINE draws the item's icon beside its label; an admin who omits
+            // it here approves a chip the citizen never sees. The typeof guard
+            // keeps a non-string imageUrl out of the src attribute, since the
+            // payload is admin-supplied JSON cast to this type.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={it.imageUrl}
+              alt=""
+              data-testid="quick-reply-image"
+              style={{ width: 20, height: 20, borderRadius: 4, display: 'block' }}
+            />
+          ) : null}
           {it.action?.label || 'ปุ่ม'}
         </span>
       ))}
