@@ -9,6 +9,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { LineFlexRenderer } from './LineFlexRenderer';
 import { LineTemplateRenderer } from './LineTemplateRenderer';
 import { isSafeImageUrl } from '@/lib/line/url';
+import { PREVIEW_ACCENT } from './preview-theme';
 import type { FlexContainer, TemplateContent, QuickReplyItem } from '@/lib/line/message-types';
 
 function Placeholder({ label }: { label: string }) {
@@ -129,8 +130,8 @@ function QuickReplyChips({ quickReply }: { quickReply: unknown }) {
   if (items.length === 0) return null;
   const chip: CSSProperties = {
     flex: '0 0 auto',
-    border: '1px solid #17c950',
-    color: '#17c950',
+    border: `1px solid ${PREVIEW_ACCENT}`,
+    color: PREVIEW_ACCENT,
     background: '#ffffff',
     borderRadius: 18,
     padding: '6px 14px',

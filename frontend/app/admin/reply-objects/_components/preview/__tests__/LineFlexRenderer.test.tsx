@@ -23,6 +23,22 @@ describe('LineFlexRenderer', () => {
     expect(screen.getByText('Tap me')).toBeInTheDocument();
   });
 
+  it('paints a primary button in the JSK brand accent when the payload sets none', () => {
+    const bubble: FlexBubble = {
+      type: 'bubble',
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        contents: [
+          { type: 'button', style: 'primary', action: { type: 'message', label: 'Submit', text: 'go' } },
+        ],
+      },
+    };
+    render(<LineFlexRenderer container={bubble} />);
+
+    expect(screen.getByTestId('flex-button').style.background).toBe('rgb(29, 79, 215)');
+  });
+
   it('renders a carousel as N bubble columns', () => {
     const mkBubble = (label: string): FlexBubble => ({
       type: 'bubble',

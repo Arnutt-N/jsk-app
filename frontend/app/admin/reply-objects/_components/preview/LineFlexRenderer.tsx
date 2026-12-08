@@ -25,6 +25,7 @@ import type {
   FlexSize,
 } from '@/lib/line/message-types';
 import { isSafeImageUrl } from '@/lib/line/url';
+import { PREVIEW_ACCENT } from './preview-theme';
 
 const MAX_DEPTH = 20;
 
@@ -120,10 +121,10 @@ function renderButton(node: FlexButton, key: string) {
   };
   const variant: CSSProperties =
     style === 'primary'
-      ? { background: node.color ?? '#17c950', color: '#ffffff' }
+      ? { background: node.color ?? PREVIEW_ACCENT, color: '#ffffff' }
       : style === 'secondary'
         ? { background: node.color ?? '#e5e7eb', color: '#111111' }
-        : { background: 'transparent', color: node.color ?? '#17c950' };
+        : { background: 'transparent', color: node.color ?? PREVIEW_ACCENT };
   return (
     <div key={key} style={{ ...base, ...variant }} data-testid="flex-button">
       {node.action?.label ?? 'Button'}

@@ -1,3 +1,4 @@
+from app.services.line_theme import BRAND_PRIMARY, TEXT_SECONDARY
 
 _BOOKING_STATUS_MAP = {
     "CONFIRMED": {"text": "ยืนยันแล้ว", "color": "#10B981"},   # Emerald
@@ -24,7 +25,7 @@ def _booking_detail_row(label, value):
         "layout": "horizontal",
         "margin": "md",
         "contents": [
-            {"type": "text", "text": label, "size": "sm", "color": "#aaaaaa", "flex": 2},
+            {"type": "text", "text": label, "size": "sm", "color": TEXT_SECONDARY, "flex": 2},
             {
                 "type": "text",
                 "text": value,
@@ -46,12 +47,12 @@ def build_booking_confirmation(booking, *, title="✅ จองคิวสำ�
             "type": "box",
             "layout": "vertical",
             "contents": [
-                {"type": "text", "text": title, "weight": "bold", "size": "xl", "color": "#1DB446"},
+                {"type": "text", "text": title, "weight": "bold", "size": "xl", "color": BRAND_PRIMARY},
                 {
                     "type": "text",
                     "text": booking.service_type or "-",
                     "size": "sm",
-                    "color": "#aaaaaa",
+                    "color": TEXT_SECONDARY,
                     "wrap": True,
                 },
             ],
@@ -66,14 +67,14 @@ def build_booking_confirmation(booking, *, title="✅ จองคิวสำ�
                     "weight": "bold",
                     "size": "xxl",
                     "align": "center",
-                    "color": "#1DB446",
+                    "color": BRAND_PRIMARY,
                 },
                 {
                     "type": "text",
                     "text": "หมายเลขคิวของท่าน",
                     "size": "xs",
                     "align": "center",
-                    "color": "#aaaaaa",
+                    "color": TEXT_SECONDARY,
                 },
                 {"type": "separator", "margin": "lg", "color": "#f0f0f0"},
                 _booking_detail_row("วันที่", _format_thai_date(booking.booking_date)),
@@ -90,7 +91,7 @@ def build_booking_confirmation(booking, *, title="✅ จองคิวสำ�
                     "text": "กรุณามาก่อนเวลานัด 10 นาที",
                     "size": "xs",
                     "align": "center",
-                    "color": "#aaaaaa",
+                    "color": TEXT_SECONDARY,
                     "wrap": True,
                 }
             ],
@@ -120,7 +121,7 @@ def build_booking_list(bookings):
                         "text": "ท่านสามารถจองคิวนัดหมายได้จากเมนูด้านล่างครับ",
                         "size": "xs",
                         "align": "center",
-                        "color": "#aaaaaa",
+                        "color": TEXT_SECONDARY,
                         "wrap": True,
                         "margin": "md",
                     },
@@ -168,7 +169,7 @@ def build_booking_list(bookings):
                                     f"{_format_time(booking.booking_time)} น."
                                 ),
                                 "size": "xs",
-                                "color": "#aaaaaa",
+                                "color": TEXT_SECONDARY,
                                 "align": "end",
                             },
                         ],
@@ -186,8 +187,8 @@ def build_booking_list(bookings):
             "type": "box",
             "layout": "vertical",
             "contents": [
-                {"type": "text", "text": "📅 คิวนัดหมายของคุณ", "weight": "bold", "size": "xl", "color": "#1DB446"},
-                {"type": "text", "text": f"{len(bookings)} รายการ", "size": "xs", "color": "#aaaaaa"},
+                {"type": "text", "text": "📅 คิวนัดหมายของคุณ", "weight": "bold", "size": "xl", "color": BRAND_PRIMARY},
+                {"type": "text", "text": f"{len(bookings)} รายการ", "size": "xs", "color": TEXT_SECONDARY},
             ],
         },
         "body": {"type": "box", "layout": "vertical", "contents": rows},
@@ -222,7 +223,7 @@ def build_request_status_list(requests):
                         "text": "คุณสามารถส่งข้อความหาเราเพื่อเริ่มเรื่องใหม่ได้เลยครับ",
                         "size": "xs",
                         "align": "center",
-                        "color": "#aaaaaa",
+                        "color": TEXT_SECONDARY,
                         "wrap": True,
                         "margin": "md"
                     }
@@ -240,13 +241,13 @@ def build_request_status_list(requests):
                 "text": "📋 คำร้องของคุณ",
                 "weight": "bold",
                 "size": "xl",
-                "color": "#1DB446"
+                "color": BRAND_PRIMARY
             },
             {
                 "type": "text",
                 "text": f"{len(requests)} รายการล่าสุด",
                 "size": "xs",
-                "color": "#aaaaaa"
+                "color": TEXT_SECONDARY
             }
         ]
     }
@@ -327,7 +328,7 @@ def build_request_status_list(requests):
                             "type": "text",
                             "text": created_date,
                             "size": "xs",
-                            "color": "#aaaaaa",
+                            "color": TEXT_SECONDARY,
                             "align": "end"
                         }
                     ]
