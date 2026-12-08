@@ -150,9 +150,11 @@ function QuickReplyChips({ quickReply }: { quickReply: unknown }) {
     >
       {items.map((it, i) => (
         <span key={i} style={chip}>
-          {isSafeImageUrl(it.imageUrl) ? (
+          {typeof it.imageUrl === 'string' && isSafeImageUrl(it.imageUrl) ? (
             // LINE draws the item's icon beside its label; an admin who omits
-            // it here approves a chip the citizen never sees.
+            // it here approves a chip the citizen never sees. The typeof guard
+            // keeps a non-string imageUrl out of the src attribute, since the
+            // payload is admin-supplied JSON cast to this type.
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={it.imageUrl}

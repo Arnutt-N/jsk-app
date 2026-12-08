@@ -83,4 +83,17 @@ describe('MessagePreview', () => {
     expect(screen.getByText('ดูคำร้อง')).toBeInTheDocument();
     expect(screen.queryByTestId('quick-reply-image')).not.toBeInTheDocument();
   });
+
+  it('ignores a non-string imageUrl from a malformed payload', () => {
+    // The payload is admin JSON cast to QuickReplyItem, so imageUrl is only a
+    // string by intent. new URL() would stringify 123 into a relative path.
+    const payload = {
+      text: 'เลือกเมนู',
+      quickReply: { items: [{ type: 'action', imageUrl: 123, action: { type: 'message', label: 'ดูคำร้อง' } }] },
+    };
+    render(<MessagePreview objectType="text_v2" payload={payload} />);
+
+    expect(screen.getByText('ดูคำร้อง')).toBeInTheDocument();
+    expect(screen.queryByTestId('quick-reply-image')).not.toBeInTheDocument();
+  });
 });
