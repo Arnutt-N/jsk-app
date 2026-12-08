@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 358 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 359 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-09 04:10 — claude_code (mypro / anthropic) — completed
+
+Closed the last two LINE audit items as merged PRs #401 (quick-reply icon in the preview) and #402 (Flex renderer now reads aspectRatio, box start/end padding and bubble body colour; strip_flex_body contract documented and pinned). Deleted the stale chore/handoff-20261130-0330 branch and two released agent worktrees plus their branches. main at 7f83dc1, CI and CD green.
+
+- Checkpoint: `.agents/state/checkpoints/handover-claude_code-20261209-0410.json`
+- Summary: `project-log-md/claude_code/session-summary-20261209-0410.md`
+
+---
 
 ### 2026-12-08 17:05 — claude_code (mypro / anthropic) — completed
 
