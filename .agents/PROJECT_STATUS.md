@@ -1,6 +1,6 @@
 # Project Status: SknApp
 
-> **Last Updated:** 2026-12-08 17:05 by Claude Code (Closed the 2026-11-30 LINE audit carry-over as merged PRs #397, #398, #399; main aa6eca0)
+> **Last Updated:** 2026-12-09 04:10 by Claude Code (Closed the final LINE audit items as PRs #401, #402; main 7f83dc1)
 
 ## Thai Summary
 **สถานะล่าสุด (2026-10-27)** — งานตรวจโค้ดรอบใหม่ Task 22 เสร็จ: เปิดประตูตรวจโค้ดหลังบ้าน (ruff) ใน CI แล้ว, PR #301 (draft) CI เขียวครบทุกด่าน; เหลืออีก 29 งาน เริ่มจาก Phase 0 (CI tasks 13, 14, 18, 24) — ดูรายละเอียดใน `project-log-md/pi/session-summary-20261027-1225.md`
@@ -126,6 +126,7 @@
 - [2026-07-20] PR #152 (P1.1b frontend page cleanup) merged to `main` (`6fb5aa9`), CI green, Vercel deployed (dark, flag off). Backend healthy on Koyeb (`/api/v1/health` OK). COOKIE_AUTH_MODE=dual prod rollout deferred to Backlog (user decision 2026-07-20) — next agent: see Backlog top item for exact flip steps.
 
 ## Recent Completions
+- [2026-12-09 04:10] Claude Code: Closed the last two LINE audit items. #401 6c76ffa rendered the quick-reply imageUrl icon in the admin preview (guarded by typeof + isSafeImageUrl after review proved new URL() stringifies non-strings); #402 7f83dc1 made LineFlexRenderer read image.aspectRatio, box.paddingStart/paddingEnd and bubble.styles.body.backgroundColor, and gave strip_flex_body a contract docstring plus 7 characterization tests. Two independent review rounds on #402, all findings fixed (one was a reproducible TypeError that crashed the whole preview). Housekeeping: deleted the stale 0330 branch local+remote after proving identical content on main, removed two released worktrees. Pre-existing flake found and NOT fixed: test_admin_bookings_claim.py concurrent resend fails intermittently on main with 'timestamp with time zone = integer'. main at 7f83dc1, CI and CD green. (Claude Code)
 - [2026-12-08 17:05] Claude Code: Closed the 2026-11-30 LINE audit carry-over. #397 fc52d87 applied the JSK brand palette (BRAND_PRIMARY #1D4FD7 6.7:1, TEXT_SECONDARY #4B5563 7.6:1) across citizen-facing Flex bubbles and the admin previews, replacing 22 literals; #398 f752ffc added two invariant tests pinning account-first lock order in password reset issuance (production code untouched, finding #10 was already closed by #391); #399 aa6eca0 kept TextMessageV2 substitutions, added the LINE imagemap width route, and dropped the hardcoded after-hours schedule. main at aa6eca0, CI and CD green. Fail-first evidence for every fix. (Claude Code)
 - [2026-11-30 07:38] Antigravity: Completed read-only audit of LINE reply messages (Flex, Carousel, Text, TextV2, Emoji, QuickReply) vs JSK App web Design System and LINE Messaging API features (Antigravity)
 - [2026-11-30 03:30] Antigravity: Merged PRs #389-#392 (20261129 review fixes) and PR #394 (underscore revision fix for verify_migration_revision.py); verified prod DB at 20261129_03_bk_rem, Vercel frontend, and Koyeb backend deploy + smoke check green (CD 46306200904, main (Antigravity)

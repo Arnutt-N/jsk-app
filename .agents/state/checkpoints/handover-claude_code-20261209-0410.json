@@ -1,0 +1,21 @@
+{
+  "handoff_version": "2.0",
+  "platform": "claude_code",
+  "agent": "claude_code",
+  "timestamp": "2026-12-09T04:10:00+07:00",
+  "branch": "main",
+  "head_commit": "7f83dc1",
+  "status": "completed",
+  "work_summary": "Closed the last two LINE audit items as merged PRs #401 (quick-reply icon in the preview) and #402 (Flex renderer now reads aspectRatio, box start/end padding and bubble body colour; strip_flex_body contract documented and pinned). Deleted the stale chore/handoff-20261130-0330 branch and two released agent worktrees plus their branches. main at 7f83dc1, CI and CD green.",
+  "priority_actions": [
+    "Decide whether to fix the pre-existing flake test_admin_bookings_claim.py::test_concurrent_resends_yield_exactly_one_success. It fails intermittently on main with 'operator does not exist: timestamp with time zone = integer' and a 500 in a five-thread concurrent resend. Evidence: CI runs 47966355294 and 48085635188 on main failed with the same assertion. Booking reminder concurrency is a data-integrity surface, so this deserves a tracked issue rather than a rerun.",
+    "Decide on the remaining audit items that were deliberately not shipped: LineFlexRenderer layout parity beyond field coverage (LINE's own renderer cannot be screenshotted, so pixel parity is unclaimed); box.background gradient (no backend producer exists); Sender / quote_token / mark_messages_as_read adoption (feature, no requirement yet); CSAT star-button primary/secondary bias (rating widget, not brand chrome).",
+    "Two harness-locked worktrees remain at .claude/worktrees/agent-a1a72cfd208b9e7dc and agent-ac2e0c041dd4f3a77 with their branches. They are locked by the harness (pid 8616 at the time of writing) and were deliberately left alone.",
+    "Older local branches backup-main-local and fix/viewer-read-only-policy still exist. No instruction to delete them; their content is on main."
+  ],
+  "context_for_next_agent": "main at 7f83dc1 (#400 9290acf, #401 6c76ffa, #402 7f83dc1). No open PRs. Two review rounds ran on #402 through an independent reviewer, whose findings were all accepted. What shipped: MessagePreview renders the quick-reply imageUrl icon guarded by typeof plus isSafeImageUrl; LineFlexRenderer parses aspectRatio into CSS aspect-ratio and rejects malformed values through parseAspectRatio(unknown), paints styles.body.backgroundColor, and honours paddingStart/paddingEnd; strip_flex_body keeps its hero-only behaviour with a contract docstring and seven characterization tests. What the reviewer proved and what to remember: isSafeImageUrl stringifies through new URL(), so a non-string value passed the guard until a typeof check was added, and any value that stringifies to a relative path (a bare number, /uploads/a.png, ' ') still returns https:, a pre-existing property of the image-message and Flex paths. Local backend tests that need PostgreSQL fail with 'Failed: PostgreSQL...' because no local DB is running; CI Backend Pytest is the authority. Verify Iron Rules - Secrets (2026-10-13) still holds.",
+  "session_summary": "project-log-md/claude_code/session-summary-20261209-0410.md",
+  "cross_platform_read": [],
+  "model": "mypro",
+  "provider": "anthropic"
+}
