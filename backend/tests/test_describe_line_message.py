@@ -12,6 +12,7 @@ from linebot.v3.messaging import (
     LocationMessage,
     StickerMessage,
     TextMessage,
+    TextMessageV2,
     VideoMessage,
 )
 
@@ -24,6 +25,13 @@ def test_text_message_maps_to_text():
     assert content == "สวัสดี"
     assert payload is None
 
+
+def test_text_v2_maps_to_text_with_its_real_text():
+    """V2 is not a TextMessage subclass; the fallback must not win."""
+    m_type, content, payload = describe_line_message(TextMessageV2(text="hi {star}"))
+    assert m_type == "text"
+    assert content == "hi {star}"
+    assert payload is None
 
 def test_image_message_stores_urls_in_payload():
     msg = ImageMessage(

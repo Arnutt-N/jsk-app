@@ -125,6 +125,27 @@ def _serialise(media: MediaFile) -> dict:
 @router.get("/public/files/{public_token}", dependencies=[Depends(_public_file_rate_limit)])
 async def get_public_file(public_token: str):
     """Serve a file publicly via its unique public token (no auth required)."""
+    media = await _load_public_media(public_token)
+    return _public_file_response(media)
+
+# LINE Imagemap fetches `{base_url}/{width}`; the seed sets base_url to this
+# public-file URL, so the width suffix must answer or the imagemap is dead.
+IMAGEMAP_WIDTHS = frozenset({240, 300, 460, 700, 1040})
+
+@router.get(
+    "/public/files/{public_token}/{width}",
+    dependencies=[Depends(_public_file_rate_limit)],
+)
+async def get_public_file_imagemap_width(public_token: str, width: int):
+    """Answer LINE's imagemap width request for an image already served here."""
+    if width not in IMAGEMAP_WIDTHS:
+        raise HTTPException(status_code=404, detail="Unsupported imagemap width")
+    media = await _load_public_media(public_token)
+    if media.mime_type not in ("image/jpeg", "image/png"):
+        raise HTTPException(status_code=404, detail="Imagemap source must be JPEG or PNG")
+    return _public_file_response(media)
+
+async def _load_public_media(public_token: str) -> MediaFile:
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(MediaFile).where(
@@ -133,25 +154,26 @@ async def get_public_file(public_token: str):
             )
         )
         media = result.scalar_one_or_none()
+    if not media:
+        raise HTTPException(status_code=404, detail="File not found or not public")
+    return media
 
-        if not media:
-            raise HTTPException(status_code=404, detail="File not found or not public")
-
-        return Response(
-            content=media.data,
-            media_type=media.mime_type,
-            headers={
-                # inline preview only for images we sniff-verified can't be
-                # HTML; everything else downloads (stored-XSS defense, M10)
-                "Content-Disposition": (
-                    f'inline; filename="{_safe_filename(media.filename)}"'
-                    if media.mime_type in ("image/jpeg", "image/png")
-                    else f'attachment; filename="{_safe_filename(media.filename)}"'
-                ),
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "public, max-age=86400",
-            },
-        )
+def _public_file_response(media: MediaFile) -> Response:
+    return Response(
+        content=media.data,
+        media_type=media.mime_type,
+        headers={
+            # inline preview only for images we sniff-verified can't be
+            # HTML; everything else downloads (stored-XSS defense, M10)
+            "Content-Disposition": (
+                f'inline; filename="{_safe_filename(media.filename)}"'
+                if media.mime_type in ("image/jpeg", "image/png")
+                else f'attachment; filename="{_safe_filename(media.filename)}"'
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=86400",
+        },
+    )
 
 
 # ===================================================================

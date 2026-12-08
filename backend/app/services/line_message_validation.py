@@ -16,6 +16,7 @@ from linebot.v3.messaging import (
     StickerMessage,
     TemplateMessage,
     TextMessage,
+    TextMessageV2,
     VideoMessage,
 )
 
@@ -91,7 +92,7 @@ def validate_line_message(message: Any) -> Message:
     if message is None or not isinstance(message, Message):
         raise BroadcastValidationError("Broadcast has no valid messages: unsupported or empty LINE message")
 
-    if isinstance(message, TextMessage):
+    if isinstance(message, (TextMessage, TextMessageV2)):
         validate_text_content(message.text)
     elif isinstance(message, ImageMessage):
         validate_https_url(message.original_content_url, field="original_url")

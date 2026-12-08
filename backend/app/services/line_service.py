@@ -21,6 +21,7 @@ from linebot.v3.messaging import (
     StickerMessage,
     TemplateMessage,
     TextMessage,
+    TextMessageV2,
     VideoMessage,
 )
 from linebot.v3.messaging.exceptions import ApiException
@@ -78,6 +79,10 @@ def describe_line_message(message) -> Tuple[str, str, Optional[dict]]:
     """Map a LINE SDK send-message object to a (message_type, content, payload)
     triple for the messages table, so the admin panel renders the real reply
     the customer received instead of a summary string."""
+    if isinstance(message, TextMessageV2):
+        # TextMessageV2 is not a TextMessage subclass; without this branch the
+        # fallback would label it "[TextMessageV2]" instead of its real text.
+        return "text", message.text, None
     if isinstance(message, TextMessage):
         return "text", message.text, None
     if isinstance(message, ImageMessage):

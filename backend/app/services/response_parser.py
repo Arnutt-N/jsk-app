@@ -22,6 +22,7 @@ from linebot.v3.messaging import (
     StickerMessage,
     TemplateMessage,
     TextMessage,
+    TextMessageV2,
     VideoMessage,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -194,9 +195,17 @@ def build_message_from_object(obj: ReplyObject) -> Optional[Any]:
                 longitude=float(payload.get("longitude", 0))
             )
 
-        elif obj.object_type in (ObjectType.TEXT, ObjectType.TEXT_V2):
-            # Text / Text v2 — both render as a TextMessage; text_v2's emoji /
-            # substitution features are handled by LINE from the same `text`.
+        elif obj.object_type == ObjectType.TEXT_V2:
+            # Text v2 keeps its `substitution` map so LINE renders emoji and
+            # replaced values; downgrading to TextMessage shipped literal {}.
+            payload_text = payload.get("text", "")
+            substitution = payload.get("substitution")
+            if isinstance(substitution, dict) and substitution:
+                message = TextMessageV2(text=payload_text, substitution=substitution)
+            else:
+                message = TextMessageV2(text=payload_text)
+
+        elif obj.object_type == ObjectType.TEXT:
             message = TextMessage(text=payload.get("text", ""))
 
         elif obj.object_type == ObjectType.TEMPLATE:
