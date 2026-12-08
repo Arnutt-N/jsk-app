@@ -65,6 +65,21 @@ def test_carousel_strips_every_column():
         assert "footer" not in column
 
 
+def test_carousel_drops_an_entry_that_is_not_a_bubble():
+    """LINE carousel contents are bubbles only; a stray entry is discarded."""
+    payload = {
+        "type": "carousel",
+        "contents": [
+            {"type": "text", "text": "not a bubble"},
+            {"type": "bubble", "hero": {"type": "image", "url": "https://cdn.example/a.jpg"}},
+        ],
+    }
+
+    stripped = strip_flex_body(payload)
+
+    assert [b["type"] for b in stripped["contents"]] == ["bubble"]
+
+
 def test_a_body_only_bubble_degrades_to_an_empty_bubble():
     """Accepted: the text reaches the citizen as the separate TextMessage."""
     stripped = strip_flex_body(

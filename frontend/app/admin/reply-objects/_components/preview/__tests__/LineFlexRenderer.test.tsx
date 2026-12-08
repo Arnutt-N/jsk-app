@@ -119,8 +119,7 @@ describe('LineFlexRenderer', () => {
     };
     render(<LineFlexRenderer container={bubble} />);
 
-    // 20:13 -> aspect-ratio: 20 / 13; the bubble hero must not reflow to the
-    // intrinsic image height LINE does not use.
+    // "20:13" becomes the CSS `aspect-ratio: 20 / 13` property.
     expect(screen.getByTestId('flex-image').style.aspectRatio).toBe('20 / 13');
   });
 
@@ -132,6 +131,18 @@ describe('LineFlexRenderer', () => {
     render(<LineFlexRenderer container={bubble} />);
     expect(screen.getByTestId('flex-image').style.aspectRatio).toBe('');
   });
+
+  it.each(['0:13', '13:0', '-1:2', '1.5:1', '20:13:1', ':13', '20:', 'a:b', ''])(
+    'treats aspectRatio %j as absent',
+    (ratio) => {
+      const bubble: FlexBubble = {
+        type: 'bubble',
+        hero: { type: 'image', url: 'https://cdn.example/hero.jpg', aspectRatio: ratio },
+      };
+      render(<LineFlexRenderer container={bubble} />);
+      expect(screen.getByTestId('flex-image').style.aspectRatio).toBe('');
+    },
+  );
 
   it('survives a non-string aspectRatio from an in-progress payload', () => {
     const bubble = {
@@ -172,5 +183,20 @@ describe('LineFlexRenderer', () => {
     const body = screen.getByTestId('flex-bubble-body');
     expect(body.style.background).toBe('rgb(238, 244, 255)');
     expect(body.style.backgroundColor).toBe('rgb(238, 244, 255)');
+  });
+
+  it.each([
+    ['a number', 123],
+    ['a blank string', '   '],
+    ['an object', { color: '#EEF4FF' }],
+  ])('ignores a bubble background that is %s', (_label, background) => {
+    const bubble = {
+      type: 'bubble',
+      styles: { body: { backgroundColor: background } },
+      body: { type: 'box', layout: 'vertical', contents: [{ type: 'text', text: 'plain' }] },
+    } as unknown as FlexBubble;
+    render(<LineFlexRenderer container={bubble} />);
+
+    expect(screen.getByTestId('flex-bubble-body').style.background).toBe('');
   });
 });

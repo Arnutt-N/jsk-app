@@ -233,7 +233,7 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** `styles.body.backgroundColor` is the only bubble style LINE honours today. */
+/** Reads only `styles.body.backgroundColor`; other bubble styles are ignored. */
 function bubbleBodyBackground(bubble: FlexBubble): string | undefined {
   const body = asRecord(asRecord(bubble.styles).body);
   const color = body.backgroundColor;
