@@ -92,8 +92,10 @@ function renderText(node: FlexText, key: string) {
   );
 }
 
-function parseAspectRatio(value: string | undefined): string | undefined {
-  if (!value) return undefined;
+function parseAspectRatio(value: unknown): string | undefined {
+  // Payloads arrive as untyped JSON while the author is still typing, so the
+  // declared `string` type is not a runtime guarantee.
+  if (typeof value !== 'string' || !value) return undefined;
   const match = /^(\d+)\s*:\s*(\d+)$/.exec(value.trim());
   if (!match) return undefined;
   const [, w, h] = match;

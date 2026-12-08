@@ -133,6 +133,16 @@ describe('LineFlexRenderer', () => {
     expect(screen.getByTestId('flex-image').style.aspectRatio).toBe('');
   });
 
+  it('survives a non-string aspectRatio from an in-progress payload', () => {
+    const bubble = {
+      type: 'bubble',
+      hero: { type: 'image', url: 'https://cdn.example/hero.jpg', aspectRatio: 20 },
+    } as unknown as FlexBubble;
+
+    expect(() => render(<LineFlexRenderer container={bubble} />)).not.toThrow();
+    expect(screen.getByTestId('flex-image').style.aspectRatio).toBe('');
+  });
+
   it('pads a box on the start and end sides when authored', () => {
     const bubble: FlexBubble = {
       type: 'bubble',

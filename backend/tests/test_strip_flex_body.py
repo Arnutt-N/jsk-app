@@ -38,8 +38,16 @@ def test_carousel_strips_every_column():
     payload = {
         "type": "carousel",
         "contents": [
-            {"type": "bubble", "hero": {"type": "image", "url": "https://cdn.example/a.jpg"},
-             "body": {"type": "box", "layout": "vertical", "contents": [{"type": "text", "text": "A"}]}},
+            {
+                "type": "bubble",
+                "header": {"type": "box", "layout": "vertical",
+                           "contents": [{"type": "text", "text": "H1"}]},
+                "hero": {"type": "image", "url": "https://cdn.example/a.jpg"},
+                "body": {"type": "box", "layout": "vertical",
+                         "contents": [{"type": "text", "text": "A"}]},
+                "footer": {"type": "box", "layout": "vertical",
+                           "contents": [{"type": "text", "text": "F1"}]},
+            },
             {"type": "bubble", "hero": {"type": "image", "url": "https://cdn.example/b.jpg"}},
         ],
     }
@@ -51,7 +59,10 @@ def test_carousel_strips_every_column():
         "https://cdn.example/a.jpg",
         "https://cdn.example/b.jpg",
     ]
-    assert all("body" not in b for b in stripped["contents"])
+    for column in stripped["contents"]:
+        assert "header" not in column
+        assert "body" not in column
+        assert "footer" not in column
 
 
 def test_a_body_only_bubble_degrades_to_an_empty_bubble():
