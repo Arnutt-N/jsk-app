@@ -2,7 +2,7 @@
 
 Runs 5 concurrent claimers per round, like the CI test, but without the
 TestClient/HTTP layer, and prints the Python type of every claim result.
-Targets the LOCAL docker Postgres only (explicit URL, never .env).
+Targets whatever DATABASE_URL points at; use the local docker Postgres.
 """
 import asyncio
 import os
@@ -10,13 +10,11 @@ import threading
 import uuid
 from datetime import time, timedelta
 
-os.environ["DATABASE_URL"] = (
-    "postgresql+asyncpg://postgres:password@127.0.0.1:5432/skn_app_db"
-)
-os.environ["REDIS_URL"] = "redis://127.0.0.1:6379/0"
-os.environ["SECRET_KEY"] = "probe-secret-key-0123456789abcdef0123456789"
-os.environ["ENVIRONMENT"] = "development"
-os.environ["ENCRYPTION_KEY"] = "zsi41Kqura0QA7xUGAtHnwoAnPP3IAddcu-cb2mfGCA="
+# Connection settings and keys come from the environment; never hardcode a
+# credential here. Export the same DATABASE_URL/REDIS_URL the backend uses.
+os.environ.setdefault("ENVIRONMENT", "development")
+if "DATABASE_URL" not in os.environ or "REDIS_URL" not in os.environ:
+    raise SystemExit("set DATABASE_URL and REDIS_URL before running this probe")
 
 from sqlalchemy import delete, select, update  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E402

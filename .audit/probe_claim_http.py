@@ -2,25 +2,24 @@
 
 Mirrors test_concurrent_resends_yield_exactly_one_success but wraps the claim
 and the execution call to print what Python value flows between them.
-Local docker Postgres only (explicit URL, never .env).
+Targets whatever DATABASE_URL points at; use the local docker Postgres.
 """
 import os
 import threading
 import uuid
 from datetime import time, timedelta
 
-os.environ["DATABASE_URL"] = (
-    "postgresql+asyncpg://postgres:password@127.0.0.1:5432/skn_app_db"
-)
-os.environ["REDIS_URL"] = "redis://127.0.0.1:6379/0"
-os.environ["SECRET_KEY"] = "probe-secret-key-0123456789abcdef0123456789"
-os.environ["ENVIRONMENT"] = "development"
-os.environ["ENCRYPTION_KEY"] = "zsi41Kqura0QA7xUGAtHnwoAnPP3IAddcu-cb2mfGCA="
-os.environ["LINE_CHANNEL_ACCESS_TOKEN"] = "probe-token"
-os.environ["LINE_CHANNEL_SECRET"] = "probe-secret"
-os.environ["LINE_LOGIN_CHANNEL_ID"] = "2000000000"
-os.environ["SERVER_BASE_URL"] = "http://localhost:8000"
-os.environ["ADMIN_URL"] = "http://localhost:3000"
+# Connection settings and keys come from the environment; never hardcode a
+# credential here. Export the same DATABASE_URL/REDIS_URL the backend uses.
+os.environ.setdefault("ENVIRONMENT", "development")
+if "DATABASE_URL" not in os.environ or "REDIS_URL" not in os.environ:
+    raise SystemExit("set DATABASE_URL and REDIS_URL before running this probe")
+# Settings-only placeholders so the app imports; none are real credentials.
+os.environ.setdefault("LINE_CHANNEL_ACCESS_TOKEN", "unused-by-this-probe")
+os.environ.setdefault("LINE_CHANNEL_SECRET", "unused-by-this-probe")
+os.environ.setdefault("LINE_LOGIN_CHANNEL_ID", "2000000000")
+os.environ.setdefault("SERVER_BASE_URL", "http://localhost:8000")
+os.environ.setdefault("ADMIN_URL", "http://localhost:3000")
 
 from datetime import datetime  # noqa: E402
 from unittest.mock import AsyncMock, patch  # noqa: E402
