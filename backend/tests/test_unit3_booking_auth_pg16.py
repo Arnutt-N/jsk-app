@@ -212,7 +212,8 @@ async def test_06_concurrent_first_saves_use_atomic_upsert_without_integrity_err
 
 
 @pytest.mark.asyncio
-async def test_06_precommit_barrier_omitted_toggles_and_redis_cluster_invalidation():
+@pytest.mark.parametrize("_attempt", range(30))
+async def test_06_precommit_barrier_omitted_toggles_and_redis_cluster_invalidation(_attempt):
     """#06: Uncommitted writes never leak; stale readers never overwrite; Redis invalidates Worker 2; omitted toggles stay put."""
     engine = _fresh_engine()
     Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
