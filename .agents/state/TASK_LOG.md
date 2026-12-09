@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 359 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 360 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-09 15:44 — claude_code (mypro / anthropic) — completed
+
+Investigated the intermittent staff-resend 500 (claim token arriving as an int), recorded it as a tracked issue with the CI evidence, and merged PR #404: the claim UPDATE no longer uses the ORM sync strategy and the token is type-checked before use. Local reproduction did not fire in 65 rounds on real PostgreSQL. main at 67ef4d8, CI and CD green.
+
+- Checkpoint: `.agents/state/checkpoints/handover-claude_code-20261209-1544.json`
+- Summary: `project-log-md/claude_code/session-summary-20261209-1544.md`
+
+---
 
 ### 2026-12-09 04:10 — claude_code (mypro / anthropic) — completed
 

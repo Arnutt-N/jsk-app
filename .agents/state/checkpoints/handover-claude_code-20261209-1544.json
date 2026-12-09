@@ -1,0 +1,21 @@
+{
+  "handoff_version": "2.0",
+  "platform": "claude_code",
+  "agent": "claude_code",
+  "timestamp": "2026-12-09T15:44:00+07:00",
+  "branch": "main",
+  "head_commit": "67ef4d8",
+  "status": "completed",
+  "work_summary": "Investigated the intermittent staff-resend 500 (claim token arriving as an int), recorded it as a tracked issue with the CI evidence, and merged PR #404: the claim UPDATE no longer uses the ORM sync strategy and the token is type-checked before use. Local reproduction did not fire in 65 rounds on real PostgreSQL. main at 67ef4d8, CI and CD green.",
+  "priority_actions": [
+    "Watch the next Backend Pytest flake of test_admin_bookings_claim.py::test_concurrent_resends_yield_exactly_one_success. PR #404 now raises ReminderClaimTokenError naming the offending type instead of failing later with 'timestamp with time zone = integer', so the next flake will say where the bad value came from. The issue .scratch/booking-reminder-claim-flake/issues/01-claim-token-arrives-as-int.md stays open until that evidence exists; do not close it on the mitigation alone.",
+    "Triage the sibling CI-only flake test_unit3_booking_auth_pg16.py::test_06_precommit_barrier_omitted_toggles_and_redis_cluster_invalidation (failed once on main in run 48085635188 with 'assert True is False'). Same class of concurrency timing issue, recorded in the same issue file; it was not investigated.",
+    "Decide on the deliberate non-ship items: pixel parity for the Flex preview (LINE's renderer cannot be screenshotted, so parity is unclaimed), box.background gradient (no backend producer), Sender / quote_token / mark_messages_as_read (no requirement), CSAT star-button styling (rating widget).",
+    "Two harness-locked worktrees remain at .claude/worktrees/agent-a1a72cfd208b9e7dc and agent-ac2e0c041dd4f3a77 with their branches; leave them while the harness holds them. Older local branches backup-main-local and fix/viewer-read-only-policy still exist, content already on main."
+  ],
+  "context_for_next_agent": "main at 67ef4d8 (#401 6c76ffa, #402 7f83dc1, #403 8abc27c, #404 67ef4d8). No open PRs. The flake evidence in short: CI logged '[parameters: (4, 4, CONFIRMED, datetime(...))]' for a query whose second bind should be the reminder lease timestamp, so the claim returned the booking id; asyncpg then errored with 'operator does not exist: timestamp with time zone = integer'. Compiling the comparison with the asyncpg dialect confirmed the cast follows the Python value's type (int gives ::INTEGER). The claim is the only producer on the path. Two local probes on docker postgres:16-alpine at schema 20261129_03_bk_rem did not reproduce in 65 rounds: 40 claim-only rounds (5 threads, barrier, NullPool) and 25 full HTTP rounds mirroring the CI test with TestClient and the same patches, logging the token type at both the claim and execute boundaries. The probes are .audit/probe_claim_token.py and .audit/probe_claim_http.py. PR #404 sets synchronize_session=False on the claim UPDATE (removes the ORM path that can append primary keys to RETURNING) and raises ReminderClaimTokenError for a non-datetime token (booking_service.py:77,760,765,771). Tests: tests/test_booking_claim_token_type.py. Verify Iron Rules - Secrets (2026-10-13) still holds.",
+  "session_summary": "project-log-md/claude_code/session-summary-20261209-1544.md",
+  "cross_platform_read": [],
+  "model": "mypro",
+  "provider": "anthropic"
+}
