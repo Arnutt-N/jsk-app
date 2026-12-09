@@ -7,6 +7,7 @@ holiday that day-of-week business hours cannot express — and keeping the engin
 free of I/O means those can all be pinned down by fast tests. The only part that
 touches the database is counting what is already booked.
 """
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from enum import Enum
@@ -34,6 +35,8 @@ from app.models.booking import Booking, BookingReminderChannel, BookingStatus
 from app.models.business_hours import FULL_DAY_CLOSE, BusinessHours
 from app.services.business_hours_service import BANGKOK_TZ
 from app.services.delivery_outcome import DeliveryOutcome, aggregate_outcomes
+
+logger = logging.getLogger(__name__)
 
 
 class BookingError(Exception):
@@ -70,6 +73,13 @@ class ReminderUnavailableError(BookingError):
 
 class ReminderLeaseLostError(BookingError):
     """Reminder claim lease was lost or cancelled while delivery was in flight."""
+
+class ReminderClaimTokenError(BookingError):
+    """The claim UPDATE returned something other than the lease timestamp.
+
+    Kept as an explicit failure: passing the wrong value onward produced an
+    invalid SQL cast (`timestamp with time zone = integer`) far from the cause.
+    """
 
 
 # Statuses that still occupy a seat. A cancelled booking frees its place;
@@ -745,10 +755,22 @@ async def claim_reminder_for_staff(
             reminder_failed_at=None,
         )
         .returning(Booking.reminder_claimed_at)
+        # The ORM sync strategy can add primary-key columns to RETURNING; no
+        # session object needs syncing here, so keep the result to one column.
+        .execution_options(synchronize_session=False)
     )
     token = result.scalar_one_or_none()
     if isawaitable(token):
         token = await token
+    if token is not None and not isinstance(token, datetime):
+        logger.error(
+            "Reminder claim returned %s instead of a datetime (value=%r)",
+            type(token).__name__,
+            token,
+        )
+        raise ReminderClaimTokenError(
+            f"reminder claim returned {type(token).__name__}, expected datetime"
+        )
     return token
 
 
