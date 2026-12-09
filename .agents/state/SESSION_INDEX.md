@@ -1,16 +1,16 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Cross-Platform Session Index (generated)
 
-> **Last generated**: 2026-12-09 15:44 (from newest checkpoint)
+> **Last generated**: 2026-12-09 19:38 (from newest checkpoint)
 
 ## Quick Stats
 
 | Metric | Value |
 |--------|-------|
-| Handoff checkpoints (active) | 360 |
-| Session summaries on disk | 474 |
+| Handoff checkpoints (active) | 361 |
+| Session summaries on disk | 475 |
 | Platforms | 12 (antigravity, claude_code, cline, codex, gemini_cli, kilo_code, kimi_code, muse_code, open_code, pi, qoder, zcode) |
-| Most recent | 2026-12-09 15:44 — claude_code |
+| Most recent | 2026-12-09 19:38 — claude_code |
 
 > Regenerate after any handoff: `node .agents/scripts/gen-handoff-views.cjs`
 
@@ -26,10 +26,11 @@
 | 2026-04-04 12:04 | completed | — | — | `handover-antigravity-20260404-1204.json` |
 | 2026-02-15 03:20 | completed | — | — | `handover-antigravity-20260215-0320.json` |
 
-## claude_code (202)
+## claude_code (203)
 
 | When | Status | Model | Provider | Checkpoint |
 |------|--------|-------|----------|------------|
+| 2026-12-09 19:38 | completed | mypro | anthropic | `handover-claude_code-20261209-1938.json` |
 | 2026-12-09 15:44 | completed | mypro | anthropic | `handover-claude_code-20261209-1544.json` |
 | 2026-12-09 04:10 | completed | mypro | anthropic | `handover-claude_code-20261209-0410.json` |
 | 2026-12-08 17:05 | completed | mypro | anthropic | `handover-claude_code-20261208-1705.json` |
@@ -49,8 +50,7 @@
 | 2026-11-23 20:56 | completed | — | — | `handover-claude_code-20261123-2056.json` |
 | 2026-11-23 20:23 | completed | — | — | `handover-claude_code-20261123-2023.json` |
 | 2026-11-23 17:41 | completed | — | — | `handover-claude_code-20261123-1741.json` |
-| 2026-11-23 17:08 | completed | — | — | `handover-claude_code-20261123-1708.json` |
-| … | | | | +182 older |
+| … | | | | +183 older |
 
 ## cline (16)
 

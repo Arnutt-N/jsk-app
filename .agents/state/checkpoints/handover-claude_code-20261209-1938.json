@@ -1,0 +1,21 @@
+{
+  "handoff_version": "2.0",
+  "platform": "claude_code",
+  "agent": "claude_code",
+  "timestamp": "2026-12-09T19:38:00+07:00",
+  "branch": "main",
+  "head_commit": "423bad8",
+  "status": "completed",
+  "work_summary": "Attempted to force both CI-only concurrency flakes (50 and 30 parametrized attempts in a throwaway PR) and reconciled the issue tracker: 13 tracked issues proved resolved against current main with file:line evidence. Then shipped performance candidate 4 as PR #407: the request-detail audit history now loads when its operations tab opens, edits mark it stale, and the E2E spec pins zero-before-one-after request counts. main at 423bad8, CI green.",
+  "priority_actions": [
+    "Watch the next Backend Pytest flake of test_admin_bookings_claim.py::test_concurrent_resends_yield_exactly_one_success; PR #404 now raises ReminderClaimTokenError naming the bad type. Reproduction was attempted and failed 145 times in total (65 local rounds, 80 CI attempts in the closed PR #406), so do not spend more time forcing it. Keep .scratch/booking-reminder-claim-flake/issues/01-claim-token-arrives-as-int.md open until a natural flake provides evidence.",
+    "Decide on performance candidates 2 and 3 from .scratch/handoff-analysis-20261122-1948/issues/09-performance-baseline.md. C1 shipped earlier (PR #351), C4 shipped in PR #407. C2 measured ~6 SQL statements per reminder with a lease conflict dropping a row from the batch. C3's verdict was inconclusive; do not invest without a new measurement design.",
+    "Decide on the deliberate non-ship items: pixel parity for the Flex preview (LINE's renderer cannot be screenshotted), box.background gradient (no backend producer), Sender / quote_token / mark_messages_as_read (no requirement), CSAT star-button styling (rating widget).",
+    "Two harness-locked worktrees remain at .claude/worktrees/agent-a1a72cfd208b9e7dc and agent-ac2e0c041dd4f3a77 with their branches; leave them while the harness holds them. Older local branches backup-main-local and fix/viewer-read-only-policy still exist, content already on main."
+  ],
+  "context_for_next_agent": "main at 423bad8 (#404 67ef4d8, #405 61a0322, #407 423bad8). No open PRs. Tracker state: every issue under .scratch/handoff-analysis-20261122-1948/issues and .scratch/pr349-review-20261123/issues is marked resolved with file:line evidence except the perf-baseline note, which records C1/C4 shipped and C2/C3 open. The audit-timeline E2E issue is resolved (PR #350). Only the booking-reminder flake stays in-progress. PR #407 specifics: frontend/app/admin/requests/[id]/page.tsx loads audit logs in an effect gated on activeTab === 'comments' with auditStaleRef/auditInFlightRef and auditLoadState ('idle'|'loading'|'ready'|'error'); edits call markAuditStale instead of an eager refetch; loading uses role=status, errors use role=alert with a retry Button. The E2E spec frontend/e2e/audit-timeline.spec.ts now has openTimelineTab which arms the response wait before clicking, and the first test asserts 0 audit requests before the tab opens and exactly 1 after. Do not reintroduce the eager fetch: the perf contract is pinned. Post-change latency was not measured; the request-count contract is the evidence. Verify Iron Rules - Secrets (2026-10-13) still holds.",
+  "session_summary": "project-log-md/claude_code/session-summary-20261209-1938.md",
+  "cross_platform_read": [],
+  "model": "mypro",
+  "provider": "anthropic"
+}
