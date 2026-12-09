@@ -245,7 +245,8 @@ async def test_failed_resend_burns_no_cooldown():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_resends_yield_exactly_one_success():
+@pytest.mark.parametrize("_attempt", range(12))
+async def test_concurrent_resends_yield_exactly_one_success(_attempt):
     engine = _fresh_engine()
     Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     booking_id, user_id, admin_id = await _seed(Session)
