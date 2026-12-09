@@ -27,7 +27,6 @@ async function openCaseDetail(
 ): Promise<Response | null> {
   const detailPath = `/admin/requests/${requestId}`
   const detailStatus = { value: 'no response' as number | string }
-  const auditStatus = { value: 'no response' as number | string }
 
   const detailResponse = page
     .waitForResponse(
@@ -43,20 +42,6 @@ async function openCaseDetail(
       },
       () => null,
     )
-  const auditResponse = page
-    .waitForResponse(
-      (r) =>
-        r.url().includes('/admin/audit/logs') &&
-        r.url().includes(`resource_id=${requestId}`),
-      { timeout: 15_000 },
-    )
-    .then(
-      (r) => {
-        auditStatus.value = r.status()
-        return r
-      },
-      () => null,
-    )
 
   // Playwright already traces retries (trace: 'on-first-retry'). Starting a
   // second recorder there throws and discards the runner's trace, so only own
@@ -67,15 +52,15 @@ async function openCaseDetail(
 
   try {
     await gotoAdmin(page, detailPath)
-    const [detailRes, auditRes] = await Promise.all([detailResponse, auditResponse])
+    const detailRes = await detailResponse
     expect(detailRes?.status(), 'GET /admin/requests/:id must not error').toBe(200)
     await expect(page.getByRole('tablist', { name: 'รายละเอียดคำร้อง' })).toBeVisible({
       timeout: 15_000,
     })
-    return auditRes
+    return detailRes
   } catch (error) {
     await testInfo.attach('case-detail-statuses', {
-      body: JSON.stringify({ detailStatus: detailStatus.value, auditStatus: auditStatus.value }),
+      body: JSON.stringify({ detailStatus: detailStatus.value }),
       contentType: 'application/json',
     })
     await testInfo.attach('case-detail-dom', {
@@ -87,12 +72,34 @@ async function openCaseDetail(
       await testInfo.attach('case-detail-failure-trace', { path: tracePath })
     }
     const reason = error instanceof Error ? error.message : String(error)
-    throw new Error(`detail status=${detailStatus.value} audit status=${auditStatus.value}: ${reason}`)
+    throw new Error(`detail status=${detailStatus.value}: ${reason}`)
   } finally {
     if (manualTrace && page.context().tracing) {
       await page.context().tracing.stop().catch(() => {})
     }
   }
+}
+
+/**
+ * The audit history now loads when the operations tab opens, so arm the wait
+ * before clicking and return the response the tab triggered.
+ */
+async function openTimelineTab(page: Page, requestId: number): Promise<Response | null> {
+  const auditResponse = page
+    .waitForResponse(
+      (r) =>
+        r.url().includes('/admin/audit/logs') &&
+        r.url().includes(`resource_id=${requestId}`),
+      { timeout: 15_000 },
+    )
+    .then(
+      (r) => r,
+      () => null,
+    )
+
+  await page.getByRole('tab', { name: /การดำเนินงาน/ }).click()
+  await expect(page.locator('#panel-comments')).toBeVisible({ timeout: 10_000 })
+  return auditResponse
 }
 
 test.describe('Request detail -- audit timeline', () => {
@@ -118,13 +125,21 @@ test.describe('Request detail -- audit timeline', () => {
   })
 
   test('comments tab renders the merged timeline without crashing', async ({ page }, testInfo) => {
+    let auditRequests = 0
+    page.on('request', (r) => {
+      if (r.url().includes('/admin/audit/logs')) auditRequests += 1
+    })
+
     const requestId = await createRequestFixture(page, caseName('AuditCase'))
-    const auditRes = await openCaseDetail(page, requestId, testInfo)
+    await openCaseDetail(page, requestId, testInfo)
 
+    // Perf contract from the 2026-11-23 baseline: the audit history must not
+    // load with the page; it loads when its tab opens.
+    expect(auditRequests, 'audit must not load before the operations tab opens').toBe(0)
+
+    const auditRes = await openTimelineTab(page, requestId)
     expect(auditRes?.status(), 'GET /admin/audit/logs must not error').toBe(200)
-
-    await page.getByRole('tab', { name: /การดำเนินงาน/ }).click()
-    await expect(page.locator('#panel-comments')).toBeVisible({ timeout: 10_000 })
+    expect(auditRequests, 'opening the tab loads the history once').toBe(1)
 
     // A fresh fixture has no history, so the empty state proves the merged
     // timeline mounted without breaking the tab. The mutation test below
@@ -143,8 +158,7 @@ test.describe('Request detail -- audit timeline', () => {
     const requestId = await createRequestFixture(page, caseName('AuditEdit'), {
       phone_number: '0899999999',
     })
-    const auditRes = await openCaseDetail(page, requestId, testInfo)
-    expect(auditRes?.status(), 'GET /admin/audit/logs must not error').toBe(200)
+    await openCaseDetail(page, requestId, testInfo)
 
     // Enter contact tab edit mode and flip the phone number.
     await page.getByRole('tab', { name: /ข้อมูลผู้ติดต่อ/ }).click()
@@ -159,8 +173,9 @@ test.describe('Request detail -- audit timeline', () => {
 
     // The audit entry must appear in the merged timeline. A phone edit is a
     // contact-tab field, so the scope badge reads "แก้ไขข้อมูลผู้ติดต่อ".
-    await page.getByRole('tab', { name: /การดำเนินงาน/ }).click()
-    await expect(page.locator('#panel-comments')).toBeVisible({ timeout: 10_000 })
+    // The edit marked the history stale, so opening the tab refetches it.
+    const auditRes = await openTimelineTab(page, requestId)
+    expect(auditRes?.status(), 'GET /admin/audit/logs must not error').toBe(200)
     await expect(page.getByText('แก้ไขข้อมูลผู้ติดต่อ').first()).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText('หมายเลขโทรศัพท์').first()).toBeVisible()
     await expect(page.getByText(flipped).first()).toBeVisible()

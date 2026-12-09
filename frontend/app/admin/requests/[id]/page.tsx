@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUndoableState } from '@/hooks/useUndoableState';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
@@ -283,6 +283,12 @@ export default function RequestDetailPage() {
     });
     const [comments, setComments] = useState<Comment[]>([]);
     const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+    // Audit history loads when the operations tab opens, not with the page:
+    // the measured baseline showed 9 requests per visit with the audit fetch
+    // arriving before anyone opened the tab.
+    const [auditLoadState, setAuditLoadState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+    const auditStaleRef = useRef(true);
+    const auditInFlightRef = useRef(false);
     const [loading, setLoading] = useState(true);
     const [detailLoadState, setDetailLoadState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading');
     const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -377,7 +383,10 @@ export default function RequestDetailPage() {
         }
     }, [API_BASE, params.id]);
 
-    const fetchAuditLogs = useCallback(async () => {
+    const loadAuditLogs = useCallback(async () => {
+        if (auditInFlightRef.current) return;
+        auditInFlightRef.current = true;
+        setAuditLoadState('loading');
         try {
             const res = await fetch(
                 `${API_BASE}/admin/audit/logs?resource_type=service_request&resource_id=${encodeURIComponent(String(params.id))}&action=edit_request_details&days=3650&limit=200`
@@ -385,11 +394,21 @@ export default function RequestDetailPage() {
             if (!res.ok) throw new Error('Failed to fetch audit logs');
             const data = await res.json();
             setAuditLogs(data.logs ?? []);
+            auditStaleRef.current = false;
+            setAuditLoadState('ready');
         } catch (err: unknown) {
             // Graceful degradation: timeline ยังแสดง comments ได้แม้ audit fetch ล้ม
             logger.error(getErrorMessage(err));
+            setAuditLoadState('error');
+        } finally {
+            auditInFlightRef.current = false;
         }
     }, [API_BASE, params.id]);
+
+    /** An edit invalidates the history; the tab re-reads it on its next open. */
+    const markAuditStale = useCallback(() => {
+        auditStaleRef.current = true;
+    }, []);
 
     // Timeline แท็บการดำเนินงาน = comments + ประวัติแก้ไขข้อมูล เรียงเวลา
     const mergedTimeline = useMemo(
@@ -399,11 +418,18 @@ export default function RequestDetailPage() {
 
     useEffect(() => {
         if (!params.id) return;
-        // Concurrent: these three are independent, so serialising them triples the wait.
+        // Detail and comments are independent; the audit history waits for its
+        // tab. Serialising the two eager reads would double the first paint.
         void (async () => {
-            await Promise.all([fetchDetail(), fetchComments(), fetchAuditLogs()]);
+            await Promise.all([fetchDetail(), fetchComments()]);
         })();
-    }, [fetchAuditLogs, fetchComments, fetchDetail, params.id]);
+    }, [fetchComments, fetchDetail, params.id]);
+
+    useEffect(() => {
+        if (activeTab !== 'comments') return;
+        if (!auditStaleRef.current) return;
+        void loadAuditLogs();
+    }, [activeTab, loadAuditLogs]);
 
     // --- Handlers ---
     // Stable reference so the calendar's dayCells useMemo doesn't invalidate every render.
@@ -526,7 +552,7 @@ export default function RequestDetailPage() {
                 await handleUpdateField(updates);
                 toast({ title: 'สำเร็จ', description: 'บันทึกรายละเอียดเรียบร้อย', variant: 'success' });
                 setDetailsEditMode(false);
-                void fetchAuditLogs(); // refresh ประวัติแก้ไขใน timeline
+                markAuditStale(); // the timeline re-reads on its next open
             } catch {
                 // Error already handled by handleUpdateField (toast shown);
                 // stay in edit mode so the user's changes aren't lost.
@@ -564,7 +590,7 @@ export default function RequestDetailPage() {
                 await handleUpdateField(updates);
                 toast({ title: 'สำเร็จ', description: 'บันทึกข้อมูลผู้ติดต่อเรียบร้อย', variant: 'success' });
                 setContactEditMode(false);
-                void fetchAuditLogs(); // refresh ประวัติแก้ไขใน timeline
+                markAuditStale(); // the timeline re-reads on its next open
             } catch {
                 // Error already handled by handleUpdateField (toast shown);
                 // stay in edit mode so the user's changes aren't lost.
@@ -1359,6 +1385,23 @@ export default function RequestDetailPage() {
                     {/* 3. การดำเนินงาน/ความเห็น */}
                     {activeTab === 'comments' && (
                         <div id="panel-comments" role="tabpanel" aria-labelledby="tab-comments" className="space-y-8">
+                            {auditLoadState === 'loading' && (
+                                <div role="status" aria-live="polite" className="text-xs text-text-tertiary pl-4">
+                                    กำลังโหลดประวัติการแก้ไข...
+                                </div>
+                            )}
+                            {auditLoadState === 'error' && (
+                                <div role="alert" className="flex items-center gap-3 text-xs text-danger pl-4">
+                                    <span>โหลดประวัติการแก้ไขไม่สำเร็จ</span>
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => { auditStaleRef.current = true; void loadAuditLogs(); }}
+                                    >
+                                        ลองใหม่
+                                    </Button>
+                                </div>
+                            )}
                             {/* Timeline History */}
                             <div className="relative pl-8 border-l-2 border-border-default space-y-8 ml-3">
                                 {mergedTimeline.length === 0 ? (
