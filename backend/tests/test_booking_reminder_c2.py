@@ -1,0 +1,160 @@
+"""Regression tests for C2 booking reminder query optimizations."""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, time, timedelta
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from sqlalchemy import delete, event, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.core.config import settings
+from app.models.booking import Booking, BookingReminderChannel, BookingStatus
+from app.models.user import User, UserRole
+from app.services import booking_notifications, booking_service
+from app.services.booking_service import (
+    CHANNEL_EMAIL,
+    CHANNEL_LINE,
+    BookingConfig,
+    ChannelSendPlan,
+    ReminderUnit,
+)
+from app.services.delivery_outcome import DeliveryOutcome
+from app.services.user_identity_service import populate_surrogate
+
+
+def _fresh_engine():
+    assert not settings.is_remote_database, "Refusing to run against a remote database"
+    return create_async_engine(str(settings.DATABASE_URL), poolclass=NullPool)
+
+
+def _config(*, email_enabled: bool, line_enabled: bool) -> BookingConfig:
+    return BookingConfig(
+        enabled=True,
+        service_types=("ปรึกษากฎหมาย",),
+        slot_minutes=30,
+        slot_capacity=3,
+        advance_days=14,
+        blackout_dates=frozenset(),
+        reminder_enabled=True,
+        reminder_lead_value=1,
+        reminder_lead_unit=ReminderUnit.DAY,
+        email_enabled=email_enabled,
+        line_enabled=line_enabled,
+    )
+
+
+async def _seed_booking(
+    Session,
+    *,
+    booking_date: date,
+    booking_time: time,
+    with_line: bool = True,
+    email: str | None = "citizen@example.test",
+):
+    marker = uuid.uuid4().hex[:10]
+    async with Session() as db:
+        user = User(
+            display_name=f"c2-{marker}",
+            role=UserRole.USER,
+            friend_status="ACTIVE",
+            is_active=True,
+        )
+        if with_line:
+            populate_surrogate(user, f"U{uuid.uuid4().hex}")
+        db.add(user)
+        await db.flush()
+        booking = Booking(
+            user_id=user.id,
+            service_type="ปรึกษากฎหมาย",
+            booking_date=booking_date,
+            booking_time=booking_time,
+            queue_number=f"C2-{marker}",
+            status=BookingStatus.CONFIRMED,
+            email=email,
+            idempotency_key=f"C2-{marker}",
+        )
+        db.add(booking)
+        await db.flush()
+        ids = (booking.id, user.id)
+        await db.commit()
+    return ids
+
+
+async def _cleanup(Session, booking_id: int, user_id: int) -> None:
+    async with Session() as db:
+        await db.execute(delete(Booking).where(Booking.id == booking_id))
+        await db.execute(delete(User).where(User.id == user_id))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_get_due_reminders_emits_sargable_date_bounds_across_midnight():
+    captured_sql: list[str] = []
+
+    class _FakeResult:
+        def scalars(self):
+            class _S:
+                def all(self):
+                    return []
+
+            return _S()
+
+    class _FakeDb:
+        async def execute(self, stmt):
+            captured_sql.append(str(stmt))
+            return _FakeResult()
+
+    window_start = datetime(2026, 12, 20, 23, 30)
+    window_end = datetime(2026, 12, 21, 0, 30)
+    await booking_service.get_due_reminders(
+        _FakeDb(), window_start=window_start, window_end=window_end
+    )
+    sql = captured_sql[0]
+    assert "bookings.booking_date >=" in sql
+    assert "bookings.booking_date <=" in sql
+
+
+@pytest.mark.asyncio
+async def test_get_due_reminders_includes_midnight_boundary_rows():
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    b1_id, u1_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 20), booking_time=time(23, 45)
+    )
+    b2_id, u2_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 21), booking_time=time(0, 15)
+    )
+    try:
+        async with Session() as db:
+            due = await booking_service.get_due_reminders(
+                db,
+                window_start=datetime(2026, 12, 20, 23, 30),
+                window_end=datetime(2026, 12, 21, 0, 30),
+            )
+            assert b1_id in due
+            assert b2_id in due
+    finally:
+        await _cleanup(Session, b1_id, u1_id)
+        await _cleanup(Session, b2_id, u2_id)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_claim_reminder_disables_orm_synchronize_session():
+    captured_options: list[dict] = []
+
+    class _FakeResult:
+        def scalar_one_or_none(self):
+            return None
+
+    class _FakeDb:
+        async def execute(self, stmt):
+            captured_options.append(dict(stmt.get_execution_options()))
+            return _FakeResult()
+
+    await booking_service.claim_reminder(_FakeDb(), booking_id=1)
+    assert captured_options[0].get("synchronize_session") is False

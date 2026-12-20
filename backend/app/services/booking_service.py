@@ -701,6 +701,8 @@ async def get_due_reminders(
                 - func.make_interval(0, 0, 0, 0, 0, 0, REMINDER_RETRY_DELAY_SECONDS),
             ),
             _lease_is_stale(),
+            Booking.booking_date >= window_start.date(),
+            Booking.booking_date <= window_end.date(),
             appointment_at > window_start,
             appointment_at <= window_end,
         )
@@ -794,6 +796,8 @@ async def claim_reminder(db: AsyncSession, booking_id: int) -> Optional[datetime
         )
         .values(reminder_claimed_at=func.now())
         .returning(Booking.reminder_claimed_at)
+        # Keep RETURNING to one column; no session object needs syncing here.
+        .execution_options(synchronize_session=False)
     )
     token = result.scalar_one_or_none()
     if isawaitable(token):
