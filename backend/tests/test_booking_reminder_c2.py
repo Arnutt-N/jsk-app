@@ -459,3 +459,31 @@ async def test_mixed_finalize_outcomes_keep_distinct_channel_semantics():
     finally:
         await _cleanup(Session, booking_id, user_id)
         await engine.dispose()
+
+
+def test_partial_due_active_index_matches_migration_spec():
+    import importlib.util
+    from pathlib import Path
+
+    idx = next(
+        (i for i in Booking.__table__.indexes if i.name == "ix_bookings_reminder_due_active"),
+        None,
+    )
+    assert idx is not None
+    assert [c.name for c in idx.columns] == ["booking_date", "booking_time"]
+    assert idx.unique is False
+
+    # Existing index must stay intact for test_booking_model.py and alembic parity.
+    assert any(i.name == "ix_bookings_reminder_due" for i in Booking.__table__.indexes)
+
+    mig_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "20261220_01_booking_reminder_due_partial_idx.py"
+    )
+    spec = importlib.util.spec_from_file_location("_bk_rem_idx_mig", mig_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.revision == "20261220_01_bk_rem_idx"
+    assert module.down_revision == "20261129_03_bk_rem"
