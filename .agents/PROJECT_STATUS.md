@@ -1,6 +1,6 @@
 # Project Status: SknApp
 
-> **Last Updated:** 2026-12-20 23:18 by Antigravity (Shipped C2 booking reminder query optimization PR #410, squash cb1a285 and deleted 2 stale)
+> **Last Updated:** 2026-12-20 23:42 by Antigravity (Measured and closed C3 broadcast scheduler NO CHANGE; all 4 performance candidates C1-C4 a)
 
 ## Thai Summary
 **สถานะล่าสุด (2026-10-27)** — งานตรวจโค้ดรอบใหม่ Task 22 เสร็จ: เปิดประตูตรวจโค้ดหลังบ้าน (ruff) ใน CI แล้ว, PR #301 (draft) CI เขียวครบทุกด่าน; เหลืออีก 29 งาน เริ่มจาก Phase 0 (CI tasks 13, 14, 18, 24) — ดูรายละเอียดใน `project-log-md/pi/session-summary-20261027-1225.md`
@@ -126,6 +126,7 @@
 - [2026-07-20] PR #152 (P1.1b frontend page cleanup) merged to `main` (`6fb5aa9`), CI green, Vercel deployed (dark, flag off). Backend healthy on Koyeb (`/api/v1/health` OK). COOKIE_AUTH_MODE=dual prod rollout deferred to Backlog (user decision 2026-07-20) — next agent: see Backlog top item for exact flip steps.
 
 ## Recent Completions
+- [2026-12-20 23:42] Antigravity: Measured and closed C3 broadcast scheduler (NO CHANGE); all 4 performance candidates C1-C4 are now closed. (Antigravity)
 - [2026-12-20 23:18] Antigravity: Shipped C2 booking reminder query optimization (PR #410, squash cb1a285) and deleted 2 stale local branches; prod migration 20261220_01_bk_rem_idx applied and CD green. (Antigravity)
 - [2026-12-20 20:01] Claude Code: State refresh only. PR #408 merged the previous handoff, moving main to 0f3b808 with CI, E2E, Encoding and CD green. No application code changed; the open backlog is unchanged. (Claude Code)
 - [2026-12-09 19:38] Claude Code: Forced both CI-only concurrency flakes with 80 parametrized attempts in a throwaway PR (#406, closed): no reproduction, total 145 attempts across local and CI — recorded as environment-triggered. Reconciled 13 .scratch issues as resolved against main with file:line evidence (F01-F09, pr349 01-04, audit-timeline E2E). Shipped perf candidate 4 as PR #407 423bad8: request-detail audit history loads on tab open, edits mark it stale, loading/error states added, and the E2E spec pins 0 audit requests before the tab opens and 1 after. CI green; Playwright log confirms the spec ran. (Claude Code)
