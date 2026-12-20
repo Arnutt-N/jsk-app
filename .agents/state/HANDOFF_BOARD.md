@@ -1,8 +1,8 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Handoff Board (generated)
 
-> **Last generated**: 2026-12-20 20:01 (from newest checkpoint)
-> 362 active handoffs, 12 platforms, 0 queued directed handoff(s).
+> **Last generated**: 2026-12-20 23:18 (from newest checkpoint)
+> 363 active handoffs, 12 platforms, 0 queued directed handoff(s).
 
 > Regenerate after any handoff: `node .agents/scripts/gen-handoff-views.cjs`
 
@@ -10,7 +10,7 @@
 
 | Platform | Status | Last active | Queued | Last task | Summary |
 |----------|--------|-------------|--------|-----------|---------|
-| antigravity | AVAILABLE | 2026-11-30 07:38 | 0 | Completed read-only audit of LINE reply messages (Flex, Carousel, Text, TextV2, Emoji, QuickReply) vs JSK App web Design | `project-log-md/antigravity/session-summary-20261130-0738.md` |
+| antigravity | AVAILABLE | 2026-12-20 23:18 | 0 | Shipped C2 booking reminder query optimization (PR #410, squash cb1a285) and deleted 2 stale local branches; prod migrat | `project-log-md/antigravity/session-summary-20261220-2318.md` |
 | claude_code | AVAILABLE | 2026-12-20 20:01 | 0 | State refresh only. PR #408 merged the previous handoff, so main moved from 423bad8 to 0f3b808 with CI, E2E, Encoding an | `project-log-md/claude_code/session-summary-20261220-2001.md` |
 | cline | AVAILABLE | 2026-09-27 20:08 | 0 | Merged PR 236 codebase-review-fix batch F1-F7: SQL-like escaping pagination bounds broadcast fan-out dedup LINE-ID log m | `project-log-md/cline/session-summary-20260927-2008.md` |
 | codex | AVAILABLE | 2026-11-25 14:59 | 0 | Codex read-only review of PR 355 and morning release: N01-N14 plus F01-F16, with ordered fixes and measurement checks | `project-log-md/codex/session-summary-20261125-1459.md` |
@@ -35,6 +35,7 @@ _None — no blocked checkpoints._
 
 | When | From → To | Task | Checkpoint |
 |------|-----------|------|------------|
+| 2026-12-20 23:18 | antigravity → all | Shipped C2 booking reminder query optimization (PR #410, squash cb1a285) and deleted 2 stale local branches; prod migration 20261220_01_bk_r | `handover-antigravity-20261220-2318.json` |
 | 2026-12-20 20:01 | claude_code → all | State refresh only. PR #408 merged the previous handoff, so main moved from 423bad8 to 0f3b808 with CI, E2E, Encoding and CD all green. No a | `handover-claude_code-20261220-2001.json` |
 | 2026-12-09 19:38 | claude_code → all | Attempted to force both CI-only concurrency flakes (50 and 30 parametrized attempts in a throwaway PR) and reconciled the issue tracker: 13  | `handover-claude_code-20261209-1938.json` |
 | 2026-12-09 15:44 | claude_code → all | Investigated the intermittent staff-resend 500 (claim token arriving as an int), recorded it as a tracked issue with the CI evidence, and me | `handover-claude_code-20261209-1544.json` |
@@ -44,4 +45,3 @@ _None — no blocked checkpoints._
 | 2026-11-30 03:30 | antigravity → all | Merged PRs #389-#392 (20261129 review fixes) and PR #394 (underscore revision fix for verify_migration_revision.py); verified prod DB at 202 | `handover-antigravity-20261130-0330.json` |
 | 2026-11-29 13:03 | claude_code → all | Closed all 25 findings from project-log-md/codex/jskapp-codebase-review-20261128.md across 4 merged PRs (#384 3d134a0, #385 4c1e174, #386 cb | `handover-claude_code-20261129-1303.json` |
 | 2026-11-28 17:57 | claude_code → all | Completed the full codex review backlog: N10, N06/N07, N04/N05/N13/N14, F01-F16 plus deferred follow-ups (F02/F03/F06 test gaps closed). 28  | `handover-claude_code-20261128-1757.json` |
-| 2026-11-25 14:59 | codex → all | Codex read-only review of PR 355 and morning release: N01-N14 plus F01-F16, with ordered fixes and measurement checks | `handover-codex-20261125-1459.json` |

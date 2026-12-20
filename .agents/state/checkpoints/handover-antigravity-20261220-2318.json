@@ -1,0 +1,21 @@
+{
+  "handoff_version": "2.0",
+  "platform": "antigravity",
+  "agent": "antigravity",
+  "timestamp": "2026-12-20T23:18:00+07:00",
+  "branch": "main",
+  "head_commit": "cb1a285",
+  "status": "completed",
+  "work_summary": "Shipped C2 booking reminder query optimization (PR #410, squash cb1a285) and deleted 2 stale local branches; prod migration 20261220_01_bk_rem_idx applied and CD green.",
+  "priority_actions": [
+    "Design clean measurement for C3 broadcast scheduler head-of-line delay before any code change.",
+    "Decide on deferred LINE items (CSAT star styling, Sender/quote_token/mark_messages_as_read, Flex box.background gradient).",
+    "Watch next natural CI flake of test_concurrent_resends_yield_exactly_one_success (do not force reproduction; ReminderClaimTokenError in place).",
+    "Leave 2 harness-locked worktrees (.claude/worktrees/agent-a1a72cfd208b9e7dc and agent-ac2e0c041dd4f3a77) until released."
+  ],
+  "context_for_next_agent": "main at cb1a285 (PR #410 merged, CI 50645957824 / Encoding 50645957869 / E2E 50645957856 / CD 50646362507 all green; prod DB migrated and verified at 20261220_01_bk_rem_idx; Koyeb backend deployed and smoke-checked). C2 summary: LINE-only 9.01 -> 7.01 SQL/row (901 -> 701 per 100 rows, -22.2%), Email+LINE 11.01 -> 7.01 SQL/row (1,101 -> 701 per 100 rows, -36.4%), SELECT users 1 -> 0 (conditional joinedload when line_enabled), finalize SELECT booking_reminder_channels 1 -> 0 (prior_channel_summaries from _run_claimed_channels), batch channel upserts 4 -> 2 (_upsert_channel_rows / _flush_channel_upserts keeping _upsert_channel_row fallback), claim_reminder synchronize_session=False, get_due_reminders sargable date bounds + partial index ix_bookings_reminder_due_active (keeping ix_bookings_reminder_due intact; Index Scan 0.306 ms, no Sort on 5,000 COMPLETED/SENT + 200 due rows). Measurement artifacts in .audit/perf-c2-20261220/. Deleted stale local branches backup-main-local and fix/viewer-read-only-policy. Remaining open items: C3 broadcast scheduler (needs new measurement design before code changes), LINE deliberate non-ship items (CSAT star styling, Sender/quote_token/mark_messages_as_read, Flex box.background gradient), booking reminder claim flake (natural CI watch only; ReminderClaimTokenError active), and 2 harness-locked worktrees (.claude/worktrees/agent-a1a72cfd208b9e7dc and agent-ac2e0c041dd4f3a77). Perf contract pinned by #407 (lazy audit timeline) must not be undone. Iron Rules - Secrets (2026-10-13): zero key material, tokens, secrets, passwords, or private IDs in chat, logs, or handoffs; verify by counts/presence only; stop and ask before using live secrets.",
+  "session_summary": "project-log-md/antigravity/session-summary-20261220-2318.md",
+  "cross_platform_read": [],
+  "model": "Gemini 3.1 Pro",
+  "provider": "google"
+}
