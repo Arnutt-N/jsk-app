@@ -1,4 +1,3 @@
-"""Regression tests for C2 booking reminder query optimizations."""
 from __future__ import annotations
 
 import uuid
