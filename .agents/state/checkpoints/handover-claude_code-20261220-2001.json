@@ -1,0 +1,21 @@
+{
+  "handoff_version": "2.0",
+  "platform": "claude_code",
+  "agent": "claude_code",
+  "timestamp": "2026-12-20T20:01:00+07:00",
+  "branch": "main",
+  "head_commit": "0f3b808",
+  "status": "completed",
+  "work_summary": "State refresh only. PR #408 merged the previous handoff, so main moved from 423bad8 to 0f3b808 with CI, E2E, Encoding and CD all green. No application code changed in this round and the open backlog is the same one recorded in handover-claude_code-20261209-1938.json.",
+  "priority_actions": [
+    "Watch the next natural Backend Pytest flake of test_admin_bookings_claim.py::test_concurrent_resends_yield_exactly_one_success; PR #404 raises ReminderClaimTokenError naming the bad type. 145 reproduction attempts failed (65 local, 80 CI in the closed PR #406), so do not force it again. Keep .scratch/booking-reminder-claim-flake/issues/01-claim-token-arrives-as-int.md open until a natural failure provides evidence.",
+    "Decide on performance candidates 2 and 3 from .scratch/handoff-analysis-20261122-1948/issues/09-performance-baseline.md. C1 shipped earlier (PR #351), C4 shipped in PR #407. C2 measured roughly 6 SQL statements per reminder with a lease conflict dropping a row from the batch; C3's verdict was inconclusive, so it needs a new measurement design before any change.",
+    "Decide on the deliberate non-ship items: pixel parity for the Flex preview (LINE's renderer cannot be screenshotted), box.background gradient (no backend producer), Sender / quote_token / mark_messages_as_read (no requirement), CSAT star-button styling (rating widget).",
+    "Two harness-locked worktrees remain at .claude/worktrees/agent-a1a72cfd208b9e7dc and agent-ac2e0c041dd4f3a77 with their branches; leave them while the harness holds them. Older local branches backup-main-local and fix/viewer-read-only-policy still exist, content already on main."
+  ],
+  "context_for_next_agent": "main at 0f3b808 (#407 423bad8, #408 0f3b808). No open PRs. Nothing changed in application code between 423bad8 and 0f3b808; #408 carried handoff state only. Read handover-claude_code-20261209-1938.json for the substance of the last working round: the flake evidence, the tracker reconciliation that marked 13 .scratch issues resolved with file:line evidence, and PR #407's lazy audit timeline. The perf contract pinned by #407 must not be undone: audit history loads when the operations tab opens, edits mark it stale, and the E2E spec asserts zero audit requests before the tab opens and exactly one after. Verify Iron Rules - Secrets (2026-10-13) still holds.",
+  "session_summary": "project-log-md/claude_code/session-summary-20261220-2001.md",
+  "cross_platform_read": [],
+  "model": "mypro",
+  "provider": "anthropic"
+}
