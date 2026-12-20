@@ -244,3 +244,112 @@ async def test_prepare_claimed_channels_skips_user_join_when_line_disabled():
     finally:
         await _cleanup(Session, booking_id, user_id)
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_execute_scheduled_reminder_skips_channel_select_in_finalize():
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    now = datetime(2026, 12, 20, 9, 0)
+    booking_id, user_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 20), booking_time=time(12, 0)
+    )
+    try:
+        with (
+            patch.object(booking_service, "local_now", return_value=now),
+            patch.object(
+                booking_notifications,
+                "send_line_channel",
+                new=AsyncMock(return_value=(DeliveryOutcome.SENT, None)),
+            ),
+        ):
+            async with Session() as db:
+                token = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token is not None
+
+                stmts, detach = _record_sql(engine)
+                try:
+                    res = await booking_service.execute_scheduled_reminder(
+                        db,
+                        booking_id=booking_id,
+                        token=token,
+                        config=_config(email_enabled=False, line_enabled=True),
+                    )
+                finally:
+                    detach()
+
+                assert res.overall_outcome is DeliveryOutcome.SENT
+                channel_selects = [
+                    s
+                    for s in stmts
+                    if s.startswith("select") and "from booking_reminder_channels" in s
+                ]
+                assert len(channel_selects) == 1, stmts
+    finally:
+        await _cleanup(Session, booking_id, user_id)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_finalize_preserves_other_channel_when_summaries_omitted():
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    now = datetime(2026, 12, 20, 9, 0)
+    booking_id, user_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 20), booking_time=time(12, 0)
+    )
+    prior_time = datetime(2026, 12, 20, 8, 0, tzinfo=booking_service.timezone.utc)
+    try:
+        with patch.object(booking_service, "local_now", return_value=now):
+            async with Session() as db:
+                db.add(
+                    BookingReminderChannel(
+                        booking_id=booking_id,
+                        channel=CHANNEL_EMAIL,
+                        outcome="SENT",
+                        delivered_at=prior_time,
+                    )
+                )
+                await db.commit()
+
+                token = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token is not None
+
+                plans = [
+                    ChannelSendPlan(
+                        channel=CHANNEL_LINE,
+                        recipient="U1",
+                        payload={"alt_text": "t", "contents": {}},
+                        attempt_id="k1",
+                    )
+                ]
+                won, _, _ = await booking_service._finalize_claimed_channels(
+                    db,
+                    booking_id=booking_id,
+                    token=token,
+                    plans=plans,
+                    fresh_results={CHANNEL_LINE: (DeliveryOutcome.SENT, None)},
+                    pre_resolved={},
+                    prior_sent_at={},
+                    prior_booking_sent_at=prior_time,
+                )
+                assert won is True
+                await db.commit()
+
+                row = (
+                    await db.execute(
+                        select(
+                            Booking.reminder_email_outcome,
+                            Booking.reminder_email_sent_at,
+                            Booking.reminder_line_outcome,
+                        ).where(Booking.id == booking_id)
+                    )
+                ).one()
+                assert row.reminder_email_outcome == "SENT"
+                assert row.reminder_email_sent_at == prior_time
+                assert row.reminder_line_outcome == "SENT"
+    finally:
+        await _cleanup(Session, booking_id, user_id)
+        await engine.dispose()

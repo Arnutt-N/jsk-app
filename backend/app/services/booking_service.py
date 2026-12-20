@@ -1143,18 +1143,23 @@ async def _finalize_claimed_channels(
     pre_resolved: dict[str, tuple[DeliveryOutcome, str | None]],
     prior_sent_at: dict[str, datetime | None],
     prior_booking_sent_at: datetime | None,
+    prior_channel_summaries: dict[str, tuple[str, datetime | None]] | None = None,
 ) -> tuple[bool, DeliveryOutcome, dict[str, DeliveryOutcome]]:
     """Persist per-channel results and update Booking summary scalars under the lease."""
     now = _utc_now()
-    locked_row = (
-        await db.execute(
-            select(Booking)
-            .options(selectinload(Booking.reminder_channels))
-            .where(Booking.id == booking_id, Booking.reminder_claimed_at == token)
-            .with_for_update(key_share=True)
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
+    touched_channels = set(pre_resolved) | set(fresh_results)
+    need_channel_reload = prior_channel_summaries is None and not (
+        CHANNEL_EMAIL in touched_channels and CHANNEL_LINE in touched_channels
+    )
+    lock_stmt = (
+        select(Booking)
+        .where(Booking.id == booking_id, Booking.reminder_claimed_at == token)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if need_channel_reload:
+        lock_stmt = lock_stmt.options(selectinload(Booking.reminder_channels))
+    locked_row = (await db.execute(lock_stmt)).scalar_one_or_none()
     if locked_row is None:
         return False, DeliveryOutcome.NOT_SENT, {}
 
@@ -1244,24 +1249,33 @@ async def _finalize_claimed_channels(
     else:
         latest_overall = DeliveryOutcome.NOT_SENT
 
-    existing_map = {ch.channel: ch for ch in (locked_row.reminder_channels or [])}
+    if prior_channel_summaries is not None:
+        fallback_summaries = prior_channel_summaries
+    elif need_channel_reload:
+        fallback_summaries = {
+            ch.channel: (ch.outcome, ch.delivered_at)
+            for ch in (locked_row.reminder_channels or [])
+        }
+    else:
+        fallback_summaries = {}
+
     email_outcome_str = (
         _outcome_label(channel_outcomes[CHANNEL_EMAIL])
         if CHANNEL_EMAIL in channel_outcomes
-        else (existing_map[CHANNEL_EMAIL].outcome if CHANNEL_EMAIL in existing_map else None)
+        else (fallback_summaries[CHANNEL_EMAIL][0] if CHANNEL_EMAIL in fallback_summaries else None)
     )
     line_outcome_str = (
         _outcome_label(channel_outcomes[CHANNEL_LINE])
         if CHANNEL_LINE in channel_outcomes
-        else (existing_map[CHANNEL_LINE].outcome if CHANNEL_LINE in existing_map else None)
+        else (fallback_summaries[CHANNEL_LINE][0] if CHANNEL_LINE in fallback_summaries else None)
     )
     email_sent_at = prior_sent_at.get(
         CHANNEL_EMAIL,
-        existing_map[CHANNEL_EMAIL].delivered_at if CHANNEL_EMAIL in existing_map else None,
+        fallback_summaries[CHANNEL_EMAIL][1] if CHANNEL_EMAIL in fallback_summaries else None,
     )
     line_sent_at = prior_sent_at.get(
         CHANNEL_LINE,
-        existing_map[CHANNEL_LINE].delivered_at if CHANNEL_LINE in existing_map else None,
+        fallback_summaries[CHANNEL_LINE][1] if CHANNEL_LINE in fallback_summaries else None,
     )
 
     fresh_outcomes = [val[0] for val in fresh_results.values()]
@@ -1352,6 +1366,10 @@ async def _run_claimed_channels(
         )
 
     prior_booking_sent_at = booking.reminder_sent_at
+    prior_channel_summaries = {
+        ch.channel: (ch.outcome, ch.delivered_at)
+        for ch in (booking.reminder_channels or [])
+    }
     # Commit snapshot & claim lease cleanly before network calls so zero DB TX stays open.
     await db.commit()
 
@@ -1380,6 +1398,7 @@ async def _run_claimed_channels(
         pre_resolved=pre_resolved,
         prior_sent_at=prior_sent_at,
         prior_booking_sent_at=prior_booking_sent_at,
+        prior_channel_summaries=prior_channel_summaries,
     )
     if not won:
         await db.rollback()
