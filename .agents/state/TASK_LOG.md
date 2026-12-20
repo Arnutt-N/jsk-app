@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 363 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 364 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-20 23:42 — antigravity (Gemini 3.1 Pro / google) — completed
+
+Measured and closed C3 broadcast scheduler (NO CHANGE); all 4 performance candidates C1-C4 are now closed.
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261220-2342.json`
+- Summary: `project-log-md/antigravity/session-summary-20261220-2342.md`
+
+---
 
 ### 2026-12-20 23:18 — antigravity (Gemini 3.1 Pro / google) — completed
 
