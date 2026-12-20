@@ -158,3 +158,89 @@ async def test_claim_reminder_disables_orm_synchronize_session():
 
     await booking_service.claim_reminder(_FakeDb(), booking_id=1)
     assert captured_options[0].get("synchronize_session") is False
+
+
+def _record_sql(engine):
+    statements: list[str] = []
+
+    def _listener(conn, cursor, statement, parameters, context, executemany):
+        statements.append(" ".join(statement.strip().lower().split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _listener)
+    return statements, lambda: event.remove(
+        engine.sync_engine, "before_cursor_execute", _listener
+    )
+
+
+@pytest.mark.asyncio
+async def test_prepare_claimed_channels_never_emits_separate_user_select():
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    now = datetime(2026, 12, 20, 9, 0)
+    booking_id, user_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 20), booking_time=time(12, 0)
+    )
+    try:
+        with patch.object(booking_service, "local_now", return_value=now):
+            async with Session() as db:
+                token = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token is not None
+
+                stmts, detach = _record_sql(engine)
+                try:
+                    booking, plans, _, _ = await booking_service._prepare_claimed_channels(
+                        db,
+                        booking_id=booking_id,
+                        token=token,
+                        config=_config(email_enabled=False, line_enabled=True),
+                        initiated_by_staff=False,
+                        confirm_uncertain=False,
+                    )
+                finally:
+                    detach()
+                await db.commit()
+
+                assert booking is not None
+                assert len(plans) == 1 and plans[0].channel == CHANNEL_LINE
+                assert not any("from users" in s for s in stmts), stmts
+    finally:
+        await _cleanup(Session, booking_id, user_id)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_prepare_claimed_channels_skips_user_join_when_line_disabled():
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    now = datetime(2026, 12, 20, 9, 0)
+    booking_id, user_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 20), booking_time=time(12, 0)
+    )
+    try:
+        with patch.object(booking_service, "local_now", return_value=now):
+            async with Session() as db:
+                token = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token is not None
+
+                stmts, detach = _record_sql(engine)
+                try:
+                    booking, plans, _, _ = await booking_service._prepare_claimed_channels(
+                        db,
+                        booking_id=booking_id,
+                        token=token,
+                        config=_config(email_enabled=True, line_enabled=False),
+                        initiated_by_staff=False,
+                        confirm_uncertain=False,
+                    )
+                finally:
+                    detach()
+                await db.commit()
+
+                assert booking is not None
+                assert len(plans) == 1 and plans[0].channel == CHANNEL_EMAIL
+                assert not any("users" in s for s in stmts), stmts
+    finally:
+        await _cleanup(Session, booking_id, user_id)
+        await engine.dispose()

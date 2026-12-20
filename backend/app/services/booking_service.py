@@ -29,7 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.models.booking import Booking, BookingReminderChannel, BookingStatus
 from app.models.business_hours import FULL_DAY_CLOSE, BusinessHours
@@ -891,13 +891,14 @@ async def _prepare_claimed_channels(
         resolve_line_push_target,
     )
 
+    load_options = [selectinload(Booking.reminder_channels)]
+    if getattr(config, "line_enabled", False):
+        load_options.append(joinedload(Booking.user))
+
     appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
     stmt = (
         select(Booking)
-        .options(
-            selectinload(Booking.user),
-            selectinload(Booking.reminder_channels),
-        )
+        .options(*load_options)
         .where(
             Booking.id == booking_id,
             Booking.reminder_claimed_at == token,
