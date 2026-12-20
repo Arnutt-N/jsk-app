@@ -353,3 +353,109 @@ async def test_finalize_preserves_other_channel_when_summaries_omitted():
     finally:
         await _cleanup(Session, booking_id, user_id)
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_email_and_line_reminder_batches_channel_upserts_to_seven_sql():
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    now = datetime(2026, 12, 20, 9, 0)
+    booking_id, user_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 20), booking_time=time(12, 0)
+    )
+    try:
+        with (
+            patch.object(booking_service, "local_now", return_value=now),
+            patch.object(
+                booking_notifications,
+                "send_email_channel",
+                new=AsyncMock(return_value=(DeliveryOutcome.SENT, None)),
+            ),
+            patch.object(
+                booking_notifications,
+                "send_line_channel",
+                new=AsyncMock(return_value=(DeliveryOutcome.SENT, None)),
+            ),
+        ):
+            async with Session() as db:
+                stmts, detach = _record_sql(engine)
+                try:
+                    token = await booking_service.claim_reminder(db, booking_id)
+                    await db.commit()
+                    assert token is not None
+                    res = await booking_service.execute_scheduled_reminder(
+                        db,
+                        booking_id=booking_id,
+                        token=token,
+                        config=_config(email_enabled=True, line_enabled=True),
+                    )
+                finally:
+                    detach()
+
+                assert res.overall_outcome is DeliveryOutcome.SENT
+                upserts = [
+                    s
+                    for s in stmts
+                    if s.startswith("insert into booking_reminder_channels")
+                ]
+                assert len(upserts) == 2, stmts
+                assert len(stmts) == 7, stmts
+    finally:
+        await _cleanup(Session, booking_id, user_id)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_mixed_finalize_outcomes_keep_distinct_channel_semantics():
+    engine = _fresh_engine()
+    Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    now = datetime(2026, 12, 20, 9, 0)
+    booking_id, user_id = await _seed_booking(
+        Session, booking_date=date(2026, 12, 20), booking_time=time(12, 0)
+    )
+    try:
+        with (
+            patch.object(booking_service, "local_now", return_value=now),
+            patch.object(
+                booking_notifications,
+                "send_email_channel",
+                new=AsyncMock(return_value=(DeliveryOutcome.SENT, None)),
+            ),
+            patch.object(
+                booking_notifications,
+                "send_line_channel",
+                new=AsyncMock(return_value=(DeliveryOutcome.UNKNOWN, "timeout")),
+            ),
+        ):
+            async with Session() as db:
+                token = await booking_service.claim_reminder(db, booking_id)
+                await db.commit()
+                assert token is not None
+                res = await booking_service.execute_scheduled_reminder(
+                    db,
+                    booking_id=booking_id,
+                    token=token,
+                    config=_config(email_enabled=True, line_enabled=True),
+                )
+                assert res.channel_outcomes == {
+                    CHANNEL_EMAIL: DeliveryOutcome.SENT,
+                    CHANNEL_LINE: DeliveryOutcome.UNKNOWN,
+                }
+                rows = (
+                    await db.execute(
+                        select(BookingReminderChannel).where(
+                            BookingReminderChannel.booking_id == booking_id
+                        )
+                    )
+                ).scalars().all()
+                by_ch = {r.channel: r for r in rows}
+                assert by_ch[CHANNEL_EMAIL].outcome == "SENT"
+                assert by_ch[CHANNEL_EMAIL].delivered_at is not None
+                assert by_ch[CHANNEL_EMAIL].attempt_id is None
+                assert by_ch[CHANNEL_LINE].outcome == "UNKNOWN"
+                assert by_ch[CHANNEL_LINE].delivered_at is None
+                assert by_ch[CHANNEL_LINE].attempt_id is not None
+                assert by_ch[CHANNEL_LINE].last_error == "timeout"
+    finally:
+        await _cleanup(Session, booking_id, user_id)
+        await engine.dispose()
