@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 361 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 362 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-20 20:01 — claude_code (mypro / anthropic) — completed
+
+State refresh only. PR #408 merged the previous handoff, so main moved from 423bad8 to 0f3b808 with CI, E2E, Encoding and CD all green. No application code changed in this round and the open backlog is the same one recorded in handover-claude_code-20261209-1938.json.
+
+- Checkpoint: `.agents/state/checkpoints/handover-claude_code-20261220-2001.json`
+- Summary: `project-log-md/claude_code/session-summary-20261220-2001.md`
+
+---
 
 ### 2026-12-09 19:38 — claude_code (mypro / anthropic) — completed
 
