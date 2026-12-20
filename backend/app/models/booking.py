@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     Time,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -101,6 +102,14 @@ class Booking(Base):
             "status",
             "reminder_sent_at",
             "booking_date",
+        ),
+        Index(
+            "ix_bookings_reminder_due_active",
+            "booking_date",
+            "booking_time",
+            postgresql_where=text(
+                "status = 'CONFIRMED' AND (reminder_sent_at IS NULL OR reminder_line_outcome = 'UNKNOWN')"
+            ),
         ),
     )
 

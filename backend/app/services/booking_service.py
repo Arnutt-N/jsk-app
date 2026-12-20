@@ -29,7 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.models.booking import Booking, BookingReminderChannel, BookingStatus
 from app.models.business_hours import FULL_DAY_CLOSE, BusinessHours
@@ -701,6 +701,8 @@ async def get_due_reminders(
                 - func.make_interval(0, 0, 0, 0, 0, 0, REMINDER_RETRY_DELAY_SECONDS),
             ),
             _lease_is_stale(),
+            Booking.booking_date >= window_start.date(),
+            Booking.booking_date <= window_end.date(),
             appointment_at > window_start,
             appointment_at <= window_end,
         )
@@ -794,6 +796,8 @@ async def claim_reminder(db: AsyncSession, booking_id: int) -> Optional[datetime
         )
         .values(reminder_claimed_at=func.now())
         .returning(Booking.reminder_claimed_at)
+        # Keep RETURNING to one column; no session object needs syncing here.
+        .execution_options(synchronize_session=False)
     )
     token = result.scalar_one_or_none()
     if isawaitable(token):
@@ -815,6 +819,33 @@ async def clear_reminder_claim(
     )
 
 
+def _build_channel_insert_values(
+    *,
+    booking_id: int,
+    channel: str,
+    outcome: str,
+    attempt_id: str | None = None,
+    first_submitted_at: datetime | None = None,
+    recipient_encrypted: str | None = None,
+    payload_snapshot: dict[str, Any] | None = None,
+    delivered_at: datetime | None = None,
+    last_attempted_at: datetime | None = None,
+    last_error: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "booking_id": booking_id,
+        "channel": channel,
+        "outcome": outcome,
+        "attempt_id": attempt_id,
+        "first_submitted_at": first_submitted_at,
+        "recipient_encrypted": recipient_encrypted,
+        "payload_snapshot": payload_snapshot,
+        "delivered_at": delivered_at,
+        "last_attempted_at": last_attempted_at,
+        "last_error": last_error[:255] if last_error else None,
+    }
+
+
 async def _upsert_channel_row(
     db: AsyncSession,
     *,
@@ -831,18 +862,18 @@ async def _upsert_channel_row(
     update_delivered_at: bool = False,
     update_snapshot_fields: bool = False,
 ) -> None:
-    insert_values: dict[str, Any] = {
-        "booking_id": booking_id,
-        "channel": channel,
-        "outcome": outcome,
-        "attempt_id": attempt_id,
-        "first_submitted_at": first_submitted_at,
-        "recipient_encrypted": recipient_encrypted,
-        "payload_snapshot": payload_snapshot,
-        "delivered_at": delivered_at,
-        "last_attempted_at": last_attempted_at,
-        "last_error": last_error[:255] if last_error else None,
-    }
+    insert_values = _build_channel_insert_values(
+        booking_id=booking_id,
+        channel=channel,
+        outcome=outcome,
+        attempt_id=attempt_id,
+        first_submitted_at=first_submitted_at,
+        recipient_encrypted=recipient_encrypted,
+        payload_snapshot=payload_snapshot,
+        delivered_at=delivered_at,
+        last_attempted_at=last_attempted_at,
+        last_error=last_error,
+    )
     update_set: dict[str, Any] = {
         "outcome": outcome,
         "last_error": last_error[:255] if last_error else None,
@@ -866,6 +897,71 @@ async def _upsert_channel_row(
     await db.execute(stmt)
 
 
+async def _upsert_channel_rows(
+    db: AsyncSession,
+    rows: Sequence[dict[str, Any]],
+    *,
+    update_delivered_at: bool,
+    update_snapshot_fields: bool,
+    update_last_attempted_at: bool,
+) -> None:
+    stmt = pg_insert(BookingReminderChannel).values(list(rows))
+    update_set: dict[str, Any] = {
+        "outcome": stmt.excluded.outcome,
+        "last_error": stmt.excluded.last_error,
+        "updated_at": func.now(),
+    }
+    if update_last_attempted_at:
+        update_set["last_attempted_at"] = stmt.excluded.last_attempted_at
+    if update_delivered_at:
+        update_set["delivered_at"] = stmt.excluded.delivered_at
+    if update_snapshot_fields:
+        update_set["attempt_id"] = stmt.excluded.attempt_id
+        update_set["first_submitted_at"] = stmt.excluded.first_submitted_at
+        update_set["recipient_encrypted"] = stmt.excluded.recipient_encrypted
+        update_set["payload_snapshot"] = stmt.excluded.payload_snapshot
+    stmt = stmt.on_conflict_do_update(
+        constraint="uq_booking_reminder_channels_booking_channel",
+        set_=update_set,
+    )
+    await db.execute(stmt)
+
+
+async def _flush_channel_upserts(
+    db: AsyncSession, pending: Sequence[dict[str, Any]]
+) -> None:
+    groups: dict[tuple[bool, bool, bool], list[dict[str, Any]]] = {}
+    for spec in pending:
+        key = (
+            bool(spec.get("update_snapshot_fields", False)),
+            bool(spec.get("update_delivered_at", False)),
+            spec.get("last_attempted_at") is not None,
+        )
+        groups.setdefault(key, []).append(spec)
+
+    for (update_snapshot, update_delivered, update_attempted), specs in groups.items():
+        if len(specs) == 1:
+            await _upsert_channel_row(db, **specs[0])
+            continue
+        rows = [
+            _build_channel_insert_values(
+                **{
+                    k: v
+                    for k, v in spec.items()
+                    if k not in ("update_snapshot_fields", "update_delivered_at")
+                }
+            )
+            for spec in specs
+        ]
+        await _upsert_channel_rows(
+            db,
+            rows,
+            update_delivered_at=update_delivered,
+            update_snapshot_fields=update_snapshot,
+            update_last_attempted_at=update_attempted,
+        )
+
+
 async def _prepare_claimed_channels(
     db: AsyncSession,
     *,
@@ -887,13 +983,14 @@ async def _prepare_claimed_channels(
         resolve_line_push_target,
     )
 
+    load_options = [selectinload(Booking.reminder_channels)]
+    if getattr(config, "line_enabled", False):
+        load_options.append(joinedload(Booking.user))
+
     appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
     stmt = (
         select(Booking)
-        .options(
-            selectinload(Booking.user),
-            selectinload(Booking.reminder_channels),
-        )
+        .options(*load_options)
         .where(
             Booking.id == booking_id,
             Booking.reminder_claimed_at == token,
@@ -910,6 +1007,7 @@ async def _prepare_claimed_channels(
     now = _utc_now()
     existing_by_channel = {ch.channel: ch for ch in (booking.reminder_channels or [])}
     plans: list[ChannelSendPlan] = []
+    pending_upserts: list[dict[str, Any]] = []
     pre_resolved: dict[str, tuple[DeliveryOutcome, str | None]] = {}
     channel_sent_at: dict[str, datetime | None] = {}
 
@@ -944,17 +1042,18 @@ async def _prepare_claimed_channels(
                     subject, body = build_reminder_email(booking)
                     payload = {"subject": subject, "body": body}
                     enc_email = _encrypt_target(target_email)
-                    await _upsert_channel_row(
-                        db,
-                        booking_id=booking_id,
-                        channel=CHANNEL_EMAIL,
-                        outcome="UNKNOWN",
-                        attempt_id=None,
-                        first_submitted_at=now,
-                        recipient_encrypted=enc_email,
-                        payload_snapshot=payload,
-                        last_attempted_at=now,
-                        update_snapshot_fields=True,
+                    pending_upserts.append(
+                        dict(
+                            booking_id=booking_id,
+                            channel=CHANNEL_EMAIL,
+                            outcome="UNKNOWN",
+                            attempt_id=None,
+                            first_submitted_at=now,
+                            recipient_encrypted=enc_email,
+                            payload_snapshot=payload,
+                            last_attempted_at=now,
+                            update_snapshot_fields=True,
+                        )
                     )
                     plans.append(
                         ChannelSendPlan(
@@ -968,17 +1067,18 @@ async def _prepare_claimed_channels(
             subject, body = build_reminder_email(booking)
             payload = {"subject": subject, "body": body}
             enc_email = _encrypt_target(booking.email)
-            await _upsert_channel_row(
-                db,
-                booking_id=booking_id,
-                channel=CHANNEL_EMAIL,
-                outcome="UNKNOWN",
-                attempt_id=None,
-                first_submitted_at=now,
-                recipient_encrypted=enc_email,
-                payload_snapshot=payload,
-                last_attempted_at=now,
-                update_snapshot_fields=True,
+            pending_upserts.append(
+                dict(
+                    booking_id=booking_id,
+                    channel=CHANNEL_EMAIL,
+                    outcome="UNKNOWN",
+                    attempt_id=None,
+                    first_submitted_at=now,
+                    recipient_encrypted=enc_email,
+                    payload_snapshot=payload,
+                    last_attempted_at=now,
+                    update_snapshot_fields=True,
+                )
             )
             plans.append(
                 ChannelSendPlan(
@@ -1014,31 +1114,33 @@ async def _prepare_claimed_channels(
                 if not raw_line_id and existing_line.recipient_encrypted:
                     raw_line_id = _decrypt_target(existing_line.recipient_encrypted)
                 if not raw_line_id:
-                    await _upsert_channel_row(
-                        db,
-                        booking_id=booking_id,
-                        channel=CHANNEL_LINE,
-                        outcome="NOT_SENT",
-                        last_attempted_at=now,
-                        last_error="no_line_identity",
-                        update_snapshot_fields=True,
+                    pending_upserts.append(
+                        dict(
+                            booking_id=booking_id,
+                            channel=CHANNEL_LINE,
+                            outcome="NOT_SENT",
+                            last_attempted_at=now,
+                            last_error="no_line_identity",
+                            update_snapshot_fields=True,
+                        )
                     )
                     pre_resolved[CHANNEL_LINE] = (DeliveryOutcome.NOT_SENT, "no_line_identity")
                 else:
                     new_attempt = str(uuid4())
                     payload = build_line_reminder_snapshot(booking)
                     enc_line = _encrypt_target(raw_line_id)
-                    await _upsert_channel_row(
-                        db,
-                        booking_id=booking_id,
-                        channel=CHANNEL_LINE,
-                        outcome="UNKNOWN",
-                        attempt_id=new_attempt,
-                        first_submitted_at=now,
-                        recipient_encrypted=enc_line,
-                        payload_snapshot=payload,
-                        last_attempted_at=now,
-                        update_snapshot_fields=True,
+                    pending_upserts.append(
+                        dict(
+                            booking_id=booking_id,
+                            channel=CHANNEL_LINE,
+                            outcome="UNKNOWN",
+                            attempt_id=new_attempt,
+                            first_submitted_at=now,
+                            recipient_encrypted=enc_line,
+                            payload_snapshot=payload,
+                            last_attempted_at=now,
+                            update_snapshot_fields=True,
+                        )
                     )
                     plans.append(
                         ChannelSendPlan(
@@ -1060,24 +1162,26 @@ async def _prepare_claimed_channels(
                     else build_line_reminder_snapshot(booking)
                 )
                 if not frozen_line:
-                    await _upsert_channel_row(
-                        db,
-                        booking_id=booking_id,
-                        channel=CHANNEL_LINE,
-                        outcome="NOT_SENT",
-                        last_attempted_at=now,
-                        last_error="no_line_identity",
-                        update_snapshot_fields=True,
+                    pending_upserts.append(
+                        dict(
+                            booking_id=booking_id,
+                            channel=CHANNEL_LINE,
+                            outcome="NOT_SENT",
+                            last_attempted_at=now,
+                            last_error="no_line_identity",
+                            update_snapshot_fields=True,
+                        )
                     )
                     pre_resolved[CHANNEL_LINE] = (DeliveryOutcome.NOT_SENT, "no_line_identity")
                 else:
-                    await _upsert_channel_row(
-                        db,
-                        booking_id=booking_id,
-                        channel=CHANNEL_LINE,
-                        outcome="UNKNOWN",
-                        last_attempted_at=now,
-                        update_snapshot_fields=False,
+                    pending_upserts.append(
+                        dict(
+                            booking_id=booking_id,
+                            channel=CHANNEL_LINE,
+                            outcome="UNKNOWN",
+                            last_attempted_at=now,
+                            update_snapshot_fields=False,
+                        )
                     )
                     plans.append(
                         ChannelSendPlan(
@@ -1090,31 +1194,33 @@ async def _prepare_claimed_channels(
         else:
             raw_line_id = await resolve_line_push_target(db, booking.user)
             if not raw_line_id:
-                await _upsert_channel_row(
-                    db,
-                    booking_id=booking_id,
-                    channel=CHANNEL_LINE,
-                    outcome="NOT_SENT",
-                    last_attempted_at=now,
-                    last_error="no_line_identity",
-                    update_snapshot_fields=True,
+                pending_upserts.append(
+                    dict(
+                        booking_id=booking_id,
+                        channel=CHANNEL_LINE,
+                        outcome="NOT_SENT",
+                        last_attempted_at=now,
+                        last_error="no_line_identity",
+                        update_snapshot_fields=True,
+                    )
                 )
                 pre_resolved[CHANNEL_LINE] = (DeliveryOutcome.NOT_SENT, "no_line_identity")
             else:
                 new_attempt = str(uuid4())
                 payload = build_line_reminder_snapshot(booking)
                 enc_line = _encrypt_target(raw_line_id)
-                await _upsert_channel_row(
-                    db,
-                    booking_id=booking_id,
-                    channel=CHANNEL_LINE,
-                    outcome="UNKNOWN",
-                    attempt_id=new_attempt,
-                    first_submitted_at=now,
-                    recipient_encrypted=enc_line,
-                    payload_snapshot=payload,
-                    last_attempted_at=now,
-                    update_snapshot_fields=True,
+                pending_upserts.append(
+                    dict(
+                        booking_id=booking_id,
+                        channel=CHANNEL_LINE,
+                        outcome="UNKNOWN",
+                        attempt_id=new_attempt,
+                        first_submitted_at=now,
+                        recipient_encrypted=enc_line,
+                        payload_snapshot=payload,
+                        last_attempted_at=now,
+                        update_snapshot_fields=True,
+                    )
                 )
                 plans.append(
                     ChannelSendPlan(
@@ -1124,6 +1230,9 @@ async def _prepare_claimed_channels(
                         attempt_id=new_attempt,
                     )
                 )
+
+    if pending_upserts:
+        await _flush_channel_upserts(db, pending_upserts)
 
     return booking, plans, pre_resolved, channel_sent_at
 
@@ -1138,66 +1247,77 @@ async def _finalize_claimed_channels(
     pre_resolved: dict[str, tuple[DeliveryOutcome, str | None]],
     prior_sent_at: dict[str, datetime | None],
     prior_booking_sent_at: datetime | None,
+    prior_channel_summaries: dict[str, tuple[str, datetime | None]] | None = None,
 ) -> tuple[bool, DeliveryOutcome, dict[str, DeliveryOutcome]]:
     """Persist per-channel results and update Booking summary scalars under the lease."""
     now = _utc_now()
-    locked_row = (
-        await db.execute(
-            select(Booking)
-            .options(selectinload(Booking.reminder_channels))
-            .where(Booking.id == booking_id, Booking.reminder_claimed_at == token)
-            .with_for_update(key_share=True)
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
+    touched_channels = set(pre_resolved) | set(fresh_results)
+    need_channel_reload = prior_channel_summaries is None and not (
+        CHANNEL_EMAIL in touched_channels and CHANNEL_LINE in touched_channels
+    )
+    lock_stmt = (
+        select(Booking)
+        .where(Booking.id == booking_id, Booking.reminder_claimed_at == token)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if need_channel_reload:
+        lock_stmt = lock_stmt.options(selectinload(Booking.reminder_channels))
+    locked_row = (await db.execute(lock_stmt)).scalar_one_or_none()
     if locked_row is None:
         return False, DeliveryOutcome.NOT_SENT, {}
 
     plan_by_ch = {plan.channel: plan for plan in plans}
+    pending_upserts: list[dict[str, Any]] = []
     for ch, (outcome, err) in fresh_results.items():
         plan = plan_by_ch[ch]
         label = _outcome_label(outcome)
         if outcome is DeliveryOutcome.SENT:
-            await _upsert_channel_row(
-                db,
-                booking_id=booking_id,
-                channel=ch,
-                outcome="SENT",
-                attempt_id=None,
-                first_submitted_at=plan_by_ch[ch].attempt_id and now or None,
-                recipient_encrypted=_encrypt_target(plan.recipient),
-                payload_snapshot=plan.payload,
-                delivered_at=now,
-                last_attempted_at=now,
-                last_error=None,
-                update_delivered_at=True,
-                update_snapshot_fields=True,
+            pending_upserts.append(
+                dict(
+                    booking_id=booking_id,
+                    channel=ch,
+                    outcome="SENT",
+                    attempt_id=None,
+                    first_submitted_at=plan_by_ch[ch].attempt_id and now or None,
+                    recipient_encrypted=_encrypt_target(plan.recipient),
+                    payload_snapshot=plan.payload,
+                    delivered_at=now,
+                    last_attempted_at=now,
+                    last_error=None,
+                    update_delivered_at=True,
+                    update_snapshot_fields=True,
+                )
             )
             prior_sent_at[ch] = now
         elif outcome is DeliveryOutcome.UNKNOWN:
-            await _upsert_channel_row(
-                db,
-                booking_id=booking_id,
-                channel=ch,
-                outcome="UNKNOWN",
-                last_attempted_at=now,
-                last_error=err,
-                update_snapshot_fields=False,
+            pending_upserts.append(
+                dict(
+                    booking_id=booking_id,
+                    channel=ch,
+                    outcome="UNKNOWN",
+                    last_attempted_at=now,
+                    last_error=err,
+                    update_snapshot_fields=False,
+                )
             )
         else:
-            await _upsert_channel_row(
-                db,
-                booking_id=booking_id,
-                channel=ch,
-                outcome=label,
-                attempt_id=None,
-                first_submitted_at=None,
-                recipient_encrypted=None,
-                payload_snapshot=None,
-                last_attempted_at=now,
-                last_error=err,
-                update_snapshot_fields=True,
+            pending_upserts.append(
+                dict(
+                    booking_id=booking_id,
+                    channel=ch,
+                    outcome=label,
+                    attempt_id=None,
+                    first_submitted_at=None,
+                    recipient_encrypted=None,
+                    payload_snapshot=None,
+                    last_attempted_at=now,
+                    last_error=err,
+                    update_snapshot_fields=True,
+                )
             )
+    if pending_upserts:
+        await _flush_channel_upserts(db, pending_upserts)
 
     combined_raw: dict[str, tuple[DeliveryOutcome, str | None]] = {}
     for ch, val in pre_resolved.items():
@@ -1239,24 +1359,33 @@ async def _finalize_claimed_channels(
     else:
         latest_overall = DeliveryOutcome.NOT_SENT
 
-    existing_map = {ch.channel: ch for ch in (locked_row.reminder_channels or [])}
+    if prior_channel_summaries is not None:
+        fallback_summaries = prior_channel_summaries
+    elif need_channel_reload:
+        fallback_summaries = {
+            ch.channel: (ch.outcome, ch.delivered_at)
+            for ch in (locked_row.reminder_channels or [])
+        }
+    else:
+        fallback_summaries = {}
+
     email_outcome_str = (
         _outcome_label(channel_outcomes[CHANNEL_EMAIL])
         if CHANNEL_EMAIL in channel_outcomes
-        else (existing_map[CHANNEL_EMAIL].outcome if CHANNEL_EMAIL in existing_map else None)
+        else (fallback_summaries[CHANNEL_EMAIL][0] if CHANNEL_EMAIL in fallback_summaries else None)
     )
     line_outcome_str = (
         _outcome_label(channel_outcomes[CHANNEL_LINE])
         if CHANNEL_LINE in channel_outcomes
-        else (existing_map[CHANNEL_LINE].outcome if CHANNEL_LINE in existing_map else None)
+        else (fallback_summaries[CHANNEL_LINE][0] if CHANNEL_LINE in fallback_summaries else None)
     )
     email_sent_at = prior_sent_at.get(
         CHANNEL_EMAIL,
-        existing_map[CHANNEL_EMAIL].delivered_at if CHANNEL_EMAIL in existing_map else None,
+        fallback_summaries[CHANNEL_EMAIL][1] if CHANNEL_EMAIL in fallback_summaries else None,
     )
     line_sent_at = prior_sent_at.get(
         CHANNEL_LINE,
-        existing_map[CHANNEL_LINE].delivered_at if CHANNEL_LINE in existing_map else None,
+        fallback_summaries[CHANNEL_LINE][1] if CHANNEL_LINE in fallback_summaries else None,
     )
 
     fresh_outcomes = [val[0] for val in fresh_results.values()]
@@ -1347,6 +1476,10 @@ async def _run_claimed_channels(
         )
 
     prior_booking_sent_at = booking.reminder_sent_at
+    prior_channel_summaries = {
+        ch.channel: (ch.outcome, ch.delivered_at)
+        for ch in (booking.reminder_channels or [])
+    }
     # Commit snapshot & claim lease cleanly before network calls so zero DB TX stays open.
     await db.commit()
 
@@ -1375,6 +1508,7 @@ async def _run_claimed_channels(
         pre_resolved=pre_resolved,
         prior_sent_at=prior_sent_at,
         prior_booking_sent_at=prior_booking_sent_at,
+        prior_channel_summaries=prior_channel_summaries,
     )
     if not won:
         await db.rollback()
