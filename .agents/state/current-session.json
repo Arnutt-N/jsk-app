@@ -1,15 +1,164 @@
 {
-  "last_updated": "2026-12-20T20:01:00+07:00",
-  "platform": "claude_code",
-  "current_task": "State refresh only: PR #408 merged the previous handoff, so main moved to 0f3b808 with CI, E2E, Encoding and CD green. No application code changed; the open backlog is unchanged from the 2026-12-09 round.",
+  "last_updated": "2026-12-20T23:18:00+07:00",
+  "platform": "antigravity",
+  "current_task": "Shipped C2 booking reminder query optimization (PR #410, squash cb1a285) and deleted 2 stale local branches; prod migration 20261220_01_bk_rem_idx applied and CD green.",
   "plan_status": "completed",
   "next_steps": [
-    "Watch the next natural Backend Pytest flake of test_admin_bookings_claim.py::test_concurrent_resends_yield_exactly_one_success; PR #404 raises ReminderClaimTokenError naming the type. 145 reproduction attempts failed — do not force it again.",
-    "Decide on performance candidates 2 and 3 from .scratch/handoff-analysis-20261122-1948/issues/09-performance-baseline.md; C1 and C4 are shipped, C3's baseline was inconclusive.",
-    "Decide on deliberate non-ship items: pixel parity, box.background gradient, Sender/quote_token/mark_messages_as_read, CSAT star-button styling.",
-    "Two harness-locked worktrees remain (agent-a1a72cfd208b9e7dc, agent-ac2e0c041dd4f3a77); older local branches backup-main-local and fix/viewer-read-only-policy still exist with content on main."
+    "Design clean measurement for C3 broadcast scheduler head-of-line delay before any code change.",
+    "Decide on deferred LINE items (CSAT star styling, Sender/quote_token/mark_messages_as_read, Flex box.background gradient).",
+    "Watch next natural CI flake of test_concurrent_resends_yield_exactly_one_success (do not force reproduction; ReminderClaimTokenError in place).",
+    "Leave 2 harness-locked worktrees (.claude/worktrees/agent-a1a72cfd208b9e7dc and agent-ac2e0c041dd4f3a77) until released."
   ],
   "handoff_history": [
+    {
+      "timestamp": "2026-12-20T23:18:00+07:00",
+      "platform": "antigravity",
+      "branch": "chore/handoff-20261220-2317",
+      "head": "cb1a285",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-12-20T20:01:00+07:00",
+      "platform": "claude_code",
+      "branch": "main",
+      "head": "0f3b808",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-12-09T19:38:00+07:00",
+      "platform": "claude_code",
+      "branch": "main",
+      "head": "423bad8",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-12-09T15:44:00+07:00",
+      "platform": "claude_code",
+      "branch": "main",
+      "head": "67ef4d8",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-12-09T04:10:00+07:00",
+      "platform": "claude_code",
+      "branch": "main",
+      "head": "7f83dc1",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-12-08T17:05:00+07:00",
+      "platform": "claude_code",
+      "branch": "main",
+      "head": "aa6eca0",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-30T07:38:00+07:00",
+      "platform": "antigravity",
+      "branch": "chore/handoff-20261130-0739",
+      "head": "deee8a4",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-30T03:30:00+07:00",
+      "platform": "antigravity",
+      "branch": "chore/handoff-20261130-0330",
+      "head": "0d41543",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-29T13:03:00+07:00",
+      "platform": "claude_code",
+      "branch": "main",
+      "head": "97effe4",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-28T17:57:00+07:00",
+      "platform": "claude_code",
+      "branch": "fix/viewer-read-only-policy",
+      "head": "d697d71",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-25T14:59:00+07:00",
+      "platform": "codex",
+      "branch": "feat/viewer-superadmin-role-gates",
+      "head": "4bee915",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-25T14:12:00+07:00",
+      "platform": "claude_code",
+      "branch": "feat/viewer-superadmin-role-gates",
+      "head": "4bee915",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-25T10:38:00+07:00",
+      "platform": "claude_code",
+      "branch": "docs/handoff-state-20261125-2",
+      "head": "0ca6ca4",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-25T08:45:00+07:00",
+      "platform": "claude_code",
+      "branch": "docs/handoff-state-20261125",
+      "head": "da705ff",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-25T01:55:00+07:00",
+      "platform": "claude_code",
+      "branch": "docs/release-summary-20261125",
+      "head": "97c2f17",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-25T00:22:00+07:00",
+      "platform": "claude_code",
+      "branch": "fix/f01-f09-release-hardening",
+      "head": "af6b320",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-25T00:13:00+07:00",
+      "platform": "claude_code",
+      "branch": "fix/f01-f09-release-hardening",
+      "head": "af6b320",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-24T13:13:00+07:00",
+      "platform": "claude_code",
+      "branch": "fix/f01-f09-release-hardening",
+      "head": "af6b320",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-24T11:50:00+07:00",
+      "platform": "claude_code",
+      "branch": "fix/f01-f09-release-hardening",
+      "head": "af6b320",
+      "status": "completed"
+    },
+    {
+      "timestamp": "2026-11-24T00:23:00+07:00",
+      "platform": "claude_code",
+      "branch": "fix/f01-f09-release-hardening",
+      "head": "af6b320",
+      "status": "completed"
+    }
+  ],
+  "handoff_history_archive": [
+    {
+      "timestamp": "2026-12-20T23:18:00+07:00",
+      "platform": "antigravity",
+      "branch": "chore/handoff-20261220-2317",
+      "head": "cb1a285",
+      "status": "completed"
+    },
     {
       "timestamp": "2026-12-20T20:01:00+07:00",
       "platform": "claude_code",
@@ -184,148 +333,6 @@
       "branch": "fix/f01-f09-release-hardening",
       "head": "116d375",
       "status": "completed"
-    }
-  ],
-  "handoff_history_archive": [
-    {
-      "timestamp": "2026-11-30T07:38:00+07:00",
-      "platform": "antigravity",
-      "branch": "chore/handoff-20261130-0739",
-      "head": "deee8a4",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-30T03:30:00+07:00",
-      "platform": "antigravity",
-      "branch": "chore/handoff-20261130-0330",
-      "head": "0d41543",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-29T13:03:00+07:00",
-      "platform": "claude_code",
-      "branch": "main",
-      "head": "97effe4",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-28T17:57:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/viewer-read-only-policy",
-      "head": "d697d71",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-25T14:59:00+07:00",
-      "platform": "codex",
-      "branch": "feat/viewer-superadmin-role-gates",
-      "head": "4bee915",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-25T14:12:00+07:00",
-      "platform": "claude_code",
-      "branch": "feat/viewer-superadmin-role-gates",
-      "head": "4bee915",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-25T10:38:00+07:00",
-      "platform": "claude_code",
-      "branch": "docs/handoff-state-20261125-2",
-      "head": "0ca6ca4",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-25T08:45:00+07:00",
-      "platform": "claude_code",
-      "branch": "docs/handoff-state-20261125",
-      "head": "da705ff",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-25T01:55:00+07:00",
-      "platform": "claude_code",
-      "branch": "docs/release-summary-20261125",
-      "head": "97c2f17",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-25T00:22:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-25T00:13:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-24T13:13:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-24T11:50:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-24T00:23:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-23T23:14:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-23T22:38:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-23T20:56:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-23T20:23:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-23T17:41:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "af6b320",
-      "status": "completed"
-    },
-    {
-      "timestamp": "2026-11-23T17:08:00+07:00",
-      "platform": "claude_code",
-      "branch": "fix/f01-f09-release-hardening",
-      "head": "116d375",
-      "status": "completed"
     },
     {
       "timestamp": "2026-11-23T14:06:00+07:00",
@@ -357,6 +364,6 @@
     ],
     "key_insights": "Handoff system redesigned to single-source-of-truth (checkpoints) + generated views (TASK_LOG/SESSION_INDEX via gen-handoff-views.cjs). Use handoff-new.cjs to create handoffs. Stop hook enforces it. Do NOT hand-edit the generated files."
   },
-  "model": "mypro",
-  "provider": "anthropic"
+  "model": "Gemini 3.1 Pro",
+  "provider": "google"
 }

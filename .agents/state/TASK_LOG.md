@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 362 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 363 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-20 23:18 — antigravity (Gemini 3.1 Pro / google) — completed
+
+Shipped C2 booking reminder query optimization (PR #410, squash cb1a285) and deleted 2 stale local branches; prod migration 20261220_01_bk_rem_idx applied and CD green.
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261220-2318.json`
+- Summary: `project-log-md/antigravity/session-summary-20261220-2318.md`
+
+---
 
 ### 2026-12-20 20:01 — claude_code (mypro / anthropic) — completed
 
