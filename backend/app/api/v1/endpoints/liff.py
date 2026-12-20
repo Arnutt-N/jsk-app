@@ -31,6 +31,7 @@ from app.schemas.debt_mediation_liff import (
 from app.schemas.service_request_liff import ServiceRequestCreate, ServiceRequestResponse
 from app.services.friend_service import friend_service
 from app.services.user_identity_service import resolve_by_line_id
+from app.utils.bounded_upload import read_bounded_upload
 from app.utils.mime_sniff import sniff_mime
 
 logger = logging.getLogger(__name__)
@@ -198,14 +199,9 @@ async def upload_liff_media(
             detail=f"ประเภทไฟล์ไม่รองรับ ({mime}) เฉพาะ JPEG, PNG, PDF เท่านั้น",
         )
 
-    # Reject on the multipart header BEFORE buffering the body (the
-    # post-read check stays as a backstop for missing/lying headers).
-    if file.size is not None and file.size > _LIFF_MEDIA_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="ไฟล์มีขนาดใหญ่เกินไป (สูงสุด 10MB)")
-
-    content = await file.read()
-    if len(content) > _LIFF_MEDIA_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="ไฟล์มีขนาดใหญ่เกินไป (สูงสุด 10MB)")
+    content = await read_bounded_upload(
+        file, _LIFF_MEDIA_MAX_BYTES, detail="ไฟล์มีขนาดใหญ่เกินไป (สูงสุด 10MB)"
+    )
 
     # Magic bytes decide the stored mime — the multipart Content-Type above
     # is a cheap pre-check only and is trivially spoofed.

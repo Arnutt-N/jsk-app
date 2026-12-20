@@ -44,6 +44,8 @@ from app.services.live_chat_service.choreography import (
 from app.services.message_intake import notify_admins_message_sent
 from app.services.outbox import drain_outbox, ephemeral, new_outbox
 from app.services.user_identity_service import child_filter, resolve_by_line_id
+from app.utils.bounded_upload import read_bounded_upload
+from app.utils.mime_sniff import sniff_live_chat_mime
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -204,20 +206,20 @@ async def send_media(
     current_user: User = Depends(require_live_chat_access),
 ) -> Any:
     """Upload and send media message to user via LINE."""
-    # Size cap BEFORE buffering (same 10 MB cap as media.py / liff.py) —
-    # messaging.send_media_message only rejects empty bytes, so an unbounded
-    # upload would be fully materialized in RAM first (review finding M2).
-    if file.size is not None and file.size > MAX_LIVE_CHAT_MEDIA_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
-    content = await file.read()
-    if len(content) > MAX_LIVE_CHAT_MEDIA_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
+    content = await read_bounded_upload(
+        file, MAX_LIVE_CHAT_MEDIA_BYTES, detail="File too large (max 10MB)"
+    )
+    # Use sniffed MIME rather than spoofable file.content_type because stored
+    # attachments are later served via media URLs.
+    sniffed_mime = sniff_live_chat_mime(content, file.filename)
+    if sniffed_mime is None:
+        raise HTTPException(status_code=422, detail="ประเภทไฟล์ไม่รองรับ")
     result = await live_chat_service.send_media_message(
         line_user_id=line_user_id,
         operator_id=current_user.id,
         file_bytes=content,
         file_name=file.filename or "attachment",
-        content_type=file.content_type,
+        content_type=sniffed_mime,
         db=db,
     )
     await db.commit()

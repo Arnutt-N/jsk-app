@@ -294,7 +294,7 @@ async def test_http_send_media_push_failure_returns_502():
     current_user = SimpleNamespace(id=7)
     file = SimpleNamespace(
         size=3, filename="a.txt", content_type="text/plain",
-        read=AsyncMock(return_value=b"123"),
+        read=AsyncMock(side_effect=[b"123", b""]),
     )
 
     with (

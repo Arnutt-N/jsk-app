@@ -31,6 +31,7 @@ from app.core.security import create_access_token, verify_token
 from app.db.session import AsyncSessionLocal
 from app.models.media_file import FileCategory, MediaFile, detect_category
 from app.schemas.media import ResizeTicketResponse
+from app.utils.bounded_upload import read_bounded_upload
 from app.utils.mime_sniff import sniff_mime
 
 
@@ -296,14 +297,9 @@ async def _validate_media_upload(file: UploadFile) -> tuple[bytes, str | None, s
     magic bytes are not JPEG/PNG/PDF. Shared by the generic admin upload
     and the resize upload so both enforce the same limits.
     """
-    # Reject on the multipart header BEFORE buffering the body — an oversized
-    # upload must not be pulled into memory just to be discarded (the
-    # post-read check stays as a backstop for missing/lying headers).
-    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
+    content = await read_bounded_upload(
+        file, MAX_UPLOAD_BYTES, detail="File too large (max 10MB)"
+    )
     # Magic bytes decide the stored mime — the client Content-Type is
     # spoofable and these bytes are served publicly (M10).
     mime = sniff_mime(content)
@@ -718,11 +714,9 @@ async def upload_media_legacy(
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(require_permission(KEY_MANAGE_FILES)),
 ):
-    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
+    content = await read_bounded_upload(
+        file, MAX_UPLOAD_BYTES, detail="File too large (max 10MB)"
+    )
     # Magic bytes decide the stored mime — the client Content-Type is
     # spoofable and these bytes are served publicly (M10).
     mime = sniff_mime(content)

@@ -39,6 +39,8 @@ from app.services.rich_menu_service import (
     RichMenuService,
 )
 from app.services.user_identity_service import resolve_by_line_id, resolve_many_by_line_id
+from app.utils.bounded_upload import read_bounded_upload
+from app.utils.mime_sniff import sniff_mime
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -57,12 +59,10 @@ _UPLOAD_RATE_LIMIT = http_rate_limit(
 
 
 def _sniff_image_mime(data: bytes) -> Optional[str]:
-    """Return the real image mime from magic bytes, or None when the bytes are
-    neither PNG nor JPEG (frontend `accept` promises this whitelist too)."""
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
+    """Return PNG or JPEG from magic bytes (frontend `accept` whitelist)."""
+    mime = sniff_mime(data)
+    if mime in ("image/png", "image/jpeg"):
+        return mime
     return None
 
 
@@ -625,14 +625,9 @@ async def upload_rich_menu_image(
     if not rich_menu:
         raise HTTPException(status_code=404, detail="Rich Menu not found")
 
-    # Bound the read BEFORE buffering the body: file.size comes from the
-    # multipart headers, so an oversized upload is rejected without ever
-    # being pulled into memory (memory-DoS bound).
-    if file.size is not None and file.size > MAX_RICH_MENU_IMAGE_BYTES:
-        raise HTTPException(status_code=413, detail=LINE_IMAGE_TOO_LARGE_DETAIL)
-    data = await file.read()
-    if len(data) > MAX_RICH_MENU_IMAGE_BYTES:
-        raise HTTPException(status_code=413, detail=LINE_IMAGE_TOO_LARGE_DETAIL)
+    data = await read_bounded_upload(
+        file, MAX_RICH_MENU_IMAGE_BYTES, detail=LINE_IMAGE_TOO_LARGE_DETAIL
+    )
 
     # Magic bytes decide the stored/pushed mime — client Content-Type is
     # spoofable and these bytes go to LINE under our name.
