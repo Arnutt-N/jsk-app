@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 360 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 361 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-09 19:38 — claude_code (mypro / anthropic) — completed
+
+Attempted to force both CI-only concurrency flakes (50 and 30 parametrized attempts in a throwaway PR) and reconciled the issue tracker: 13 tracked issues proved resolved against current main with file:line evidence. Then shipped performance candidate 4 as PR #407: the request-detail audit history now loads when its operations tab opens, edits mark it stale, and the E2E spec pins zero-before-one-after request counts. main at 423bad8, CI green.
+
+- Checkpoint: `.agents/state/checkpoints/handover-claude_code-20261209-1938.json`
+- Summary: `project-log-md/claude_code/session-summary-20261209-1938.md`
+
+---
 
 ### 2026-12-09 15:44 — claude_code (mypro / anthropic) — completed
 
