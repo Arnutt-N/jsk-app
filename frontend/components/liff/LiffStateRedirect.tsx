@@ -48,9 +48,11 @@ export function LiffStateRedirect({
       navigate()
       return
     }
-    const readyPromise =
-      liffReady ??
-      (typeof window !== 'undefined' ? window.liff?.ready : undefined)
+    const windowLiffReady =
+      typeof window !== 'undefined'
+        ? (window.liff as { ready?: Promise<unknown> } | undefined)?.ready
+        : undefined
+    const readyPromise = liffReady ?? windowLiffReady
     if (readyPromise && typeof readyPromise.then === 'function') {
       readyPromise.then(navigate).catch(() => {
         navigate()
