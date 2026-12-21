@@ -25,6 +25,7 @@ from .request_comment import RequestComment
 from .rich_menu import RichMenu
 from .rich_menu_alias import RichMenuAlias
 from .service_request import ServiceRequest
+from .staff_recovery_token import StaffRecoveryToken
 from .system_setting import SystemSetting
 from .tag import Tag, UserTag
 from .taxonomy import TaxonomyCategory, TaxonomyTopic
@@ -67,6 +68,7 @@ __all__ = [
     "RichMenu",
     "RichMenuAlias",
     "ServiceRequest",
+    "StaffRecoveryToken",
     "SubDistrict",
     "SystemSetting",
     "Tag",

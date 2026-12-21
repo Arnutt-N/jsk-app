@@ -6,10 +6,11 @@ from typing import NoReturn, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_admin, get_current_user, get_db
 from app.core.audit import create_audit_log
 from app.core.config import settings
 from app.core.cookie_auth import (
@@ -20,6 +21,7 @@ from app.core.cookie_auth import (
     set_auth_cookies,
 )
 from app.core.email import email_matches, normalize_email
+from app.core.http_rate_limit import http_rate_limit
 from app.core.rate_limiter import SlidingWindowLimiter
 from app.core.redis_client import redis_client
 from app.core.security import (
@@ -466,6 +468,68 @@ async def reset_password(
         details={},
     )
     await db.commit()
+    return {"detail": "ตั้งรหัสผ่านใหม่แล้ว เข้าสู่ระบบได้เลย"}
+
+
+class StaffRecoveryIssueRequest(BaseModel):
+    user_id: int
+
+
+class StaffRecoveryIssueResponse(BaseModel):
+    token: str
+    expires_at: datetime
+    user_id: int
+
+
+class StaffRecoveryConsumeRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=200)
+
+
+@router.post(
+    "/staff-recovery/issue",
+    response_model=StaffRecoveryIssueResponse,
+    dependencies=[Depends(http_rate_limit("auth-reset-password"))],
+)
+async def staff_recovery_issue(
+    payload: StaffRecoveryIssueRequest,
+    db: AsyncSession = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+) -> StaffRecoveryIssueResponse:
+    if current_admin.role != UserRole.SUPER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Super admin privileges required",
+        )
+    from app.services.staff_recovery_service import issue_recovery_token
+
+    raw_token, record = await issue_recovery_token(
+        db,
+        target_user_id=payload.user_id,
+        issued_by_admin_id=current_admin.id,
+    )
+    return StaffRecoveryIssueResponse(
+        token=raw_token,
+        expires_at=record.expires_at,
+        user_id=record.user_id,
+    )
+
+
+@router.post(
+    "/staff-recovery/consume",
+    dependencies=[Depends(http_rate_limit("auth-reset-password"))],
+)
+async def staff_recovery_consume(
+    payload: StaffRecoveryConsumeRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    from app.services.staff_recovery_service import consume_recovery_token
+
+    await consume_recovery_token(
+        db,
+        raw_token=payload.token,
+        new_password=payload.new_password,
+    )
     return {"detail": "ตั้งรหัสผ่านใหม่แล้ว เข้าสู่ระบบได้เลย"}
 
 
