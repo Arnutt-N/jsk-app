@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 364 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 365 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-21 11:49 — antigravity — completed
+
+Completed Tier 1 of huangua-works adoption (PR #413 PRD/PRP plan, PR #414 T1.4 upload hardening, PR #415 T1.2 preflight env/schema health, PR #416 T1.1 UI quality gates + WCAG contrast + a11y E2E, PR #417 T1.3 encrypted Google Drive backup + restore drill); all merged to main at 68e164f.
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261221-1149.json`
+- Summary: `project-log-md/antigravity/session-summary-20261221-1149.md`
+
+---
 
 ### 2026-12-20 23:42 — antigravity (Gemini 3.1 Pro / google) — completed
 
