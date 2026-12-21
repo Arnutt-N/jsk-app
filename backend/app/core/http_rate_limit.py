@@ -14,6 +14,11 @@ import logging
 from fastapi import HTTPException, Request
 
 from app.core.config import settings
+from app.core.rate_limit_policies import (
+    RedisErrorPolicy,
+    get_rate_limit_policy,
+    resolve_on_redis_error,
+)
 from app.core.rate_limiter import SlidingWindowLimiter
 from app.core.redis_client import redis_client
 
@@ -56,34 +61,63 @@ def _client_key(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def http_rate_limit(scope: str, max_events: int, window_seconds: int):
+def http_rate_limit(
+    scope: str,
+    max_events: int | None = None,
+    window_seconds: int | None = None,
+    *,
+    on_redis_error: RedisErrorPolicy | None = None,
+):
     """Create a route dependency enforcing `max_events` per `window_seconds`.
 
     Each call creates its own limiter, so scopes never share buckets. Attach
     with `dependencies=[Depends(http_rate_limit(...))]` on the route.
     Rejects with 429 + Retry-After when the window is exhausted.
 
-    The bucket is shared across workers via Redis; if Redis is down the
-    per-worker `limiter` below takes over so the endpoint still has a limit.
+    The bucket is shared across workers via Redis; if Redis is down, the
+    registry policy decides between HTTP 503 (`fail_closed`) and the
+    per-worker in-process fallback (`fail_open`).
     """
-    limiter = SlidingWindowLimiter(max_events=max_events, window_seconds=window_seconds)
+    policy = get_rate_limit_policy(scope)
+    resolved_max = (
+        max_events if max_events is not None else (policy.max_events if policy else None)
+    )
+    resolved_window = (
+        window_seconds
+        if window_seconds is not None
+        else (policy.window_seconds if policy else None)
+    )
+    if resolved_max is None or resolved_window is None:
+        raise ValueError(
+            f"Rate-limit scope {scope!r} is not registered; specify max_events and window_seconds"
+        )
+    error_policy = resolve_on_redis_error(scope, override=on_redis_error)
+
+    limiter = SlidingWindowLimiter(max_events=resolved_max, window_seconds=resolved_window)
     _limiters.append(limiter)
 
     def _reject() -> HTTPException:
         return HTTPException(
             status_code=429,
             detail="Too many requests, please try again later",
-            headers={"Retry-After": str(window_seconds)},
+            headers={"Retry-After": str(resolved_window)},
         )
 
     async def dependency(request: Request) -> None:
         key = f"ratelimit:{scope}:{_client_key(request)}"
 
         allowed = await redis_client.fixed_window_allow(
-            key, max_events=max_events, window_seconds=window_seconds
+            key, max_events=resolved_max, window_seconds=resolved_window
         )
         if allowed is None:
-            # Redis unavailable — degrade to the in-process limiter.
+            if error_policy == "fail_closed":
+                logger.warning("Redis unavailable; failing closed for %s", key)
+                raise HTTPException(
+                    status_code=503,
+                    detail="Service temporarily unavailable, please try again later",
+                    headers={"Retry-After": str(resolved_window)},
+                )
+            logger.warning("Redis unavailable; degrading to in-process limiter for %s", key)
             allowed = limiter.is_allowed(key)
 
         if not allowed:
@@ -93,4 +127,5 @@ def http_rate_limit(scope: str, max_events: int, window_seconds: int):
     # Introspection hooks: let tests find the limiter and verify route wiring.
     dependency.limiter = limiter
     dependency.__rate_limit_scope__ = scope
+    dependency.__rate_limit_policy__ = error_policy
     return dependency
