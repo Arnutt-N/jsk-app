@@ -107,6 +107,7 @@ Safe backend entrypoints:
 python run.py --target local
 python run.py --target remote --no-reload
 python scripts/verify_db.py
+python scripts/verify_env.py --target local
 python scripts/verify_schema_extended.py
 python scripts/verify_api.py
 python scripts/test_endpoint.py
@@ -158,6 +159,15 @@ npm run dev
 
 Frontend will run at `http://localhost:3000`
 
+### Frontend Quality & Testing
+```bash
+npm run gates        # Zero-pipe UI quality gates (tokens, contrast, hardcodes, emoji, native select, truncated labels, reduced motion)
+npm run lint         # ESLint
+npm run test:unit    # Vitest unit tests
+npm run test:e2e     # Playwright E2E + axe smoke tests
+npm run build        # Production build
+```
+
 ## Deployment Stack
 
 Recommended deployment stack for this repository:
@@ -174,18 +184,22 @@ Notes:
 
 ## Features
 
-- ✅ LINE Messaging API integration
-- ✅ LIFF (LINE Frontend Framework) support
-- ✅ Queue booking system
-- ✅ Service request forms
-- ✅ Real-time admin chat panel
-- ✅ Role-based access control (RBAC)
-- ✅ Broadcast messaging
-- ✅ File management with public links
-- ✅ User management with role hierarchy
-- ✅ Friend histories (follow/block/refollow tracking)
-- ✅ Reports & analytics dashboard
-- ✅ Settings hub (LINE, Telegram, n8n, custom integrations)
+- LINE Messaging API integration with reply error classification and ambiguous-retry duplicate-push guard
+- LIFF (LINE Frontend Framework) support with ES256 token verification and safe redirect guard
+- Queue booking system
+- Service request forms with 5-minute pre-intake photo buffer and single-field draft edit
+- Real-time admin chat panel with WebSocket note isolation
+- Role-based access control (RBAC) and zero-SMTP single-use staff password recovery
+- Broadcast messaging
+- File management with public links, streaming size caps, and magic-byte MIME sniffing
+- User management with role hierarchy
+- Friend histories (follow/block/refollow tracking)
+- CSAT survey cards with round binding and neutral rating button styling
+- Multi-channel staff notifications with per-channel settlement (Telegram, optional staff LINE OA and Discord)
+- Rate-limit policy registry (`fail_closed` for auth/admin, `fail_open` for public/LIFF) and atomic Redis sliding window
+- Reports & analytics dashboard with Bangkok calendar-day continuity, missing-day notices, and `sr-only` chart tables
+- Accessible UI primitives (`ErrorSummary`, pending-locked dialogs) and `/admin/design` live contrast inspector
+- Settings hub (LINE, Telegram, n8n, custom integrations) and preflight env/schema health checks
 
 ## Development Standards
 
@@ -202,6 +216,7 @@ See `.agents/skills/` for comprehensive development guidelines:
 - [Deploy on Vercel + Koyeb + Supabase + Upstash (Thai)](/docs/DEPLOY_VERCEL_KOYEB_SUPABASE_UPSTASH_TH.md)
 - [Deployment Env Checklist: Vercel + Koyeb + Supabase + Upstash (Thai)](/docs/DEPLOY_ENV_CHECKLIST_VERCEL_KOYEB_SUPABASE_UPSTASH_TH.md)
 - [GitHub Actions CD Setup: Vercel + Koyeb (Thai)](/docs/GITHUB_ACTIONS_CD_VERCEL_KOYEB_TH.md)
+- [Encrypted Offsite Backup Runbook (Google Drive)](/docs/BACKUP.md)
 
 ## Environment Files
 
