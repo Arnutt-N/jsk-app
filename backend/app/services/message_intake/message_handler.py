@@ -280,6 +280,15 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         if not message_type:
             logger.info("Unsupported non-text message type: %s", getattr(event.message, "type", "unknown"))
             return
+        if message_type == "image" and not (user.chat_mode and user.chat_mode.value == "HUMAN"):
+            from app.services.message_intake.pre_intake_photo_buffer import (
+                extract_media_id_from_payload,
+                pre_intake_photo_buffer,
+            )
+
+            media_id = extract_media_id_from_payload(payload)
+            if media_id:
+                await pre_intake_photo_buffer.add_photo(f"user:{user.id}", media_id)
 
         saved_message = await line_svc.save_message(
             db=db,
