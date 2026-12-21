@@ -7,9 +7,12 @@ from json import JSONDecodeError, loads
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import ChatMode, User
+from app.services.discord_notify_service import discord_notify_service
 from app.services.live_chat_service import live_chat_service
-from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
+from app.services.notify_settlement import dispatch_with_settlement, format_pdpa_safe_alert
+from app.services.outbox import Outbox, drain_outbox, ephemeral, new_outbox, reply
 from app.services.settings_service import SettingsService
+from app.services.staff_line_oa_service import staff_line_oa_service
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +182,19 @@ class HandoffService:
             matched_label="exact '0'",
         )
 
+    async def _notify_staff_handoff(self, user_id: int, matched_label: str) -> None:
+        alert_text = format_pdpa_safe_alert(
+            "handoff",
+            summary=f"user_id={user_id} trigger={matched_label}",
+        )
+        senders = {}
+        if staff_line_oa_service.is_configured():
+            senders["staff_line_oa"] = partial(staff_line_oa_service.send_alert, alert_text)
+        if discord_notify_service.is_configured():
+            senders["discord"] = partial(discord_notify_service.send_alert, alert_text)
+        if senders:
+            await dispatch_with_settlement(senders)
+
     async def _do_handoff(
         self,
         user: User,
@@ -193,6 +209,8 @@ class HandoffService:
         box = outbox if outbox is not None else new_outbox()
         try:
             await live_chat_service.initiate_handoff(user, reply_token, db, commit=commit, outbox=box)
+            if staff_line_oa_service.is_configured() or discord_notify_service.is_configured():
+                box.append(ephemeral(partial(self._notify_staff_handoff, user.id, matched_label)))
             if outbox is None:
                 await drain_outbox(box)
             return True

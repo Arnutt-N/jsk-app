@@ -1,6 +1,7 @@
 """SLA monitoring and alert emission for live chat operations."""
 import logging
 from datetime import datetime, timezone
+from functools import partial
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +10,13 @@ from app.core.config import settings
 from app.core.websocket_manager import ws_manager
 from app.models.chat_session import ChatSession
 from app.schemas.ws_events import WSEventType
+from app.services.delivery_outcome import DeliveryOutcome
+from app.services.discord_notify_service import discord_notify_service
+from app.services.notify_settlement import (
+    dispatch_with_settlement,
+    format_pdpa_safe_alert,
+)
+from app.services.staff_line_oa_service import staff_line_oa_service
 from app.services.telegram_service import telegram_service
 from app.services.user_identity_service import decrypt_line_id_for_user
 
@@ -88,6 +96,7 @@ class SLAService:
         line_user_id: Optional[str],
         session_id: int,
         db: AsyncSession,
+        prior_outcomes: Optional[dict[str, DeliveryOutcome]] = None,
     ):
         try:
             value = float(value_seconds)
@@ -117,8 +126,16 @@ class SLAService:
         )
         logger.warning(payload["message"])
 
+        safe_text = format_pdpa_safe_alert(
+            "sla",
+            metric=metric,
+            session_id=session_id,
+            summary=f"value={value:.1f}s threshold={threshold_seconds}s",
+        )
+        senders = {}
         if settings.SLA_ALERT_TELEGRAM_ENABLED:
-            await telegram_service.send_alert_message(
+            senders["telegram"] = partial(
+                telegram_service.send_alert_message,
                 text=(
                     f"[SLA] {metric} breach\n"
                     f"user={line_user_id} session={session_id}\n"
@@ -126,6 +143,16 @@ class SLAService:
                 ),
                 db=db,
             )
+        if staff_line_oa_service.is_configured():
+            senders["staff_line_oa"] = partial(
+                staff_line_oa_service.send_alert, safe_text
+            )
+        if discord_notify_service.is_configured():
+            senders["discord"] = partial(
+                discord_notify_service.send_alert, safe_text
+            )
+
+        return await dispatch_with_settlement(senders, prior_outcomes=prior_outcomes)
 
 
 sla_service = SLAService()

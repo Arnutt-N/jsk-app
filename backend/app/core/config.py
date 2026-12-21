@@ -121,6 +121,13 @@ class Settings(BaseSettings):
     
     # LINE Login (LIFF)
     LINE_LOGIN_CHANNEL_ID: str = ""
+
+    # Optional secondary staff notification channels (default off)
+    STAFF_LINE_OA_ENABLED: bool = False
+    STAFF_LINE_OA_CHANNEL_ACCESS_TOKEN: str = ""
+    STAFF_LINE_OA_TARGET_ID: str = ""
+    DISCORD_WEBHOOK_ENABLED: bool = False
+    DISCORD_WEBHOOK_URL: str = ""
     
     # Server Base URL (for LINE media URLs - must be HTTPS)
     # Set this to your ngrok/public domain, e.g., "https://abc123.ngrok.io"
