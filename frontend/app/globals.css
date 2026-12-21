@@ -62,8 +62,8 @@
   /* Use these for text on light backgrounds instead of brand-500 / danger / success */
   --color-brand-text: hsl(224 76% 48%);     /* 6.66:1 on white */
   --color-danger-text: hsl(0 72% 51%);      /* 4.80:1 on white */
-  --color-success-text: hsl(142 64% 31%);   /* 4.86:1 on white */
-  --color-warning-text: hsl(32 95% 35%);    /* 4.73:1 on white */
+  --color-success-text: hsl(142 64% 28%);   /* 5.75:1 on white, 5.27:1 on success/10 */
+  --color-warning-text: hsl(32 95% 33%);    /* 5.24:1 on white, 4.80:1 on warning/10 */
   --color-info-text: hsl(224 76% 48%);      /* 6.66:1 on white */
 
   /* Grays (HSL) */
@@ -89,7 +89,7 @@
   /* Text (HSL) */
   --color-text-primary: hsl(221 39% 11%);
   --color-text-secondary: hsl(215 14% 34%);
-  --color-text-tertiary: hsl(218 11% 65%);
+  --color-text-tertiary: hsl(215 16% 42%);
   --color-text-inverse: hsl(0 0% 100%);
 
   /* Borders (HSL) */

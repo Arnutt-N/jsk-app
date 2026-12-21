@@ -41,7 +41,7 @@ export function AdminLanguageToggle({ locale, onToggle, className }: AdminLangua
       <span
         className={cn(
           'relative z-10 flex h-7 w-9 items-center justify-center rounded-full text-xs font-bold transition-colors select-none',
-          locale === 'th' ? 'text-white' : 'text-gray-400'
+          locale === 'th' ? 'text-white' : 'text-gray-600 dark:text-gray-300'
         )}
         aria-hidden="true"
       >
@@ -52,7 +52,7 @@ export function AdminLanguageToggle({ locale, onToggle, className }: AdminLangua
       <span
         className={cn(
           'relative z-10 flex h-7 w-9 items-center justify-center rounded-full text-xs font-bold transition-colors select-none',
-          locale === 'en' ? 'text-white' : 'text-gray-400'
+          locale === 'en' ? 'text-white' : 'text-gray-600 dark:text-gray-300'
         )}
         aria-hidden="true"
       >

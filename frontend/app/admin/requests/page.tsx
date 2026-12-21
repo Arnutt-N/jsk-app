@@ -298,11 +298,13 @@ export default function AdminRequestList() {
                                 </div>
 
                                 <Select
+                                    aria-label="กรองตามสถานะ"
                                     value={filter.status}
                                     onChange={(e) => setFilter(prev => ({ ...prev, status: e.target.value }))}
                                     options={STATUS_OPTIONS}
                                 />
                                 <Select
+                                    aria-label="กรองตามหมวดหมู่"
                                     value={filter.category}
                                     onChange={(e) => setFilter(prev => ({ ...prev, category: e.target.value }))}
                                     options={[
