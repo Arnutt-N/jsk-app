@@ -29,6 +29,8 @@ interface ModalProps {
    * passes isLoading) so a slow request cannot be dismissed mid-flight.
    */
   dismissDisabled?: boolean;
+  /** Alias for dismissDisabled used by async submit/confirm flows. */
+  isPending?: boolean;
   /** Accessible name for dialogs that render their own heading in the body. */
   ariaLabel?: string;
 }
@@ -43,8 +45,10 @@ export const Modal: React.FC<ModalProps> = ({
   showCloseButton = true,
   closeOnBackdropClick = true,
   dismissDisabled = false,
+  isPending = false,
   ariaLabel,
 }) => {
+  const isDismissLocked = dismissDisabled || isPending;
   useEffect(() => {
     if (!isOpen) return;
     bodyLockCount += 1;
@@ -69,7 +73,7 @@ export const Modal: React.FC<ModalProps> = ({
     if (e.key === 'Escape') {
       // While a request is pending the dialog must not be dismissible, but the
       // Tab trap below still has to hold or focus escapes to the page behind.
-      if (dismissDisabled) return;
+      if (isDismissLocked) return;
       // Claim the key so a drawer or other window listener does not also act.
       e.preventDefault();
       onClose();
@@ -103,7 +107,7 @@ export const Modal: React.FC<ModalProps> = ({
         }
       }
     }
-  }, [onClose, dismissDisabled]);
+  }, [onClose, isDismissLocked]);
 
   // Keydown listener only — re-running this effect (e.g. when a parent passes
   // an inline onClose whose identity changes every render) has no side effect
@@ -160,7 +164,7 @@ export const Modal: React.FC<ModalProps> = ({
       <div
         data-testid="modal-backdrop"
         className="absolute inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
-        onClick={closeOnBackdropClick && !dismissDisabled ? onClose : undefined}
+        onClick={closeOnBackdropClick && !isDismissLocked ? onClose : undefined}
       />
 
       {/* Modal Content */}
@@ -199,7 +203,7 @@ export const Modal: React.FC<ModalProps> = ({
             {showCloseButton && (
               <button
                 onClick={onClose}
-                disabled={dismissDisabled}
+                disabled={isDismissLocked}
                 className="p-1.5 rounded-lg hover:bg-muted text-text-tertiary hover:text-text-primary transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                 aria-label="Close modal"
               >

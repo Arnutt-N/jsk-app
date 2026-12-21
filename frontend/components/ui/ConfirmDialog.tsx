@@ -24,6 +24,7 @@ interface ConfirmDialogProps {
   cancelText?: string;
   variant?: ConfirmVariant;
   isLoading?: boolean;
+  isPending?: boolean;
 }
 
 const variantConfig: Record<ConfirmVariant, {
@@ -58,11 +59,13 @@ export function ConfirmDialog({
   cancelText = 'ยกเลิก',
   variant = 'danger',
   isLoading = false,
+  isPending = false,
 }: ConfirmDialogProps) {
   const config = variantConfig[variant];
+  const pending = isLoading || isPending;
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} maxWidth="sm" showCloseButton={false} dismissDisabled={isLoading} ariaLabel={title}>
+    <Modal isOpen={isOpen} onClose={onClose} maxWidth="sm" showCloseButton={false} dismissDisabled={pending} ariaLabel={title}>
       <div className="flex flex-col items-center text-center">
         <div className={cn('w-14 h-14 rounded-2xl flex items-center justify-center mb-4', config.iconBg)}>
           {config.icon}
@@ -71,7 +74,7 @@ export function ConfirmDialog({
         {description && (
           <p className="text-sm text-text-secondary mb-6">{description}</p>
         )}
-        {isLoading && (
+        {pending && (
           <p role="status" className="text-xs text-text-tertiary -mt-3 mb-1">
             กำลังดำเนินการ กรุณาอย่าปิดหรือรีเฟรชหน้านี้
           </p>
@@ -81,7 +84,7 @@ export function ConfirmDialog({
             variant="outline"
             className="flex-1"
             onClick={onClose}
-            disabled={isLoading}
+            disabled={pending}
           >
             {cancelText}
           </Button>
@@ -89,7 +92,7 @@ export function ConfirmDialog({
             variant={config.confirmVariant}
             className="flex-1"
             onClick={onConfirm}
-            isLoading={isLoading}
+            isLoading={pending}
           >
             {confirmText}
           </Button>
