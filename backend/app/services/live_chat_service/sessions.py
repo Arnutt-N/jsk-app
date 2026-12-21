@@ -124,7 +124,8 @@ class SessionLifecycleMixin:
         async def _send_csat():
             try:
                 from app.services.csat_service import csat_service
-                await csat_service.send_survey(line_user_id, refreshed.id)
+                round_ref = csat_service.compute_round_ref(refreshed.id, refreshed.closed_at)
+                await csat_service.send_survey(line_user_id, refreshed.id, round_ref=round_ref)
             except Exception as e:
                 logger.error(f"Failed to send CSAT survey: {e}")
 
