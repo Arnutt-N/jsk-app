@@ -566,7 +566,13 @@ class LineService:
             "file_name": safe_name,
         }
 
-    async def push_image_message(self, line_user_id: str, image_url: str, preview_url: Optional[str] = None):
+    async def push_image_message(
+        self,
+        line_user_id: str,
+        image_url: str,
+        preview_url: Optional[str] = None,
+        retry_key: str | None = None,
+    ):
         """Push image message via LINE using public HTTPS URLs."""
         await self._call_with_circuit(
             "push_image_message",
@@ -579,7 +585,8 @@ class LineService:
                             preview_image_url=preview_url or image_url,
                         )
                     ],
-                )
+                ),
+                x_line_retry_key=retry_key,
             ),
         )
 

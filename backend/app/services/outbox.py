@@ -7,6 +7,10 @@ from enum import Enum
 from typing import Awaitable, Callable, NamedTuple
 
 from app.services.delivery_outcome import DeliveryOutcome
+from app.services.line_reply_classifier import (
+    classify_line_reply_error,
+    reply_error_to_delivery_outcome,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -22,13 +26,14 @@ class OutboxItem(NamedTuple):
     kind: OutboxKind
     send: Callable[[], Awaitable[None]]
     effect_dedupe_key: str | None = None
+    attempt: int = 1
 
     async def __call__(self) -> None:
         await self.send()
 
 
-def reply(send: Callable[[], Awaitable[None]]) -> OutboxItem:
-    return OutboxItem(OutboxKind.REPLY, send)
+def reply(send: Callable[[], Awaitable[None]], *, attempt: int = 1) -> OutboxItem:
+    return OutboxItem(OutboxKind.REPLY, send, attempt=attempt)
 
 
 def effect_room(
@@ -82,7 +87,12 @@ def new_outbox() -> Outbox:
     return Outbox()
 
 
-def _classify(exc: Exception) -> DeliveryOutcome:
+def _classify(
+    exc: Exception,
+    *,
+    kind: OutboxKind | None = None,
+    attempt: int = 1,
+) -> DeliveryOutcome:
     if "circuit is open" in str(exc).lower():
         return DeliveryOutcome.NOT_SENT
     if getattr(exc, "status", None) == 409:
@@ -92,6 +102,9 @@ def _classify(exc: Exception) -> DeliveryOutcome:
             for k, v in dict(headers).items()
         ):
             return DeliveryOutcome.SENT
+    if kind is OutboxKind.REPLY:
+        err_class = classify_line_reply_error(exc, attempt=attempt)
+        return reply_error_to_delivery_outcome(err_class)
     status = getattr(exc, "status", None)
     if isinstance(status, int) and 400 <= status < 500:
         return DeliveryOutcome.NOT_SENT
@@ -116,8 +129,18 @@ async def drain_outbox_outcomes(box: Iterable[OutboxItem]) -> dict[OutboxKind, D
             outcome = DeliveryOutcome.SENT
             error_msg: str | None = None
         except Exception as exc:
-            logger.error("Outbox announce failed (%s): %s", kind.value, exc)
-            outcome = _classify(exc)
+            if kind is OutboxKind.REPLY:
+                err_class = classify_line_reply_error(exc, attempt=item.attempt)
+                logger.error(
+                    "Outbox announce failed (%s, error_class=%s, attempt=%s): %s",
+                    kind.value,
+                    err_class.value,
+                    item.attempt,
+                    exc,
+                )
+            else:
+                logger.error("Outbox announce failed (%s): %s", kind.value, exc)
+            outcome = _classify(exc, kind=kind, attempt=item.attempt)
             error_msg = str(exc)
 
         outcomes.setdefault(kind, []).append(outcome)
