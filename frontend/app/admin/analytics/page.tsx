@@ -29,6 +29,7 @@ import {
 } from "recharts";
 import { StaggerContainer, StaggerItem } from "@/components/ui/PageTransition";
 import { TrendBadge, type TrendMetric } from "@/components/ui/TrendBadge";
+import { ChartDataTable, MissingDaysNotice } from "@/components/admin/ChartDataTable";
 import { useAuth } from "@/contexts/AuthContext";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { MessageType, WebSocketMessage } from "@/lib/websocket/types";
@@ -73,6 +74,7 @@ interface DashboardData {
     abandonment_rate: TrendMetric;
   };
   session_volume: { day: string; sessions: number }[];
+  missing_days?: string[];
   peak_hours: { day_of_week: number; hour: number; message_count: number }[];
   funnel: { bot_entries: number; human_handoff: number; resolved: number };
   percentiles: {
@@ -350,6 +352,7 @@ export default function AnalyticsPage() {
         <Card>
           <CardHeader><CardTitle>Session Volume (Last {days} Days)</CardTitle></CardHeader>
           <CardContent className="h-72">
+            <MissingDaysNotice missingDays={dashboard?.missing_days ?? []} />
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={dashboard?.session_volume || []}>
                 <CartesianGrid strokeDasharray="3 3" />
@@ -359,6 +362,11 @@ export default function AnalyticsPage() {
                 <Line type="monotone" dataKey="sessions" stroke={CHART_BRAND} strokeWidth={2} dot={false} />
               </LineChart>
             </ResponsiveContainer>
+            <ChartDataTable
+              caption="ปริมาณแชทรายวัน"
+              columns={['วันที่', 'จำนวนแชท']}
+              rows={(dashboard?.session_volume ?? []).map((r) => [r.day, r.sessions])}
+            />
           </CardContent>
         </Card>
 
@@ -374,6 +382,11 @@ export default function AnalyticsPage() {
                 <Bar dataKey="value" fill={CHART_SUCCESS} />
               </BarChart>
             </ResponsiveContainer>
+            <ChartDataTable
+              caption="ขั้นตอนการสนทนา"
+              columns={['ขั้นตอน', 'จำนวน']}
+              rows={funnelRows.map((r) => [r.stage, r.value])}
+            />
           </CardContent>
         </Card>
       </div>

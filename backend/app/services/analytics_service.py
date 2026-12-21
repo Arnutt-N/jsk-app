@@ -518,6 +518,16 @@ class AnalyticsService:
         abd_yest_abandoned = row["abd_yest_abandoned"] or 0
         abd_yest_claimed = row["abd_yest_claimed"] or 0
 
+        from app.core.date_windows import BANGKOK
+        from app.services.report_service.helpers import find_missing_bangkok_days
+
+        safe_days = max(1, min(days, 30))
+        volume_rows = row["volume_json"] or []
+        observed_days = {str(item.get("day"))[:10] for item in volume_rows if item.get("day")}
+        end_bkk = now.astimezone(BANGKOK).date()
+        start_bkk = end_bkk - timedelta(days=safe_days - 1)
+        missing_days = find_missing_bangkok_days(observed_days, start_bkk, end_bkk)
+
         payload = {
             "trends": {
                 "sessions_today": _trend(row["sessions_today"], row["yesterday_sessions"]),
@@ -533,7 +543,8 @@ class AnalyticsService:
                     _safe_div(abd_yest_abandoned, abd_yest_abandoned + abd_yest_claimed) * 100,
                 ),
             },
-            "session_volume": row["volume_json"] or [],
+            "session_volume": volume_rows,
+            "missing_days": missing_days,
             "peak_hours": row["heatmap_json"] or [],
             "funnel": {
                 "bot_entries": row["funnel_bot"] or 0,
