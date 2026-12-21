@@ -157,6 +157,9 @@ jobs:
       - name: Run frontend lint
         run: npm run lint
 
+      - name: Run UI quality gates
+        run: npm run gates
+
       - name: Run frontend unit tests
         # --coverage is required to enforce the thresholds pinned in
         # frontend/vitest.config.ts (Task 24).
