@@ -8,6 +8,7 @@
         "build": "next build",
         "start": "next start",
         "lint": "eslint",
+        "gates": "node scripts/run-gates.mjs",
         "test:e2e": "playwright test",
         "test:e2e:2client": "playwright test -c e2e-2client.config.ts",
         "test:e2e:install": "playwright install --with-deps chromium",
@@ -40,6 +41,7 @@
         "zustand": "^5.0.11"
     },
     "devDependencies": {
+        "@axe-core/playwright": "^4.14.1",
         "@playwright/test": "^1.49.0",
         "@tailwindcss/postcss": "^4",
         "@testing-library/jest-dom": "^6.9.1",

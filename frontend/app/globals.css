@@ -58,13 +58,13 @@
   --chart-4: hsl(38 92% 50%);
   --chart-5: hsl(217 91% 60%);
 
-  /* WCAG AA Accessible Text Colors (โฅ4.5:1 on white) */
+  /* WCAG AA Accessible Text Colors (>=4.5:1 on white) */
   /* Use these for text on light backgrounds instead of brand-500 / danger / success */
-  --color-brand-text: hsl(224 76% 48%);     /* brand-700, ~5.8:1 ratio */
-  --color-danger-text: hsl(0 72% 51%);      /* danger-dark, ~5.6:1 ratio */
-  --color-success-text: hsl(142 64% 37%);   /* success-dark, ~4.6:1 ratio */
-  --color-warning-text: hsl(32 95% 44%);    /* warning-dark, ~4.5:1 ratio */
-  --color-info-text: hsl(224 76% 48%);      /* info-dark, ~5.2:1 ratio */
+  --color-brand-text: hsl(224 76% 48%);     /* 6.66:1 on white */
+  --color-danger-text: hsl(0 72% 51%);      /* 4.80:1 on white */
+  --color-success-text: hsl(142 64% 31%);   /* 4.86:1 on white */
+  --color-warning-text: hsl(32 95% 35%);    /* 4.73:1 on white */
+  --color-info-text: hsl(224 76% 48%);      /* 6.66:1 on white */
 
   /* Grays (HSL) */
   --color-gray-0: hsl(0 0% 100%);
