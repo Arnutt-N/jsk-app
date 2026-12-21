@@ -143,6 +143,21 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
     if isinstance(event.message, TextMessageContent):
         text = event.message.text.strip()
 
+        from app.services.staff_recovery_service import is_staff_recovery_command
+
+        if is_staff_recovery_command(text):
+            # Intercept before save_message so recovery tokens never enter chat history.
+            box.append(
+                reply(
+                    partial(
+                        line_svc.reply_text,
+                        event.reply_token,
+                        "เพื่อความปลอดภัย กรุณาใช้รหัสกู้คืนผ่านหน้าเว็บตั้งรหัสผ่านใหม่โดยตรง ระบบจะไม่บันทึกข้อความนี้",
+                    )
+                )
+            )
+            return
+
         saved_message = await line_svc.save_message(
             db=db,
             line_user_id=line_user_id,
