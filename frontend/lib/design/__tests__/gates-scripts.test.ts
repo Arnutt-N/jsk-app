@@ -2,10 +2,11 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { runGate } from '../../../scripts/run-gates.mjs'
 
 const TRUNCATE_SCRIPT = path.resolve(__dirname, '../../../scripts/lint_truncated_title_ast.mjs')
+const RUN_GATES_SCRIPT = path.resolve(__dirname, '../../../scripts/run-gates.mjs')
 
 function runTruncateFixture(source: string) {
   const dir = mkdtempSync(path.join(tmpdir(), 'jsk-trunc-fixture-'))
@@ -49,7 +50,15 @@ describe('UI quality gate scripts', () => {
     expect(res.status).toBe(0)
   })
 
-  it('marks timed-out gates as INCONCLUSIVE with exit code 2', () => {
+  it('marks timed-out gates as INCONCLUSIVE with exit code 2', async () => {
+    // Load dynamically because .vercelignore strips scripts/ during Vercel builds.
+    const runGatesUrl = pathToFileURL(RUN_GATES_SCRIPT).href
+    const { runGate } = (await import(/* @vite-ignore */ runGatesUrl)) as {
+      runGate: (
+        spec: { name: string; command: string; args: string[] },
+        options?: { timeoutMs?: number },
+      ) => { status: string; exitCode: number }
+    }
     const result = runGate(
       {
         name: 'slow-fixture',
