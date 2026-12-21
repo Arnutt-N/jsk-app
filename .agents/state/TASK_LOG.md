@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 366 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 367 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-21 17:39 — antigravity — completed
+
+Completed Tier 3 and full huangua-works adoption (12/12 PRs merged): PR #424 T3.3 ErrorSummary/isPending/note-isolation/agentRules, PR #425 T3.2 Bangkok missing_days + sr-only chart tables, PR #426 T3.1 zero-SMTP staff password recovery + migration 20261221_01_staff_rec, PR #427 T3.4 5-min pre-intake photo buffer + /admin/design inspector, PR #428 README update, plus graft (8,500 nodes) and graphify (31,351 nodes) refresh; main at 1cd34fc.
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261221-1739.json`
+- Summary: `project-log-md/antigravity/session-summary-20261221-1739.md`
+
+---
 
 ### 2026-12-21 13:29 — antigravity — completed
 

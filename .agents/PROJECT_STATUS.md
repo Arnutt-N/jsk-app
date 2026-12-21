@@ -1,6 +1,6 @@
 # Project Status: SknApp
 
-> **Last Updated:** 2026-12-21 13:29 by Antigravity (Completed Tier 2 of huangua-works adoption PR #419 T2.2 LINE reply classifier + duplicate-)
+> **Last Updated:** 2026-12-21 17:39 by Antigravity (Completed Tier 3 and full huangua-works adoption 12/12 PRs merged: PR #424 T3.3 ErrorSumma)
 
 ## Thai Summary
 **สถานะล่าสุด (2026-10-27)** — งานตรวจโค้ดรอบใหม่ Task 22 เสร็จ: เปิดประตูตรวจโค้ดหลังบ้าน (ruff) ใน CI แล้ว, PR #301 (draft) CI เขียวครบทุกด่าน; เหลืออีก 29 งาน เริ่มจาก Phase 0 (CI tasks 13, 14, 18, 24) — ดูรายละเอียดใน `project-log-md/pi/session-summary-20261027-1225.md`
@@ -126,6 +126,7 @@
 - [2026-07-20] PR #152 (P1.1b frontend page cleanup) merged to `main` (`6fb5aa9`), CI green, Vercel deployed (dark, flag off). Backend healthy on Koyeb (`/api/v1/health` OK). COOKIE_AUTH_MODE=dual prod rollout deferred to Backlog (user decision 2026-07-20) — next agent: see Backlog top item for exact flip steps.
 
 ## Recent Completions
+- [2026-12-21 17:39] Antigravity: Completed Tier 3 and full huangua-works adoption (12/12 PRs merged): PR #424 T3.3 ErrorSummary/isPending/note-isolation/agentRules, PR #425 T3.2 Bangkok missing_days + sr-only chart tables, PR #426 T3.1 zero-SMTP staff password recovery + m (Antigravity)
 - [2026-12-21 13:29] Antigravity: Completed Tier 2 of huangua-works adoption (PR #419 T2.2 LINE reply classifier + duplicate-push guard, PR #420 T2.4 rate-limit policy registry + atomic Redis sliding window, PR #421 T2.3 CSAT round_ref + neutral stars + LiffStateRedirect, P (Antigravity)
 - [2026-12-21 11:49] Antigravity: Completed Tier 1 of huangua-works adoption (PR #413 PRD/PRP plan, PR #414 T1.4 upload hardening, PR #415 T1.2 preflight env/schema health, PR #416 T1.1 UI quality gates + WCAG contrast + a11y E2E, PR #417 T1.3 encrypted Google Drive backup  (Antigravity)
 - [2026-12-20 23:42] Antigravity: Measured and closed C3 broadcast scheduler (NO CHANGE); all 4 performance candidates C1-C4 are now closed. (Antigravity)
