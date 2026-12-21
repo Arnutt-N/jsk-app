@@ -11,6 +11,7 @@ aliases over the generic attributes, so existing call sites
 import logging
 import time
 from typing import Dict, List
+from uuid import uuid4
 
 from app.core.config import settings
 from app.core.redis_client import redis_client
@@ -149,3 +150,78 @@ class WebSocketRateLimiter(SlidingWindowLimiter):
 
 # Singleton instance
 ws_rate_limiter = WebSocketRateLimiter()
+
+
+# Atomic sliding window: prune expired entries, insert member, check its rank,
+# refresh TTL, and drop the member back out if the window is already full.
+_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local max_events = tonumber(ARGV[3])
+local member = ARGV[4]
+local cutoff = now - window
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+if redis.call('ZCARD', key) >= max_events then
+    return 0
+end
+redis.call('ZADD', key, now, member)
+local rank = redis.call('ZRANK', key, member)
+redis.call('EXPIRE', key, math.ceil(window))
+if rank and rank >= max_events then
+    redis.call('ZREM', key, member)
+    return 0
+end
+return 1
+"""
+
+
+class AsyncRedisSlidingWindowLimiter:
+    """Atomic cross-worker sliding-window limiter backed by a Redis sorted set."""
+
+    def __init__(self, max_events: int, window_seconds: int, *, redis_override=None):
+        if max_events < 1:
+            raise ValueError("max_events must be >= 1")
+        if window_seconds < 1:
+            raise ValueError("window_seconds must be >= 1")
+        self.max_events = max_events
+        self.window_seconds = window_seconds
+        self._redis_override = redis_override
+
+    async def is_allowed(self, key: str, *, now: float | None = None) -> bool | None:
+        handle = self._redis_override if self._redis_override is not None else redis_client._redis
+        if handle is None:
+            return None
+        now_ts = time.time() if now is None else now
+        member = f"{now_ts:.6f}:{uuid4().hex}"
+        try:
+            result = await handle.eval(
+                _SLIDING_WINDOW_LUA,
+                1,
+                key,
+                now_ts,
+                self.window_seconds,
+                self.max_events,
+                member,
+            )
+            return bool(int(result))
+        except Exception as exc:
+            logger.warning("Redis sliding-window error for %s: %s", key, exc)
+            return None
+
+
+async def sliding_window_allow(
+    key: str,
+    *,
+    max_events: int,
+    window_seconds: int,
+    now: float | None = None,
+    redis_override=None,
+) -> bool | None:
+    limiter = AsyncRedisSlidingWindowLimiter(
+        max_events=max_events,
+        window_seconds=window_seconds,
+        redis_override=redis_override,
+    )
+    return await limiter.is_allowed(key, now=now)
