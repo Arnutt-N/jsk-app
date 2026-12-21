@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.redis_client import redis_client
 from app.services.message_intake.pre_intake_photo_buffer import (
     PRE_INTAKE_BUFFER_MAX_ITEMS,
     PRE_INTAKE_BUFFER_TTL_SECONDS,
@@ -10,6 +11,12 @@ from app.services.message_intake.pre_intake_photo_buffer import (
     apply_single_field_edit,
     extract_media_id_from_payload,
 )
+
+
+@pytest.fixture(autouse=True)
+def _force_memory_buffer(monkeypatch):
+    # Fake monotonic clock tests require the in-process backend instead of live CI Redis.
+    monkeypatch.setattr(redis_client, "_redis", None)
 
 
 @pytest.mark.asyncio
