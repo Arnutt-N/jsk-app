@@ -1,8 +1,17 @@
 <!-- GENERATED — do not hand-edit. Regenerate: node .agents/scripts/gen-handoff-views.cjs -->
 # Task Log (generated)
 
-> Source of truth: `.agents/state/checkpoints/*.json` — 365 active handoffs, 12 platforms.
+> Source of truth: `.agents/state/checkpoints/*.json` — 366 active handoffs, 12 platforms.
 > Newest first. Keyed by timestamp + platform (no fragile sequential numbers).
+
+### 2026-12-21 13:29 — antigravity — completed
+
+Completed Tier 2 of huangua-works adoption (PR #419 T2.2 LINE reply classifier + duplicate-push guard, PR #420 T2.4 rate-limit policy registry + atomic Redis sliding window, PR #421 T2.3 CSAT round_ref + neutral stars + LiffStateRedirect, PR #422 T2.1 multi-channel staff notification settlement + optional LINE OA/Discord); all merged to main at bcae04b.
+
+- Checkpoint: `.agents/state/checkpoints/handover-antigravity-20261221-1329.json`
+- Summary: `project-log-md/antigravity/session-summary-20261221-1329.md`
+
+---
 
 ### 2026-12-21 11:49 — antigravity — completed
 
