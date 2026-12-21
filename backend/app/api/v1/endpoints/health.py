@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_admin, get_db
+from app.core.config import settings
 from app.core.pseudonym_gate import get_gate_status
 from app.core.redis_client import redis_client
 from app.core.websocket_health import ws_health_monitor
@@ -16,6 +17,13 @@ from app.models.user import User
 router = APIRouter()
 
 logger = logging.getLogger(__name__)
+
+
+def _optional_service_status(configured: bool) -> dict[str, object]:
+    return {
+        "status": "configured" if configured else "unconfigured",
+        "optional": True,
+    }
 
 
 @router.get("/health")
@@ -160,6 +168,21 @@ async def detailed_health(
     except Exception:
         logger.exception("health detailed webhook recovery check failed")
         checks["services"]["webhook_recovery"] = {"status": "unhealthy"}
+
+    # Keep optional integrations non-blocking so intentionally omitted channels
+    # do not trip readiness or watchdog alerts.
+    checks["services"]["smtp"] = _optional_service_status(
+        bool(settings.SMTP_HOST.strip())
+    )
+    checks["services"]["line_messaging"] = _optional_service_status(
+        bool(
+            settings.LINE_CHANNEL_ACCESS_TOKEN.strip()
+            and settings.LINE_CHANNEL_SECRET.strip()
+        )
+    )
+    checks["services"]["line_login"] = _optional_service_status(
+        bool(settings.LINE_LOGIN_CHANNEL_ID.strip())
+    )
 
     return checks
 
