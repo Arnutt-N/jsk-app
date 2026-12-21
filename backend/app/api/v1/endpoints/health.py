@@ -183,6 +183,15 @@ async def detailed_health(
     checks["services"]["line_login"] = _optional_service_status(
         bool(settings.LINE_LOGIN_CHANNEL_ID.strip())
     )
+    from app.services.discord_notify_service import discord_notify_service
+    from app.services.staff_line_oa_service import staff_line_oa_service
+
+    checks["services"]["staff_line_oa"] = _optional_service_status(
+        staff_line_oa_service.is_configured()
+    )
+    checks["services"]["discord"] = _optional_service_status(
+        discord_notify_service.is_configured()
+    )
 
     return checks
 
