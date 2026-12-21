@@ -66,6 +66,11 @@ export const ADMIN_ROUTES = {
     path: '/admin',
     allowedRoles: WORKFLOW_AND_VIEWER,
   },
+  design: {
+    path: '/admin/design',
+    allowedRoles: ADMIN_ONLY,
+    nav: false,
+  },
   requests: {
     path: '/admin/requests',
     allowedRoles: WORKFLOW_AND_VIEWER,
