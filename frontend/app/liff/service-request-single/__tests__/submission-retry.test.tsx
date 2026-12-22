@@ -78,6 +78,18 @@ describe('F02: single-page submission id follows the sent payload', () => {
   });
   afterEach(() => { global.fetch = originalFetch; });
 
+  it('submits the phone as phone_number, the only name the API stores', { timeout: 20000 }, async () => {
+    submitMock.mockResolvedValue(jsonResponse(201, {}));
+    const { container } = render(<LiffServiceRequestSingle />);
+    await fillValidForm(container);
+
+    await confirmSubmit(container);
+
+    await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
+    expect(submitMock.mock.calls[0][0]).toMatchObject({ phone_number: '0812345679' });
+    expect(submitMock.mock.calls[0][0]).not.toHaveProperty('phone');
+  });
+
   it('keeps one id for an unchanged retry, rotates on edit, and offers explicit new case', { timeout: 20000 }, async () => {
     submitMock
       .mockRejectedValueOnce(new Error('network lost'))

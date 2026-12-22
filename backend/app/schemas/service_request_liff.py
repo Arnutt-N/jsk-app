@@ -74,7 +74,7 @@ class ServiceRequestCreate(BaseModel):
                 "prefix": "นาย",
                 "firstname": "สมชาย",
                 "lastname": "ใจดี",
-                "phone": "0812345678",
+                "phone_number": "0812345678",
                 "email": "somchai@example.com",
                 "agency": "ยุติธรรมจังหวัดเชียงใหม่",
                 "province": "เชียงใหม่",

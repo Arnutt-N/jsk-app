@@ -9,7 +9,7 @@ import requests
 DEFAULT_URL = "http://localhost:8000/api/v1/liff/service-requests"
 DEFAULT_PAYLOAD = {
     "name": "Test User",
-    "phone": "0812345678",
+    "phone_number": "0812345678",
     "service_type": "Test Category",
     "description": "Scanning API Test",
     "line_user_id": "U1234567890dummy",
