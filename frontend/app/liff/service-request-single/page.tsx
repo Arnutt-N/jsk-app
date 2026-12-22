@@ -261,8 +261,10 @@ export default function LiffServiceRequestSingle() {
         setSubmitConflict(false)
 
         try {
+            const { phone, ...formFields } = formData
             const payload: Record<string, unknown> = {
-                ...formData,
+                ...formFields,
+                phone_number: phone,
                 line_user_id: profile?.userId || 'GUEST'
             }
 
