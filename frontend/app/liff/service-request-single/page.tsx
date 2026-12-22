@@ -24,6 +24,7 @@ import {
 import { logger } from '@/lib/logger';
 import { TOPIC_OPTIONS } from '@/lib/constants/categories'
 import { PREFIX_OPTIONS } from '@/lib/constants/prefixes'
+import { AGENCIES } from '@/lib/constants/agencies'
 import { isValidPhone } from '@/lib/liff/validation'
 import { loadTaxonomy, type TaxonomyTable } from '@/lib/booking/service-mapping'
 import { useLiffInit, getWindowLiff } from '@/hooks/useLiffInit'
@@ -479,11 +480,7 @@ export default function LiffServiceRequestSingle() {
                                     name="agency"
                                     value={formData.agency}
                                     onChange={handleChange}
-                                    options={[
-                                        { value: 'ศูนย์ยุติธรรมชุมชน', label: 'ศูนย์ยุติธรรมชุมชน' },
-                                        { value: 'ศูนย์ดำรงธรรม', label: 'ศูนย์ดำรงธรรม' },
-                                        { value: 'สถานีตำรวจภูธร', label: 'สถานีตำรวจภูธร' },
-                                    ]}
+                                    options={[...AGENCIES]}
                                     placeholder="-- เลือกหน่วยงานของท่าน --"
                                     state={fieldErrors.agency ? 'error' : 'default'}
                                     required

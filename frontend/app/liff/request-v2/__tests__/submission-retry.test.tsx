@@ -2,6 +2,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffRequestV2 from '../page';
+import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
   useLiffInit: () => ({ idToken: 'tok', initDone: true, profile: null, isInLineApp: true }),
@@ -40,12 +41,13 @@ function changeByName(container: HTMLElement, name: string, value: string) {
 }
 
 async function fillValidForm(container: HTMLElement) {
-  changeByName(container, 'prefix', 'นาย');
-  changeByName(container, 'firstname', 'สมชาย');
-  changeByName(container, 'lastname', 'ใจดี');
-  changeByName(container, 'phone', '0812345679');
+  changeByName(container, 'prefix', standardIntake.prefix);
+  changeByName(container, 'firstname', standardIntake.firstname);
+  changeByName(container, 'lastname', standardIntake.lastname);
+  changeByName(container, 'phone', standardIntake.phone_number);
+  changeByName(container, 'email', standardIntake.email);
   const agency = container.querySelector('[name="agency"]') as HTMLSelectElement;
-  fireEvent.change(agency, { target: { value: agency.options[1].value } });
+  fireEvent.change(agency, { target: { value: standardIntake.agency } });
   await waitFor(() => expect(container.querySelector('#province')!.querySelectorAll('option').length).toBeGreaterThan(1));
   fireEvent.change(container.querySelector('#province')!, { target: { value: '1' } });
   await waitFor(() => expect(container.querySelector('#district')!.querySelectorAll('option').length).toBeGreaterThan(1));
@@ -82,6 +84,13 @@ describe('F02: request-v2 submission id follows the sent payload', () => {
     fireEvent.submit(container.querySelector('form')!);
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
     const firstId = submitMock.mock.calls[0][2] as string;
+    expect(submitMock.mock.calls[0][0]).toMatchObject({
+      ...standardIntake,
+      topic_category: 'แจ้งเบาะแสยาเสพติด',
+      topic_subcategory: 'ปัญหายาเสพติด',
+      line_user_id: 'GUEST',
+      attachments: [],
+    });
 
     // Lost reply: unchanged retry must send the same id.
     fireEvent.submit(container.querySelector('form')!);

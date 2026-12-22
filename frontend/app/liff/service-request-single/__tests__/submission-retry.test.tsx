@@ -2,6 +2,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffServiceRequestSingle from '../page';
+import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
   useLiffInit: () => ({ idToken: 'tok', initDone: true, profile: null, isInLineApp: true }),
@@ -37,6 +38,9 @@ const originalFetch = global.fetch;
 function jsonResponse(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
+function pickOption(select: HTMLElement, value: string) {
+  fireEvent.change(select, { target: { value } });
+}
 function pickFirstRealOption(select: HTMLElement) {
   const opts = (select as HTMLSelectElement).querySelectorAll('option');
   fireEvent.change(select, { target: { value: opts[1].value } });
@@ -45,7 +49,7 @@ async function fillValidForm(container: HTMLElement) {
   fireEvent.change(container.querySelector('select[name="prefix"]')!, { target: { value: 'นาย' } });
   fireEvent.change(container.querySelector('input[name="firstname"]')!, { target: { value: 'สมชาย' } });
   fireEvent.change(container.querySelector('input[name="lastname"]')!, { target: { value: 'ใจดี' } });
-  fireEvent.change(container.querySelector('input[name="phone"]')!, { target: { value: '0812345679' } });
+  fireEvent.change(container.querySelector('input[name="phone"]')!, { target: { value: '+66810000000' } });
   pickFirstRealOption(container.querySelector('select[name="agency"]')!);
   await waitFor(() => expect(container.querySelector('#province')!.querySelectorAll('option').length).toBe(2));
   fireEvent.change(container.querySelector('#province')!, { target: { value: '1' } });
@@ -53,9 +57,9 @@ async function fillValidForm(container: HTMLElement) {
   fireEvent.change(container.querySelector('#district')!, { target: { value: '10' } });
   await waitFor(() => expect(container.querySelector('select[name="sub_district"]')!.querySelectorAll('option').length).toBe(2));
   fireEvent.change(container.querySelector('select[name="sub_district"]')!, { target: { value: '100' } });
-  pickFirstRealOption(container.querySelector('select[name="topic_category"]')!);
+  pickOption(container.querySelector('select[name="topic_category"]')!, standardIntake.topic_category);
   await waitFor(() => expect(container.querySelector('select[name="topic_subcategory"]')!.querySelectorAll('option').length).toBeGreaterThan(1));
-  pickFirstRealOption(container.querySelector('select[name="topic_subcategory"]')!);
+  pickOption(container.querySelector('select[name="topic_subcategory"]')!, standardIntake.topic_subcategory);
   fireEvent.change(container.querySelector('[name="description"]')!, { target: { value: 'รายละเอียดคำร้องทดสอบ' } });
 }
 
@@ -72,21 +76,41 @@ describe('F02: single-page submission id follows the sent payload', () => {
       if (String(url).includes('/api/v1/locations/provinces')) {
         return jsonResponse(200, [{ PROVINCE_ID: 1, PROVINCE_THAI: 'กทม' }]);
       }
-      return originalFetch(url);
+      if (String(url).endsWith('/taxonomy')) {
+        return jsonResponse(200, {
+          [standardIntake.topic_category]: [standardIntake.topic_subcategory],
+        });
+      }
+      throw new Error('Unexpected fetch in single-page form test');
     }) as unknown as typeof fetch;
     window.scrollTo = vi.fn();
   });
   afterEach(() => { global.fetch = originalFetch; });
 
-  it('submits the phone as phone_number, the only name the API stores', { timeout: 20000 }, async () => {
+  it('submits standard answers and a Thai phone with its leading zero', async () => {
     submitMock.mockResolvedValue(jsonResponse(201, {}));
     const { container } = render(<LiffServiceRequestSingle />);
     await fillValidForm(container);
 
+    const agencySelect = container.querySelector('select[name="agency"]') as HTMLSelectElement;
+    expect(Array.from(agencySelect.options).slice(1).map((option) => option.value)).toEqual(
+      ['ศูนย์ยุติธรรมชุมชน', 'ศูนย์ดำรงธรรม', 'สถานีตำรวจภูธร', 'ผู้นำชุมชนและจิตอาสา'],
+    );
+    fireEvent.change(agencySelect, { target: { value: standardIntake.agency } });
+    fireEvent.change(container.querySelector('input[name="phone"]')!, {
+      target: { value: `+66${standardIntake.phone_number.slice(1)}` },
+    });
+    fireEvent.change(container.querySelector('input[name="email"]')!, {
+      target: { value: standardIntake.email },
+    });
+
     await confirmSubmit(container);
 
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
-    expect(submitMock.mock.calls[0][0]).toMatchObject({ phone_number: '0812345679' });
+    expect(submitMock.mock.calls[0][0]).toMatchObject({
+      ...standardIntake,
+      line_user_id: 'GUEST',
+    });
     expect(submitMock.mock.calls[0][0]).not.toHaveProperty('phone');
   });
 

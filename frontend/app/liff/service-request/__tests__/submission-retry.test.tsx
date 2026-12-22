@@ -2,6 +2,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffServiceRequest from '../page';
+import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
   useLiffInit: () => ({ idToken: 'tok', initDone: true, profile: null, isInLineApp: true, setIsInLineApp: vi.fn() }),
@@ -42,13 +43,16 @@ function pickFirstRealOption(select: HTMLElement) {
   fireEvent.change(select, { target: { value: opts[1].value } });
 }
 async function reachSubmitStep(container: HTMLElement) {
-  fireEvent.change(container.querySelector('select[name="prefix"]')!, { target: { value: 'นาย' } });
-  fireEvent.change(container.querySelector('input[name="firstname"]')!, { target: { value: 'สมชาย' } });
-  fireEvent.change(container.querySelector('input[name="lastname"]')!, { target: { value: 'ใจดี' } });
-  fireEvent.change(container.querySelector('input[name="phone_number"]')!, { target: { value: '0812345679' } });
+  fireEvent.change(container.querySelector('select[name="prefix"]')!, { target: { value: standardIntake.prefix } });
+  fireEvent.change(container.querySelector('input[name="firstname"]')!, { target: { value: standardIntake.firstname } });
+  fireEvent.change(container.querySelector('input[name="lastname"]')!, { target: { value: standardIntake.lastname } });
+  fireEvent.change(container.querySelector('input[name="phone_number"]')!, { target: { value: standardIntake.phone_number } });
+  fireEvent.change(container.querySelector('input[name="email"]')!, { target: { value: standardIntake.email } });
   fireEvent.click(screen.getByRole('button', { name: 'ถัดไป' }));
   await waitFor(() => expect(container.querySelectorAll('select').length).toBeGreaterThanOrEqual(3));
-  pickFirstRealOption(container.querySelector('select[name="agency"]')!);
+  fireEvent.change(container.querySelector('select[name="agency"]')!, {
+    target: { value: standardIntake.agency },
+  });
   await waitFor(() => expect(container.querySelectorAll('select')[1].querySelectorAll('option').length).toBe(2));
   fireEvent.change(container.querySelectorAll('select')[1], { target: { value: '1' } });
   await waitFor(() => expect(container.querySelectorAll('select')[2].querySelectorAll('option').length).toBe(2));
@@ -103,6 +107,11 @@ describe('F02: wizard submission id follows the sent payload', () => {
     await confirmSubmit();
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
     const firstId = submitMock.mock.calls[0][2] as string;
+    expect(submitMock.mock.calls[0][0]).toMatchObject({
+      ...standardIntake,
+      line_user_id: null,
+      attachments: [],
+    });
 
     await confirmSubmit();
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
