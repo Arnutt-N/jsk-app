@@ -12,6 +12,7 @@ from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models import ChatIntakeDraft, ChatIntakeProcessedEvent
+from app.models.service_request import ServiceRequest
 from app.models.user import User, UserRole
 from app.services.chat_intake.storage import (
     create_draft,
@@ -80,6 +81,7 @@ async def draft_sessions():
                 draft_ids = select(ChatIntakeDraft.id).where(ChatIntakeDraft.owner_id.in_(owner_ids))
                 await db.execute(ChatIntakeProcessedEvent.__table__.delete().where(ChatIntakeProcessedEvent.draft_id.in_(draft_ids)))
                 await db.execute(ChatIntakeDraft.__table__.delete().where(ChatIntakeDraft.owner_id.in_(owner_ids)))
+                await db.execute(ServiceRequest.__table__.delete().where(ServiceRequest.user_id.in_(owner_ids)))
                 await db.execute(User.__table__.delete().where(User.id.in_(owner_ids)))
                 await db.commit()
         finally:

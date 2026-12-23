@@ -14,6 +14,7 @@ from linebot.v3.messaging import (
     CameraRollAction,
     FlexContainer,
     FlexMessage,
+    MessageAction,
     PostbackAction,
     QuickReply,
     QuickReplyItem,
@@ -94,6 +95,11 @@ def quick_reply(token: Token, *buttons: Button) -> list[QuickReplyItem]:
         )
         for button in buttons
     ]
+
+
+def message_quick_reply(*choices: tuple[str, str]) -> list[QuickReplyItem]:
+    """(label, text) buttons that send text, so they outlive the draft."""
+    return [QuickReplyItem(action=MessageAction(label=label, text=text)) for label, text in choices]
 
 
 def photo_quick_reply() -> list[QuickReplyItem]:

@@ -120,8 +120,8 @@ async def test_answering_every_question_reaches_a_masked_review(chat):
     assert answers["agency"] == "ผู้นำชุมชนและจิตอาสา"
     assert "11. เบอร์โทรศัพท์: •••••••000" in review
     assert "กำนัน ผู้ใหญ่บ้าน" in review and "12. อีเมล: -" in review
-    assert "ยังส่งเรื่องผ่านแชทไม่ได้" in await chat("ยืนยันส่งเรื่อง")
     assert "0810000000" in await chat("ดูรายละเอียด")
+    assert "เลขติดตาม" in await chat("ยืนยันส่งเรื่อง")
     assert await chat("สวัสดี") is None
 
 
