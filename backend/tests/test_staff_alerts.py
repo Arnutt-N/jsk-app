@@ -345,3 +345,44 @@ async def test_roles_without_settings_permission_change_nothing(api, role):
     ):
         response = await api.request(method, path, json=body)
         assert response.status_code == 403, path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("webhook", [123, ["https://discord.com/api/webhooks/1/a"], {"url": "x"}, None])
+async def test_a_non_string_saved_webhook_does_not_stop_the_other_channels(chat, senders, webhook):  # noqa: F811
+    await _save(chat.sessions, Provider.TELEGRAM, {"bot_token": "1:saved-bot-token", "admin_chat_id": "-100"})
+    await _save(chat.sessions, Provider.STAFF_LINE_OA, {"channel_access_token": SAVED_TOKEN, "target_id": SAVED_TARGET})
+    await _save(chat.sessions, Provider.DISCORD, {"webhook_url": webhook})
+
+    await staff_alerts.send_staff_alert(staff_alerts.REQUEST_SUPPLEMENT, "text")
+
+    senders.line.assert_awaited_once()
+    senders.telegram.assert_awaited_once()
+    senders.discord.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_non_string_saved_line_values_show_as_not_connected(api, chat):  # noqa: F811
+    await _save(chat.sessions, Provider.STAFF_LINE_OA, {"channel_access_token": 123, "target_id": 456})
+
+    response = await api.get("/staff-alerts")
+
+    assert response.status_code == 200
+    assert response.json()["channels"]["line"]["connected"] is False
+
+
+@pytest.mark.asyncio
+async def test_saving_the_masked_values_back_is_refused_and_keeps_the_real_ones(api, chat):  # noqa: F811
+    real = {"channel_access_token": SAVED_TOKEN, "target_id": SAVED_TARGET}
+    shown = (await api.put("/staff-line", json=real)).json()
+
+    for body in (
+        {**real, "channel_access_token": shown["token_masked"]},
+        {**real, "target_id": shown["target_masked"]},
+        {"channel_access_token": "****", "target_id": "****"},
+    ):
+        assert (await api.put("/staff-line", json=body)).status_code == 422, body
+
+    async with chat.sessions() as db:
+        line = await staff_line_oa_service.load_config(db)
+    assert (line.token, line.target_id) == (SAVED_TOKEN, SAVED_TARGET)

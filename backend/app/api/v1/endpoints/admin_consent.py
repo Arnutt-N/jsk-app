@@ -1,5 +1,7 @@
 """Edit the PDPA consent sentence."""
 
+import unicodedata
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +15,15 @@ from app.services import consent_text
 
 router = APIRouter()
 
+# Characters that draw nothing although Unicode files them as letters or symbols.
+_BLANK_GLYPHS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+
+
+def _is_visible(char: str) -> bool:
+    # C: control and format. Z: separators. Mn: marks, which need a base character.
+    category = unicodedata.category(char)
+    return category[0] not in "CZ" and category != "Mn" and char not in _BLANK_GLYPHS
+
 
 class ConsentIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -21,7 +32,11 @@ class ConsentIn(BaseModel):
 
     @field_validator("text")
     @classmethod
-    def _one_newline_style(cls, value: str) -> str:
+    def _storable_and_visible(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("text must not contain NUL characters")
+        if not any(map(_is_visible, value)):
+            raise ValueError("text must have visible characters")
         return value.replace("\r\n", "\n")
 
 

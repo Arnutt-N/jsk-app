@@ -32,12 +32,15 @@ def shown_version(draft: DraftSnapshot) -> str:
     return dict(draft.answers).get(CONSENT_FIELD, DEFAULT_VERSION)
 
 
-async def consent_to_show(db: AsyncSession, draft: DraftSnapshot) -> str:
-    """The current sentence, noted on the draft as the one this screen shows."""
+async def consent_to_show(db: AsyncSession, draft: DraftSnapshot) -> tuple[str, DraftSnapshot]:
+    """The current sentence, noted on the draft as the one this screen shows.
+
+    Bind the screen's buttons to the returned draft: a changed sentence is a new version.
+    """
     consent = await load_consent(db)
     if shown_version(draft) != consent.version:
-        await note_answer(db, draft, CONSENT_FIELD, consent.version)
-    return consent.text
+        draft = await note_answer(db, draft, CONSENT_FIELD, consent.version)
+    return consent.text, draft
 
 
 def _submission_id(owner_id: int, draft_id: str) -> str:

@@ -601,9 +601,9 @@ async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
 
 
 async def _review(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
-    token = _token(draft)
     rows = await review_rows(db, dict(draft.answers))
-    consent = await consent_to_show(db, draft)
+    consent, draft = await consent_to_show(db, draft)
+    token = _token(draft)
     card = bubble(
         token,
         "ตรวจสอบข้อมูล",
