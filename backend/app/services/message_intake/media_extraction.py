@@ -1,6 +1,8 @@
 """Non-text message extraction (image, sticker, file, video, audio)."""
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+
 from ._deps import get_line_service
 
 
@@ -69,5 +71,9 @@ async def extract_non_text_message(message, db: AsyncSession):
             "size": media.get("size"),
             "skipped": media.get("skipped"),
         }
+
+    # Only so intake can answer it. No coordinates are kept.
+    if message_type == "location" and settings.LINE_CHAT_INTAKE_ENABLED:
+        return "location", "[Location]", {"line_message_id": line_message_id}
 
     return None, "", {}

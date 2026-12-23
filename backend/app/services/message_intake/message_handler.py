@@ -186,7 +186,8 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         if user.chat_mode and user.chat_mode.value == "HUMAN":
             logger.info(f"User {mask_line_id(line_user_id)} in HUMAN mode - skipping bot reply")
-            await pause_intake_for_staff(db, user=user)
+            if is_private_chat(event):
+                await pause_intake_for_staff(db, user=user)
             return
 
         box.append(ephemeral(partial(line_svc.show_loading_animation, line_user_id)))
@@ -359,6 +360,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
                 message_type=message_type,
                 media_id=extract_media_id_from_payload(payload),
                 event_id=getattr(event, "webhook_event_id", None),
+                skipped=(payload or {}).get("skipped"),
             )
         if answer:
             await line_svc.save_message(

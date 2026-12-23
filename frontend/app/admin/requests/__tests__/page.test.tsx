@@ -193,3 +193,25 @@ describe('AdminRequestList pagination (R3-H2)', () => {
     });
   });
 });
+
+describe('AdminRequestList request source', () => {
+  const row = (id: string, source: string) => ({
+    id,
+    firstname: 'A',
+    lastname: id,
+    topic_category: 'x',
+    status: 'PENDING',
+    agency: '',
+    province: '',
+    district: '',
+    created_at: '2026-09-03T07:44:00+07:00',
+    source,
+  });
+
+  it('marks only the requests that came from LINE chat', async () => {
+    mockApiFetch.mockResolvedValue({ ok: true, data: [row('1', 'LINE_CHAT'), row('2', 'LIFF')] });
+    render(<AdminRequestList />);
+    await screen.findByText('A 1');
+    expect(screen.getAllByText('แจ้งผ่านแชท LINE')).toHaveLength(1);
+  });
+});
