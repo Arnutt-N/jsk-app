@@ -7,6 +7,7 @@ from .broadcast import Broadcast
 from .business_hours import BusinessHours
 from .canned_response import CannedResponse
 from .chat_analytics import ChatAnalytics
+from .chat_intake_draft import ChatIntakeDraft, ChatIntakeProcessedEvent
 from .chat_session import ChatSession
 from .credential import Credential
 from .csat_response import CsatResponse
@@ -48,6 +49,8 @@ __all__ = [
     "CannedResponse",
     "ChatAnalytics",
     "ChatSession",
+    "ChatIntakeDraft",
+    "ChatIntakeProcessedEvent",
     "Credential",
     "CsatResponse",
     "DebtMediationRequest",

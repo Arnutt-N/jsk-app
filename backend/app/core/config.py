@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     STAFF_LINE_OA_TARGET_ID: str = ""
     DISCORD_WEBHOOK_ENABLED: bool = False
     DISCORD_WEBHOOK_URL: str = ""
+
+    # LINE chat intake (default off: traffic follows the original handler)
+    LINE_CHAT_INTAKE_ENABLED: bool = False
     
     # Server Base URL (for LINE media URLs - must be HTTPS)
     # Set this to your ngrok/public domain, e.g., "https://abc123.ngrok.io"

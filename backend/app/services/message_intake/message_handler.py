@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging_utils import mask_line_id
 from app.models.intent import IntentResponse
 from app.models.message import MessageDirection
+from app.services.chat_intake.routing import pause_intake_for_staff, route_intake_text
 from app.services.line_service import describe_line_message
 from app.services.outbox import (
     Outbox,
@@ -174,6 +175,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         if user.chat_mode and user.chat_mode.value == "HUMAN":
             logger.info(f"User {mask_line_id(line_user_id)} in HUMAN mode - skipping bot reply")
+            await pause_intake_for_staff(db, user=user)
             return
 
         box.append(ephemeral(partial(line_svc.show_loading_animation, line_user_id)))
@@ -212,6 +214,16 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         if re.match(r"^0\d{9}$", text):
             await handle_bind_phone(text, line_user_id, event.reply_token, db, outbox=box)
+            return
+
+        intake_reply = await route_intake_text(
+            db, user=user, text=text, event_id=getattr(event, "webhook_event_id", None)
+        )
+        if intake_reply is not None:
+            if intake_reply:
+                box.append(
+                    reply(partial(line_svc.reply_text, event.reply_token, intake_reply))
+                )
             return
 
         responses, cat_name, keyword_match = await resolve_reply_responses(text, db)

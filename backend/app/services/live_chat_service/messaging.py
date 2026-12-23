@@ -13,6 +13,7 @@ from app.models.chat_session import ChatSession, SessionStatus
 from app.models.message import MessageDirection
 from app.models.user import ChatMode, User
 from app.schemas.message import message_payload_dict
+from app.services.chat_intake.routing import pause_intake_for_staff
 from app.services.line_service import line_service
 from app.services.user_identity_service import resolve_by_line_id
 
@@ -210,5 +211,7 @@ class MessagingMixin:
         user = await resolve_by_line_id(db, line_user_id)
         if user:
             user.chat_mode = mode
+            if mode == ChatMode.HUMAN:
+                await pause_intake_for_staff(db, user=user)
             return True
         return False

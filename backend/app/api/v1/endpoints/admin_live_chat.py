@@ -28,6 +28,7 @@ from app.schemas.live_chat import (
 from app.schemas.message import MessagePage, MessageResponse
 from app.schemas.ws_events import TransferSessionPayload, WSEventType
 from app.services.analytics_service import analytics_service
+from app.services.chat_intake.routing import pause_intake_for_staff
 from app.services.friend_service import friend_service
 from app.services.line_service import line_service
 from app.services.live_chat_service import (
@@ -508,6 +509,7 @@ async def create_conversation(
 
     # 3. Set user chat_mode to HUMAN
     user.chat_mode = ChatMode.HUMAN
+    await pause_intake_for_staff(db, user=user)
 
     # 4. Create ChatSession as ACTIVE with current operator
     now = datetime.now(timezone.utc)

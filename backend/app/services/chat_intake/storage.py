@@ -1,0 +1,216 @@
+"""PostgreSQL-backed draft transitions. Caller owns commit and rollback."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.chat_intake_draft import ChatIntakeDraft, ChatIntakeProcessedEvent
+from app.models.user import User
+from app.services.chat_intake.transitions import (
+    ACTIVE_STATES,
+    PAUSABLE_STATES,
+    DraftSnapshot,
+    DraftState,
+    TransitionAction,
+    expire_if_idle,
+    transition,
+)
+from app.services.chat_intake.transitions import create_draft as new_draft
+
+_ACTIVE_STATES = tuple(state.value for state in ACTIVE_STATES)
+
+
+def _expire_if_idle(row: ChatIntakeDraft, *, now: datetime) -> DraftSnapshot:
+    expired = expire_if_idle(_snapshot(row), now=now)
+    if expired.version == row.version:
+        return expired
+    row.state = expired.state.value
+    row.version = expired.version
+    row.answers = []
+    row.pending_field = None
+    row.updated_at = now
+    return expired
+
+
+def _active_query(owner_id: int, channel: str):
+    return (
+        select(ChatIntakeDraft)
+        .where(
+            ChatIntakeDraft.owner_id == owner_id,
+            ChatIntakeDraft.channel == channel,
+            ChatIntakeDraft.state.in_(_ACTIVE_STATES),
+        )
+        .execution_options(populate_existing=True)
+    )
+
+
+async def _claim_event(db: AsyncSession, event_id: str, row_id: int) -> bool:
+    """Record the event as applied. False means it was already applied."""
+    result = await db.execute(
+        insert(ChatIntakeProcessedEvent)
+        .values(event_id=event_id, draft_id=row_id)
+        .on_conflict_do_nothing(index_elements=[ChatIntakeProcessedEvent.event_id])
+        .returning(ChatIntakeProcessedEvent.event_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def load_draft(
+    db: AsyncSession, *, owner_id: int, channel: str, now: datetime
+) -> DraftSnapshot | None:
+    query = _active_query(owner_id, channel)
+    row = (await db.execute(query)).scalar_one_or_none()
+    if row is not None and expire_if_idle(_snapshot(row), now=now).state is DraftState.EXPIRED:
+        # Re-read under lock before writing: a concurrent transition may have
+        # refreshed or closed this draft. Live drafts are read without a lock.
+        row = (await db.execute(query.with_for_update())).scalar_one_or_none()
+    if row is None:
+        return None
+    snapshot = _expire_if_idle(row, now=now)
+    if snapshot.state is DraftState.EXPIRED:
+        await db.flush()
+        return None
+    return snapshot
+
+
+async def pause_open_draft(db: AsyncSession, *, owner_id: int, channel: str, now: datetime) -> None:
+    """Pause a draft being filled in or reviewed. Idempotent, so it needs no event ID."""
+    await db.execute(
+        update(ChatIntakeDraft)
+        .where(
+            ChatIntakeDraft.owner_id == owner_id,
+            ChatIntakeDraft.channel == channel,
+            ChatIntakeDraft.state.in_([state.value for state in PAUSABLE_STATES]),
+        )
+        .values(state=DraftState.PAUSED.value, version=ChatIntakeDraft.version + 1, updated_at=now)
+    )
+
+
+def _snapshot(row: ChatIntakeDraft) -> DraftSnapshot:
+    return DraftSnapshot(
+        owner_key=str(row.owner_id),
+        channel=row.channel,
+        draft_id=row.draft_id,
+        state=DraftState(row.state),
+        version=row.version,
+        idle_expires_at=row.idle_expires_at,
+        idle_timeout=timedelta(seconds=row.idle_timeout_seconds),
+        answers=tuple((str(field), str(value)) for field, value in row.answers),
+        pending_field=row.pending_field,
+    )
+
+
+async def create_draft(
+    db: AsyncSession,
+    *,
+    owner_id: int,
+    channel: str,
+    draft_id: str,
+    now: datetime,
+    idle_timeout: timedelta,
+    event_id: str | None = None,
+) -> DraftSnapshot | None:
+    if owner_id <= 0:
+        raise ValueError("owner_id must identify an existing verified owner")
+    if not channel.strip() or not draft_id.strip():
+        raise ValueError("channel and draft ID must not be blank")
+    if event_id is not None and not event_id.strip():
+        raise ValueError("event ID must not be blank")
+    if not isinstance(idle_timeout, timedelta) or idle_timeout <= timedelta(0):
+        raise ValueError("idle timeout must be a positive duration")
+    idle_timeout_seconds = idle_timeout.total_seconds()
+    if not idle_timeout_seconds.is_integer():
+        raise ValueError("idle timeout must be a whole number of seconds")
+    owner = await db.get(User, owner_id)
+    if owner is None or owner.line_user_id_hash is None:
+        raise ValueError("owner_id must identify an existing verified LINE owner")
+    snapshot = new_draft(
+        owner_key=str(owner_id),
+        channel=channel,
+        draft_id=draft_id,
+        now=now,
+        idle_timeout=idle_timeout,
+    )
+    active_query = _active_query(owner_id, channel).with_for_update()
+    active_row = (await db.execute(active_query)).scalar_one_or_none()
+    if active_row is not None:
+        if _expire_if_idle(active_row, now=now).state is not DraftState.EXPIRED:
+            return None
+        await db.flush()
+
+    async with db.begin_nested() as savepoint:
+        result = await db.execute(
+            insert(ChatIntakeDraft)
+            .values(
+                owner_id=owner_id,
+                channel=channel,
+                draft_id=draft_id,
+                state=snapshot.state.value,
+                version=snapshot.version,
+                idle_expires_at=snapshot.idle_expires_at,
+                idle_timeout_seconds=int(idle_timeout_seconds),
+                answers=[],
+            )
+            .on_conflict_do_nothing()
+            .returning(ChatIntakeDraft.id)
+        )
+        row_id = result.scalar_one_or_none()
+        if row_id is None:
+            await savepoint.rollback()
+            return None
+        if event_id is not None and not await _claim_event(db, event_id, row_id):
+            await savepoint.rollback()
+            return None
+    return snapshot
+
+
+async def transition_draft(
+    db: AsyncSession,
+    *,
+    owner_id: int,
+    channel: str,
+    draft_id: str,
+    expected_version: int,
+    action: TransitionAction,
+    now: datetime,
+    event_id: str,
+) -> DraftSnapshot | None:
+    if owner_id <= 0 or expected_version <= 0:
+        raise ValueError("owner and expected version must be positive")
+    if not draft_id.strip() or not event_id.strip():
+        raise ValueError("draft and event IDs must not be blank")
+    result = await db.execute(
+        select(ChatIntakeDraft)
+        .where(
+            ChatIntakeDraft.owner_id == owner_id,
+            ChatIntakeDraft.channel == channel,
+            ChatIntakeDraft.draft_id == draft_id,
+            ChatIntakeDraft.state.in_(_ACTIVE_STATES),
+        )
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    )
+    row = result.scalar_one_or_none()
+    if row is None or row.version != expected_version:
+        return None
+
+    async with db.begin_nested() as savepoint:
+        if not await _claim_event(db, event_id, row.id):
+            await savepoint.rollback()
+            return None
+
+        updated = transition(_snapshot(row), action, now=now)
+        if updated.version == row.version:
+            return updated
+        row.state = updated.state.value
+        row.version = updated.version
+        row.idle_expires_at = updated.idle_expires_at
+        row.answers = [[field, value] for field, value in updated.answers]
+        row.pending_field = updated.pending_field
+        row.updated_at = now
+        await db.flush()
+    return updated
