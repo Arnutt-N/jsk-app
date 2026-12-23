@@ -41,7 +41,8 @@ from .commands import (
     handle_check_booking,
     handle_check_status,
 )
-from .intent_matching import resolve_reply_responses
+from .intake_reply import send_intake_reply
+from .intent_matching import is_exact_keyword, resolve_reply_responses
 from .media_extraction import extract_non_text_message
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             event_id=getattr(event, "webhook_event_id", None),
             reserved=_STATUS_COMMANDS | BOOKING_QUERY_KEYWORDS,
             handoff_keywords=partial(handoff_svc.get_configurable_keywords, db),
+            is_command=partial(is_exact_keyword, db),
         )
         if intake_reply is not None:
             if intake_reply:
@@ -218,9 +220,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
                     commit=False,
                     user_id=user.id,
                 )
-                box.append(
-                    reply(partial(line_svc.reply_text, event.reply_token, intake_reply))
-                )
+                box.append(reply(partial(send_intake_reply, line_svc, event.reply_token, intake_reply)))
             return
 
         if await handoff_svc.check_handoff_keywords(

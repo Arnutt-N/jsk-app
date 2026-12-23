@@ -41,6 +41,21 @@ def invalidate_intent_regex_cache() -> None:
     _regex_cache.clear()
 
 
+async def is_exact_keyword(db: AsyncSession, text: str) -> bool:
+    """Whether the whole text is one of the bot's active keywords."""
+    stmt = (
+        select(IntentKeyword.id)
+        .join(IntentCategory)
+        .where(
+            func.lower(IntentKeyword.keyword) == text.lower(),
+            IntentKeyword.is_active.is_(True),
+            IntentCategory.is_active.is_(True),
+        )
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
 def _like_safe(col):
     """Escape LIKE wildcards (\\, %, _) inside a keyword column expression."""
     return func.replace(

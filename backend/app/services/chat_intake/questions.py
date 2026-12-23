@@ -76,11 +76,13 @@ _CHOICE_FIELDS = frozenset(
 )
 _FREE_TEXT_FIELDS = frozenset({"description", "firstname", "lastname"})
 
-PAGE_SIZE = 10
+PAGE_SIZE = 6
 NEXT_PAGE = "ถัดไป"
 PREVIOUS_PAGE = "ก่อนหน้า"
 SKIP = "ข้าม"
 _REVIEW_DESCRIPTION_LIMIT = 300
+_CARD_DESCRIPTION_LIMIT = 40
+NO_CHOICES_TEXT = "ขณะนี้ไม่มีตัวเลือกให้เลือก พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้า หรือ “ยกเลิก”"
 # LINE limits a text message to 5000 UTF-16 units; an emoji takes two.
 _DETAIL_PAGE_SIZE = 2400
 
@@ -140,20 +142,50 @@ async def load_choices(db: AsyncSession, field: str, answers: Mapping[str, str])
             .where(SubDistrict.district_id == int(answers["district_id"]))
             .order_by(SubDistrict.name_th)
         )
-    return [(str(row_id), name.strip()) for row_id, name in (await db.execute(query)).all()]
+    # LINE rejects a whole message over one empty button label.
+    rows = (await db.execute(query)).all()
+    return [(str(row_id), name.strip()) for row_id, name in rows if name.strip()]
+
+
+def heading(field: str) -> tuple[str, str]:
+    """Card title and its one-line subtitle."""
+    section, fields = next(item for item in _SECTIONS.items() if field in item[1])
+    return _PROMPTS[field], f"{section} {fields.index(field) + 1}/{len(fields)}"
+
+
+def title_of(field: str) -> str:
+    return _TITLES[field]
+
+
+def search_choices(choices: list[tuple[str, str]], text: str) -> list[tuple[int, str, str]]:
+    """(number, value, label) of the choices containing the typed text."""
+    if len(text) < 2:
+        return []
+    return [
+        (number, value, label)
+        for number, (value, label) in enumerate(choices, 1)
+        if text in label
+    ][:PAGE_SIZE]
 
 
 def _numbered(choices: list[tuple[str, str]], start: int) -> list[str]:
     return [f"{number}. {label}" for number, (_, label) in enumerate(choices, start)]
 
 
-async def question_text(db: AsyncSession, field: str, answers: Mapping[str, str], page: int = 0) -> str:
+async def question_text(
+    db: AsyncSession,
+    field: str,
+    answers: Mapping[str, str],
+    page: int = 0,
+    choices: list[tuple[str, str]] | None = None,
+) -> str:
     section, fields = next(item for item in _SECTIONS.items() if field in item[1])
     lines = [f"{section} ({fields.index(field) + 1}/{len(fields)})", _PROMPTS[field]]
     if is_choice(field):
-        choices = await load_choices(db, field, answers)
+        if choices is None:
+            choices = await load_choices(db, field, answers)
         if not choices:
-            return "ขณะนี้ไม่มีตัวเลือกให้เลือก กรุณาแจ้งเรื่องผ่านแบบฟอร์ม หรือพิมพ์ “ยกเลิก”"
+            return NO_CHOICES_TEXT
         pages = (len(choices) - 1) // PAGE_SIZE + 1
         page %= pages
         start = page * PAGE_SIZE
@@ -166,22 +198,25 @@ async def question_text(db: AsyncSession, field: str, answers: Mapping[str, str]
 
 
 async def parse_answer(
-    db: AsyncSession, field: str, text: str, answers: Mapping[str, str]
+    db: AsyncSession,
+    field: str,
+    text: str,
+    answers: Mapping[str, str],
+    choices: list[tuple[str, str]] | None = None,
 ) -> tuple[str | None, str]:
     """Return (value, "") when accepted, else (None, explanation)."""
     if is_choice(field):
-        choices = await load_choices(db, field, answers)
+        if choices is None:
+            choices = await load_choices(db, field, answers)
         # Length first: int() raises on very long digit strings.
         if len(text) <= 6 and text.isdecimal() and 1 <= int(text) <= len(choices):
             return choices[int(text) - 1][0], ""
         for value, label in choices:
             if text == label or (field == "agency" and text == value):
                 return value, ""
-        matches = [
-            f"{number}. {label}"
-            for number, (_, label) in enumerate(choices, 1)
-            if len(text) >= 2 and text in label
-        ][:PAGE_SIZE]
+        if not choices:
+            return None, NO_CHOICES_TEXT
+        matches = [f"{number}. {label}" for number, _, label in search_choices(choices, text)]
         if matches:
             return None, "พบตัวเลือกที่ใกล้เคียง พิมพ์เลขข้อที่ต้องการ\n" + "\n".join(matches)
         return None, "ไม่พบตัวเลือกนี้ กรุณาพิมพ์เลขข้อหรือชื่อตามรายการ"
@@ -206,8 +241,9 @@ def _masked(field: str, value: str) -> str:
     return f"{local[:1]}•••@{domain}"
 
 
-async def review_text(db: AsyncSession, answers: Mapping[str, str]) -> str:
-    lines = ["ตรวจสอบข้อมูลก่อนส่ง"]
+async def review_rows(db: AsyncSession, answers: Mapping[str, str]) -> list[tuple[int, str, str]]:
+    """(number, title, shown value) per answer, contacts masked."""
+    rows = []
     for number, field in enumerate(FIELDS, 1):
         value = answers.get(field, "")
         if is_choice(field):
@@ -219,7 +255,19 @@ async def review_text(db: AsyncSession, answers: Mapping[str, str]) -> str:
             value = _masked(field, value)
         elif len(value) > _REVIEW_DESCRIPTION_LIMIT:
             value = value[:_REVIEW_DESCRIPTION_LIMIT] + "… (พิมพ์ “ดูรายละเอียด” เพื่ออ่านทั้งหมด)"
-        lines.append(f"{number}. {_TITLES[field]}: {value}")
+        rows.append((number, _TITLES[field], value))
+    return rows
+
+
+def short_value(value: str) -> str:
+    if len(value) <= _CARD_DESCRIPTION_LIMIT:
+        return value
+    return value[:_CARD_DESCRIPTION_LIMIT] + "…"
+
+
+def review_text(rows: list[tuple[int, str, str]]) -> str:
+    lines = ["ตรวจสอบข้อมูลก่อนส่ง"]
+    lines += [f"{number}. {title}: {value}" for number, title, value in rows]
     lines.append("พิมพ์ “แก้ไข” ตามด้วยเลขข้อ เช่น “แก้ไข 11” หรือ “ยกเลิก”")
     lines.append("ขณะนี้ยังส่งเรื่องผ่านแชทไม่ได้")
     return "\n".join(lines)

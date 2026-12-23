@@ -46,6 +46,7 @@ def store(monkeypatch):
     monkeypatch.setattr(routing, "load_draft", fake.load)
     monkeypatch.setattr(routing, "create_draft", fake.create)
     monkeypatch.setattr(routing, "transition_draft", fake.transition)
+    monkeypatch.setattr(routing, "_ask", AsyncMock(return_value="current question"))
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", True)
     return fake
 
@@ -129,7 +130,7 @@ async def test_duplicate_or_stale_command_is_silent(store):
 @pytest.mark.asyncio
 async def test_entry_with_active_draft_does_not_create_another(store):
     store.load.return_value = _draft(DraftState.COLLECTING)
-    assert await _route("แจ้งเรื่อง") == routing.ACTIVE_TEXT
+    assert await _route("แจ้งเรื่อง") == f"{routing.ACTIVE_TEXT}\n\ncurrent question"
     store.create.assert_not_awaited()
 
 
@@ -202,7 +203,8 @@ async def test_message_handler_wiring(
     assert route.await_count == (0 if pauses else 1)
     if route.await_count:
         kwargs = dict(route.await_args.kwargs)
-        assert kwargs.pop("handoff_keywords") and "สถานะ" in kwargs.pop("reserved")
+        assert kwargs.pop("is_command") and kwargs.pop("handoff_keywords")
+        assert "สถานะ" in kwargs.pop("reserved")
         assert kwargs == {
             "user": user, "text": "แจ้งเรื่อง", "event_id": "event-1",
         }
