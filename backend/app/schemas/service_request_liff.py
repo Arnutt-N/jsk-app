@@ -3,6 +3,8 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.services.consent_text import VERSION_PATTERN
+
 
 def _blank(value: Optional[str]) -> bool:
     """True when a string field is missing or only whitespace."""
@@ -39,6 +41,9 @@ class ServiceRequestCreate(BaseModel):
 
     # User Context
     line_user_id: Optional[str] = Field(None, max_length=100)
+
+    # Version of the PDPA sentence the form showed. Older clients send none.
+    consent_version: Optional[str] = Field(None, pattern=VERSION_PATTERN)
 
     # Legacy mapping support (optional)
     name: Optional[str] = Field(None, max_length=100) # Will be constructed from first+last if needed

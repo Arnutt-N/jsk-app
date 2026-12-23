@@ -29,6 +29,7 @@ from app.schemas.debt_mediation_liff import (
     DebtMediationResponse,
 )
 from app.schemas.service_request_liff import ServiceRequestCreate, ServiceRequestResponse
+from app.services.consent_text import liff_consent, load_consent
 from app.services.friend_service import friend_service
 from app.services.service_request_intake import build_service_request, media_attachment
 from app.services.user_identity_service import resolve_by_line_id
@@ -134,6 +135,8 @@ def _payload_hash(request: ServiceRequestCreate) -> str:
     """
     payload = request.model_dump(mode="json")
     payload.pop("line_user_id", None)
+    # The sentence can be edited between retries, and older hashes have no such field.
+    payload.pop("consent_version", None)
     for attachment in payload.get("attachments") or []:
         # The endpoint replaces client URLs with /api/v1/media/{id}; a retry
         # can carry a different CDN URL for the same saved attachment.
@@ -168,6 +171,12 @@ def _replay_service_request(
             },
         )
     return _service_request_response(found, line_user_id)
+
+
+@router.get("/consent", summary="PDPA consent sentence shown by LIFF forms")
+async def get_consent(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    consent = await load_consent(db)
+    return {"text": consent.text, "version": consent.version}
 
 
 @router.post(
@@ -260,6 +269,8 @@ async def create_service_request(
     source_details = {"source": "LIFF v2"}
     if payload_hash:
         source_details["submission_hash"] = payload_hash
+    if request.consent_version:
+        source_details["consent"] = liff_consent(request.consent_version)
 
     # Resolve the LINE identity to a user row. LIFF submissions may precede the
     # follow event that normally creates the user, so create on miss. An
@@ -354,6 +365,8 @@ async def create_debt_mediation_request(
     """Create a new debt mediation request from LIFF (ขอแก้หนี้)."""
     line_user_id = await require_liff_identity(x_liff_id_token)
     source_details = {"source": "LIFF"}
+    if request.consent_version:
+        source_details["consent"] = liff_consent(request.consent_version)
 
     user = None
     if line_user_id:

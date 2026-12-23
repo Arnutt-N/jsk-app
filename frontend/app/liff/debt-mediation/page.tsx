@@ -24,6 +24,7 @@ import { LiffStepCard } from '@/components/liff/LiffStepCard'
 import LiffStepper from '@/components/liff/LiffStepper'
 import { useAutoCloseCountdown } from '@/hooks/useAutoCloseCountdown'
 import { submitDebtMediation, DebtMediationPayload, formatLiffSubmitError, isValidPhone, normalizePhone } from '@/lib/liff/submit-debt-mediation'
+import { useConsentText } from '@/hooks/useConsentText'
 import { composeContactName } from '@/lib/liff/validation'
 import { PREFIX_OPTIONS } from '@/lib/constants/prefixes'
 import { Select } from '@/components/ui/Select'
@@ -96,6 +97,7 @@ const inputBaseClass =
 
 export default function LiffDebtMediation() {
     const [step, setStep] = useState(0)
+    const consent = useConsentText()
     const [submitting, setSubmitting] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [success, setSuccess] = useState(false)
@@ -255,7 +257,7 @@ export default function LiffDebtMediation() {
         setError(null)
 
         try {
-            const res = await submitDebtMediation(buildPayload(), idToken)
+            const res = await submitDebtMediation({ ...buildPayload(), consent_version: consent.version }, idToken)
 
             const resText = await res.text()
             let data: unknown
@@ -763,7 +765,7 @@ export default function LiffDebtMediation() {
                         />
 
                         <p className="text-center text-[10px] text-gray-600 dark:text-gray-400 mt-4 px-4 leading-relaxed">
-                            ข้อมูลของท่านจะถูกใช้เพื่อการวิเคราะห์และดำเนินการให้ความช่วยเหลือโดยบุคลากรของรัฐที่เกี่ยวข้องเท่านั้น ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล (PDPA)
+                            {consent.text}
                         </p>
                     </div>
                 </form>

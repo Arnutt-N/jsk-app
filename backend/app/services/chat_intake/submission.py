@@ -15,18 +15,32 @@ from app.services.chat_intake.contract import (
     ChatIntakeValidationError,
     resolve_chat_intake,
 )
-from app.services.chat_intake.storage import photo_ids, transition_draft
+from app.services.chat_intake.storage import note_answer, photo_ids, transition_draft
 from app.services.chat_intake.transitions import DraftSnapshot, SubmitDraft
+from app.services.consent_text import DEFAULT_VERSION, load_consent
 from app.services.service_request_intake import build_service_request, media_attachment
 
-# The sentence the LIFF forms already show beside their submit button.
-CONSENT_TEXT = (
-    "ข้อมูลของท่านจะถูกใช้เพื่อการวิเคราะห์และดำเนินการให้ความช่วยเหลือโดยบุคลากรของรัฐ"
-    "ที่เกี่ยวข้องเท่านั้น ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล (PDPA)"
-)
-CONSENT_VERSION = "liff-pdpa-1"
+# The draft answer naming the consent version on the citizen's screen.
+CONSENT_FIELD = "consent_version"
+CONSENT_CHANGED_TEXT = "ข้อความยินยอมมีการปรับปรุง กรุณาอ่านและยืนยันอีกครั้ง"
 SUBMIT_COMMAND = "ยืนยันส่งเรื่อง"
 _ID_FIELDS = ("topic_category_id", "topic_subcategory_id", "province_id", "district_id", "sub_district_id")
+
+
+def shown_version(draft: DraftSnapshot) -> str:
+    """A draft with none noted was shown the default sentence."""
+    return dict(draft.answers).get(CONSENT_FIELD, DEFAULT_VERSION)
+
+
+async def consent_to_show(db: AsyncSession, draft: DraftSnapshot) -> tuple[str, DraftSnapshot]:
+    """The current sentence, noted on the draft as the one this screen shows.
+
+    Bind the screen's buttons to the returned draft: a changed sentence is a new version.
+    """
+    consent = await load_consent(db)
+    if shown_version(draft) != consent.version:
+        draft = await note_answer(db, draft, CONSENT_FIELD, consent.version)
+    return consent.text, draft
 
 
 def _submission_id(owner_id: int, draft_id: str) -> str:
@@ -114,7 +128,7 @@ async def submit_draft(
         details={
             "source": "LINE chat",
             "consent": {
-                "version": CONSENT_VERSION,
+                "version": shown_version(draft),
                 "action": SUBMIT_COMMAND,
                 "at": now.isoformat(),
                 "channel": channel,

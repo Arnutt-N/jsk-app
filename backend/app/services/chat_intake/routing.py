@@ -63,8 +63,10 @@ from app.services.chat_intake.storage import (
     transition_draft,
 )
 from app.services.chat_intake.submission import (
-    CONSENT_TEXT,
+    CONSENT_CHANGED_TEXT,
     SUBMIT_COMMAND,
+    consent_to_show,
+    shown_version,
     submit_draft,
     submitted_request,
     surviving_photos,
@@ -81,6 +83,7 @@ from app.services.chat_intake.transitions import (
     TransitionAction,
     merge_answer,
 )
+from app.services.consent_text import load_consent
 
 _CHANNEL = "line"
 _IDLE_TIMEOUT = timedelta(hours=24)
@@ -560,7 +563,7 @@ async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     answers = dict(draft.answers)
     token = _token(draft)
     if field is None:
-        return await _review(db, token, answers)
+        return await _review(db, draft)
     choices = await load_choices(db, field, answers) if is_choice(field) else []
     text = await question_text(db, field, answers, page, choices)
     if field == "photos":
@@ -584,15 +587,17 @@ async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     return IntakeReply(text, bubble=card, alt=title, quick=quick_reply(token, *buttons))
 
 
-async def _review(db: AsyncSession, token: Token, answers: dict[str, str]) -> IntakeReply:
-    rows = await review_rows(db, answers)
+async def _review(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
+    rows = await review_rows(db, dict(draft.answers))
+    consent, draft = await consent_to_show(db, draft)
+    token = _token(draft)
     card = bubble(
         token,
         "ตรวจสอบข้อมูล",
         "ก่อนยืนยันส่งเรื่อง",
         body=[
             *(edit_row(token, number, title, short_value(value)) for number, title, value in rows),
-            paragraph(CONSENT_TEXT),
+            paragraph(consent),
         ],
         buttons=[
             Button(SUBMIT_COMMAND, "submit", style="primary"),
@@ -601,7 +606,7 @@ async def _review(db: AsyncSession, token: Token, answers: dict[str, str]) -> In
         ],
         rows=True,
     )
-    text = f"{review_text(rows)}\n\n{CONSENT_TEXT}\nพิมพ์ “{SUBMIT_COMMAND}” เพื่อส่ง"
+    text = f"{review_text(rows)}\n\n{consent}\nพิมพ์ “{SUBMIT_COMMAND}” เพื่อส่ง"
     return IntakeReply(text, bubble=card, alt="ตรวจสอบข้อมูล")
 
 
@@ -631,6 +636,10 @@ async def _submit(
     now: datetime,
     event_id: str,
 ) -> str:
+    if shown_version(draft) != (await load_consent(db)).version:
+        # A new draft version: the old button goes stale and a redelivery does nothing.
+        moved = await apply(AskField(None, complete=True))
+        return with_lead(CONSENT_CHANGED_TEXT, await _ask(db, moved)) if moved else ""
     try:
         sent = await submit_draft(
             db, owner_id=user.id, channel=_CHANNEL, draft=draft, now=now, event_id=event_id

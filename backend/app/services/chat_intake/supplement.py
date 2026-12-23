@@ -39,8 +39,14 @@ from app.services.chat_intake.storage import (
     photo_ids,
     transition_draft,
 )
-from app.services.chat_intake.submission import CONSENT_TEXT, CONSENT_VERSION, stored_images
+from app.services.chat_intake.submission import (
+    CONSENT_CHANGED_TEXT,
+    consent_to_show,
+    shown_version,
+    stored_images,
+)
 from app.services.chat_intake.transitions import (
+    AskField,
     CancelDraft,
     DraftSnapshot,
     DraftState,
@@ -49,6 +55,7 @@ from app.services.chat_intake.transitions import (
     SubmitDraft,
     TransitionAction,
 )
+from app.services.consent_text import load_consent
 from app.services.service_request_intake import media_attachment
 
 TARGET_FIELD = "supplement_target"
@@ -215,6 +222,11 @@ async def start(
 
 async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     request_id = target_of(draft)
+    count = len(photo_ids(dict(draft.answers)))
+    consent = []
+    if count and draft.state is not DraftState.PAUSED:
+        text, draft = await consent_to_show(db, draft)
+        consent = [text]
     token = Token(draft.draft_id, draft.version)
     title = f"เพิ่มรูปในเรื่อง #{request_id}"
     cancel = Button(CANCEL_COMMAND, "cancel", style="link")
@@ -228,12 +240,9 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         text = f"{title} ค้างอยู่ พิมพ์ “{RESUME_COMMAND}” เพื่อทำต่อ หรือ “{CANCEL_COMMAND}”"
         return IntakeReply(text, bubble=card, alt=title)
 
-    count = len(photo_ids(dict(draft.answers)))
     free = await room(db, draft)
     buttons = [cancel]
-    consent = []
     if count:
-        consent = [CONSENT_TEXT]
         buttons = [
             Button(CONFIRM_COMMAND, "attach", style="primary"),
             Button(REMOVE_PHOTO_COMMAND, "remove", style="link"),
@@ -334,6 +343,9 @@ async def _attach(
         kept = ",".join(media_id for media_id in media_ids if media_id in names)
         moved = await apply(RecordAnswer("media_ids", kept, complete=True))
         return with_lead(GONE_TEXT, await render(db, moved)) if moved else ""
+    if shown_version(draft) != (await load_consent(db)).version:
+        moved = await apply(AskField(None, complete=True))
+        return with_lead(CONSENT_CHANGED_TEXT, await render(db, moved)) if moved else ""
     if not await apply(SubmitDraft(confirmed=True)):
         return ""
     request.attachments = [*existing, *(media_attachment(media_id, names[media_id]) for media_id in media_ids)]
@@ -344,7 +356,7 @@ async def _attach(
         "at": at,
         "channel": draft.channel,
         "media_ids": media_ids,
-        "consent": {"version": CONSENT_VERSION, "action": CONFIRM_COMMAND, "at": at, "channel": draft.channel},
+        "consent": {"version": shown_version(draft), "action": CONFIRM_COMMAND, "at": at, "channel": draft.channel},
     }
     request.details = {**details, "supplements": [*details.get("supplements", []), entry]}
     await db.flush()

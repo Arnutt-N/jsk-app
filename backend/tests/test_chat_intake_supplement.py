@@ -17,7 +17,8 @@ from app.models.service_request import RequestStatus, ServiceRequest
 from app.models.user import User, UserRole
 from app.services.chat_intake import routing, supplement
 from app.services.chat_intake.storage import pause_open_draft, photo_ids
-from app.services.chat_intake.submission import CONSENT_TEXT, CONSENT_VERSION
+from app.services.consent_text import DEFAULT_TEXT as CONSENT_TEXT
+from app.services.consent_text import DEFAULT_VERSION as CONSENT_VERSION
 from app.services.message_intake.pre_intake_photo_buffer import pre_intake_photo_buffer
 from tests.test_chat_intake_cards import _buttons, _tap
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401

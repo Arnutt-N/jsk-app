@@ -34,6 +34,7 @@ export interface DebtMediationPayload {
   issue_category: string
   issue_other: string | null
   line_user_id: string | null
+  consent_version?: string
 }
 
 /**
