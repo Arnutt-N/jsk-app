@@ -34,6 +34,7 @@ import {
     Edit3,
 } from 'lucide-react';
 import { AssignModal } from '@/components/admin/AssignModal';
+import { ChatSourceBadge } from '@/components/admin/ChatSourceBadge';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EscalationDialog } from '@/components/ui/EscalationDialog';
 import { Button } from '@/components/ui/Button';
@@ -103,6 +104,7 @@ interface ServiceRequestDetail {
     created_at: string;
     assigned_agent_id?: number;
     assignee_name?: string;
+    source?: string | null;
 }
 
 type RequestUpdatePayload = Record<string, unknown>;
@@ -832,6 +834,7 @@ export default function RequestDetailPage() {
                         <h1 className="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight thai-no-break">
                             {request.topic_category}
                         </h1>
+                        <ChatSourceBadge source={request.source} />
 
                         {/* Status + priority badges -- inline with title. Shared shape:
                             h-8 (32px), text-xs, ring-1 ring-inset. Status carries

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { Card, CardContent } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
+import { ChatSourceBadge } from '@/components/admin/ChatSourceBadge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
@@ -85,6 +86,7 @@ interface ServiceRequest {
     district: string;
     assigned_agent_id?: number;
     assignee_name?: string;
+    source?: string | null;
 }
 
 
@@ -394,6 +396,7 @@ export default function AdminRequestList() {
                                                 <div className="text-sm font-bold text-text-secondary">{req.firstname || 'ไม่ระบุชื่อ'} {req.lastname || ''}</div>
                                                 <div className="text-xs text-text-tertiary mt-0.5 font-medium">{req.topic_category}</div>
                                                 <div className="text-[10px] text-text-tertiary uppercase tracking-tight">{req.topic_subcategory}</div>
+                                                <ChatSourceBadge source={req.source} />
                                             </div>
                                         </div>
                                     </td>
