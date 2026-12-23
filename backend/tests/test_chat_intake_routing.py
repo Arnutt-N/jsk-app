@@ -331,3 +331,49 @@ async def test_image_message_wiring(monkeypatch, chat_mode, answer, routed, repl
     assert route.await_args.kwargs["media_id"] == media
     assert line.save_message.await_count == 1 + replies
     assert len(box) == replies
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["group", "room"])
+async def test_photos_outside_a_private_chat_never_reach_a_draft(monkeypatch, source):
+    line = SimpleNamespace(
+        get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
+        save_message=AsyncMock(),
+    )
+    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value="BOT"))
+    friend = SimpleNamespace(
+        get_or_create_user=AsyncMock(return_value=user),
+        refresh_profile=AsyncMock(return_value=user),
+    )
+    route, buffer = AsyncMock(return_value=None), AsyncMock()
+    monkeypatch.setattr(message_handler, "get_line_service", lambda: line)
+    monkeypatch.setattr(message_handler, "get_friend_service", lambda: friend)
+    monkeypatch.setattr(message_handler, "get_handoff_service", lambda: SimpleNamespace())
+    monkeypatch.setattr(message_handler, "_enqueue_inbound_message_effects", AsyncMock())
+    monkeypatch.setattr(message_handler, "route_intake_media", route)
+    monkeypatch.setattr(message_handler.pre_intake_photo_buffer, "add_photo", buffer)
+    url = "https://x.test/api/v1/media/11111111-1111-1111-1111-111111111111"
+    monkeypatch.setattr(
+        message_handler,
+        "extract_non_text_message",
+        AsyncMock(return_value=("image", "[Image]", {"url": url})),
+    )
+    event = MessageEvent.from_dict(
+        {
+            "type": "message",
+            "mode": "active",
+            "timestamp": 0,
+            "webhookEventId": "event-1",
+            "deliveryContext": {"isRedelivery": False},
+            "replyToken": "synthetic-reply",
+            "source": {"type": source, "userId": "U-synthetic", f"{source}Id": "synthetic"},
+            "message": {"type": "image", "id": "1", "quoteToken": "q", "contentProvider": {"type": "line"}},
+        }
+    )
+    box = new_outbox()
+
+    await message_handler.handle_message_event(event, object(), box)
+
+    assert route.await_count == 0 and buffer.await_count == 0 and len(box) == 0
+    # The photo stays in the chat history as before.
+    assert line.save_message.await_count == 1

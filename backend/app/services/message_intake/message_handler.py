@@ -318,7 +318,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         if not message_type:
             logger.info("Unsupported non-text message type: %s", getattr(event.message, "type", "unknown"))
             return
-        if message_type == "image" and not (user.chat_mode and user.chat_mode.value == "HUMAN"):
+        if message_type == "image" and is_private_chat(event) and not (user.chat_mode and user.chat_mode.value == "HUMAN"):
             media_id = extract_media_id_from_payload(payload)
             if media_id:
                 await pre_intake_photo_buffer.add_photo(f"user:{user.id}", media_id)
@@ -338,13 +338,15 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             db, event, line_user_id, user, saved_message, box
         )
 
-        answer = await route_intake_media(
-            db,
-            user=user,
-            message_type=message_type,
-            media_id=extract_media_id_from_payload(payload),
-            event_id=getattr(event, "webhook_event_id", None),
-        )
+        answer = None
+        if is_private_chat(event):
+            answer = await route_intake_media(
+                db,
+                user=user,
+                message_type=message_type,
+                media_id=extract_media_id_from_payload(payload),
+                event_id=getattr(event, "webhook_event_id", None),
+            )
         if answer:
             await line_svc.save_message(
                 db=db,
