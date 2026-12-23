@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import case, func, literal, select, update
@@ -110,7 +111,7 @@ MAX_PHOTOS = 3
 
 
 async def append_photo(
-    db: AsyncSession, *, owner_id: int, channel: str, media_id: str, now: datetime
+    db: AsyncSession, *, owner_id: int, channel: str, media_id: str, now: datetime, limit: int = MAX_PHOTOS
 ) -> tuple[DraftSnapshot | None, str]:
     """Attach one photo under the row lock, so a burst of uploads loses none.
 
@@ -126,7 +127,7 @@ async def append_photo(
     ids = photo_ids(dict(snapshot.answers))
     if media_id in ids:
         return snapshot, "duplicate"
-    if len(ids) >= MAX_PHOTOS:
+    if len(ids) >= limit:
         return snapshot, "full"
     # Not merge_answer: a new upload must leave an unanswered offer in place.
     kept = [[field, value] for field, value in snapshot.answers if field != "media_ids"]
@@ -202,7 +203,9 @@ async def create_draft(
     now: datetime,
     idle_timeout: timedelta,
     event_id: str | None = None,
+    review_answers: tuple[tuple[str, str], ...] | None = None,
 ) -> DraftSnapshot | None:
+    """A new draft at the notice step, or already in review when its answers are given."""
     if owner_id <= 0:
         raise ValueError("owner_id must identify an existing verified owner")
     if not channel.strip() or not draft_id.strip():
@@ -224,6 +227,8 @@ async def create_draft(
         now=now,
         idle_timeout=idle_timeout,
     )
+    if review_answers is not None:
+        snapshot = replace(snapshot, state=DraftState.REVIEW, answers=review_answers)
     active_query = _active_query(owner_id, channel).with_for_update()
     active_row = (await db.execute(active_query)).scalar_one_or_none()
     if active_row is not None:
@@ -242,7 +247,7 @@ async def create_draft(
                 version=snapshot.version,
                 idle_expires_at=snapshot.idle_expires_at,
                 idle_timeout_seconds=int(idle_timeout_seconds),
-                answers=[],
+                answers=[[field, value] for field, value in snapshot.answers],
             )
             .on_conflict_do_nothing()
             .returning(ChatIntakeDraft.id)

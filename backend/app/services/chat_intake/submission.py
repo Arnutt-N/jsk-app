@@ -54,7 +54,7 @@ def _contract_answers(answers: dict[str, str]) -> dict[str, object]:
     return values
 
 
-async def _stored_images(db: AsyncSession, media_ids: list[str] | tuple[UUID, ...]) -> dict[str, str]:
+async def stored_images(db: AsyncSession, media_ids: list[str] | tuple[UUID, ...]) -> dict[str, str]:
     """id -> filename for the ids that are still stored images."""
     query = select(MediaFile.id, MediaFile.filename).where(
         MediaFile.id.in_([UUID(str(media_id)) for media_id in media_ids]),
@@ -64,7 +64,7 @@ async def _stored_images(db: AsyncSession, media_ids: list[str] | tuple[UUID, ..
 
 
 async def surviving_photos(db: AsyncSession, answers: dict[str, str]) -> list[str]:
-    stored = await _stored_images(db, photo_ids(answers))
+    stored = await stored_images(db, photo_ids(answers))
     return [media_id for media_id in photo_ids(answers) if media_id in stored]
 
 
@@ -72,7 +72,7 @@ async def _attachments(db: AsyncSession, media_ids: tuple[UUID, ...]) -> list[di
     """Stored images only, in the order sent. Raises when one is gone."""
     if not media_ids:
         return []
-    names = await _stored_images(db, media_ids)
+    names = await stored_images(db, media_ids)
     if len(names) != len(media_ids):
         raise ChatIntakeValidationError({"media_ids": "unavailable_media"})
     return [media_attachment(media_id, names[str(media_id)]) for media_id in media_ids]

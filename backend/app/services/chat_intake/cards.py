@@ -24,6 +24,11 @@ from linebot.v3.messaging import (
 from app.services.line_theme import BRAND_NAVY, TEXT_SECONDARY
 
 POSTBACK_PREFIX = "ci|"
+# Words a citizen types that both intake and supplement drafts answer to.
+ENTRY_COMMANDS = frozenset({"แจ้งเรื่อง", "แจ้งเรื่องใหม่"})
+RESUME_COMMAND = "เริ่มแจ้งเรื่อง"
+CANCEL_COMMAND = "ยกเลิก"
+REMOVE_PHOTO_COMMAND = "ลบรูปล่าสุด"
 _DANGER = "#B91C1C"
 # LINE limits for action labels.
 _BUTTON_LABEL = 40
