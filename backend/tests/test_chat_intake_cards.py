@@ -207,6 +207,8 @@ async def test_postback_handler_records_both_sides_and_replies(monkeypatch, rout
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["group", "room"])
 async def test_a_button_tapped_outside_a_private_chat_is_ignored(monkeypatch, source):
+    line = SimpleNamespace(show_loading_animation=AsyncMock())
+    monkeypatch.setattr(postback_handler, "get_line_service", lambda: line)
     route = AsyncMock()
     monkeypatch.setattr(postback_handler, "route_intake_postback", route)
     event = SimpleNamespace(
