@@ -174,7 +174,8 @@ async def route_intake_postback(
     picked = None
     if command == "pick":
         field, _ = current_question(draft)
-        asking = draft.state is DraftState.COLLECTING and draft.pending_field != CONFIRM_CANCEL
+        # Resuming an edit leaves a complete draft in review with a question pending.
+        asking = draft.state in {DraftState.COLLECTING, DraftState.REVIEW} and draft.pending_field != CONFIRM_CANCEL
         offered = asking and field is not None and is_choice(field)
         labels = dict(await load_choices(db, field, dict(draft.answers))) if offered else {}
         if arg not in labels:

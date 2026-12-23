@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timezone
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,6 +18,7 @@ from app.models.taxonomy import TaxonomyCategory, TaxonomyTopic
 from app.models.user import User
 from app.services.chat_intake import routing
 from app.services.chat_intake.cards import IntakeReply
+from app.services.chat_intake.storage import pause_open_draft
 from app.services.message_intake import postback_handler
 from app.services.message_intake.intent_matching import is_exact_keyword
 from app.services.outbox import new_outbox
@@ -187,7 +189,7 @@ async def test_postback_handler_records_both_sides_and_replies(monkeypatch, rout
     route = AsyncMock(return_value=routed)
     monkeypatch.setattr(postback_handler, "route_intake_postback", route)
     event = SimpleNamespace(
-        source=SimpleNamespace(user_id="U-synthetic"),
+        source=SimpleNamespace(type="user", user_id="U-synthetic"),
         postback=SimpleNamespace(data="ci|a|1|back|"),
         reply_token="synthetic-reply",
         webhook_event_id="event-1",
@@ -200,6 +202,39 @@ async def test_postback_handler_records_both_sides_and_replies(monkeypatch, rout
     saved = [call.kwargs["content"] for call in line.save_message.await_args_list]
     assert saved == (["ย้อนกลับ", "คำถาม"] if routed else [])
     assert len(box) == (1 if routed else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["group", "room"])
+async def test_a_button_tapped_outside_a_private_chat_is_ignored(monkeypatch, source):
+    route = AsyncMock()
+    monkeypatch.setattr(postback_handler, "route_intake_postback", route)
+    event = SimpleNamespace(
+        source=SimpleNamespace(type=source, user_id="U-synthetic"),
+        postback=SimpleNamespace(data="ci|a|1|details|1"),
+        reply_token="synthetic-reply",
+        webhook_event_id="event-1",
+    )
+    box = new_outbox()
+
+    await postback_handler.handle_postback_event(event, object(), box)
+
+    assert route.await_count == 0 and len(box) == 0
+
+
+@pytest.mark.asyncio
+async def test_buttons_work_after_resuming_an_edit(chat):  # noqa: F811
+    await _fill(chat)
+    await chat("แก้ไข 8")
+    async with chat.sessions() as db:
+        await pause_open_draft(db, owner_id=chat.owner_id, channel="line", now=datetime.now(timezone.utc))
+        await db.commit()
+    resumed = await chat("เริ่มแจ้งเรื่อง")
+
+    _, reply = await _tap(chat, _buttons(resumed)["นาง"])
+
+    assert not reply.startswith(routing.GONE_TEXT)
+    assert dict((await chat.row()).answers)["prefix"] == "นาง"
 
 
 @pytest.mark.asyncio

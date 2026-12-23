@@ -156,6 +156,18 @@ async def test_unrelated_text_is_not_captured_before_collecting(store, state):
 async def test_message_handler_wiring(
     monkeypatch, chat_mode, intake_reply, replies, intent_calls, pauses
 ):
+    await _text_message(monkeypatch, chat_mode, intake_reply, replies, intent_calls, pauses, "user")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["group", "room"])
+async def test_intake_never_reads_text_outside_a_private_chat(monkeypatch, source):
+    await _text_message(monkeypatch, "BOT", None, 0, 1, 0, source)
+
+
+async def _text_message(
+    monkeypatch, chat_mode, intake_reply, replies, intent_calls, pauses, source
+):
     user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode))
     line = SimpleNamespace(
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
@@ -190,7 +202,7 @@ async def test_message_handler_wiring(
             "webhookEventId": "event-1",
             "deliveryContext": {"isRedelivery": False},
             "replyToken": "synthetic-reply",
-            "source": {"type": "user", "userId": "U-synthetic"},
+            "source": {"type": source, "userId": "U-synthetic", f"{source}Id": "synthetic"},
             "message": {"type": "text", "id": "1", "quoteToken": "q", "text": " แจ้งเรื่อง "},
         }
     )
@@ -200,7 +212,7 @@ async def test_message_handler_wiring(
 
     assert intents.await_count == intent_calls
     assert pause.await_count == pauses
-    assert route.await_count == (0 if pauses else 1)
+    assert route.await_count == (1 if source == "user" and not pauses else 0)
     if route.await_count:
         kwargs = dict(route.await_args.kwargs)
         assert kwargs.pop("is_command") and kwargs.pop("handoff_keywords")

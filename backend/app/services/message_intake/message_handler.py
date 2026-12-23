@@ -41,7 +41,7 @@ from .commands import (
     handle_check_booking,
     handle_check_status,
 )
-from .intake_reply import send_intake_reply
+from .intake_reply import is_private_chat, send_intake_reply
 from .intent_matching import is_exact_keyword, resolve_reply_responses
 from .media_extraction import extract_non_text_message
 
@@ -199,15 +199,17 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         # Ahead of the substring handoff keywords and the phone branch: an open
         # draft owns its answers, which can contain either.
-        intake_reply = await route_intake_text(
-            db,
-            user=user,
-            text=text,
-            event_id=getattr(event, "webhook_event_id", None),
-            reserved=_STATUS_COMMANDS | BOOKING_QUERY_KEYWORDS,
-            handoff_keywords=partial(handoff_svc.get_configurable_keywords, db),
-            is_command=partial(is_exact_keyword, db),
-        )
+        intake_reply = None
+        if is_private_chat(event):
+            intake_reply = await route_intake_text(
+                db,
+                user=user,
+                text=text,
+                event_id=getattr(event, "webhook_event_id", None),
+                reserved=_STATUS_COMMANDS | BOOKING_QUERY_KEYWORDS,
+                handoff_keywords=partial(handoff_svc.get_configurable_keywords, db),
+                is_command=partial(is_exact_keyword, db),
+            )
         if intake_reply is not None:
             if intake_reply:
                 await line_svc.save_message(

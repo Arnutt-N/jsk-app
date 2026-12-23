@@ -12,7 +12,7 @@ from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
 
 from ._deps import get_friend_service, get_line_service
 from .commands import handle_check_status
-from .intake_reply import send_intake_reply
+from .intake_reply import is_private_chat, send_intake_reply
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,8 @@ async def handle_postback_event(event, db: AsyncSession, outbox: Outbox | None =
 
 async def handle_intake_postback(event, db: AsyncSession, box: Outbox) -> None:
     """A button on a chat intake card. The caller owns commit."""
+    if not is_private_chat(event):
+        return
     line_user_id = event.source.user_id
     user = await get_friend_service().get_or_create_user(line_user_id, db, commit=False)
     routed = await route_intake_postback(
