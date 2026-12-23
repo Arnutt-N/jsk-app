@@ -35,6 +35,9 @@ ACTIVE_STATES = (DraftState.NOTICE, DraftState.COLLECTING, DraftState.REVIEW, Dr
 
 PAUSABLE_STATES = (DraftState.COLLECTING, DraftState.REVIEW)
 
+# pending_field value while waiting for the citizen to confirm a cancel.
+CONFIRM_CANCEL = "confirm_cancel"
+
 # Answers that stop being valid when their parent answer changes. Field names
 # follow the chat intake contract.
 _DEPENDENT_FIELDS = {
@@ -54,6 +57,15 @@ class RecordAnswer:
     field: str
     value: str
     next_field: str | None = None
+    complete: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AskField:
+    """Change what is being asked (back, edit, page, cancel check) without an answer."""
+
+    field: str | None
+    complete: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +87,7 @@ class PauseForStaff:
 class ResumeIntake:
     agent_released: bool
     confirmed: bool
+    complete: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +96,7 @@ class CancelDraft:
 
 
 TransitionAction: TypeAlias = (
-    AcknowledgeNotice | RecordAnswer | ReviewAnswers | SubmitDraft | PauseForStaff | ResumeIntake | CancelDraft
+    AcknowledgeNotice | RecordAnswer | AskField | ReviewAnswers | SubmitDraft | PauseForStaff | ResumeIntake | CancelDraft
 )
 
 
@@ -113,6 +126,15 @@ def _next_snapshot(
         answers=draft.answers if answers is None else answers,
         idle_expires_at=now + draft.idle_timeout if refresh_idle else draft.idle_expires_at,
     )
+
+
+def merge_answer(
+    answers: tuple[tuple[str, str], ...], field: str, value: str
+) -> tuple[tuple[str, str], ...]:
+    """Set one answer, dropping the answers that depended on its old value."""
+    changed = dict(answers).get(field) != value
+    dropped = {field, *(_DEPENDENT_FIELDS.get(field, ()) if changed else ())}
+    return (*(item for item in answers if item[0] not in dropped), (field, value))
 
 
 def create_draft(
@@ -165,17 +187,23 @@ def transition(
             raise TransitionRejected("answers require collecting or review state")
         if not isinstance(action.field, str) or not action.field.strip():
             raise ValueError("answer field must not be blank")
-        changed = dict(draft.answers).get(action.field) != action.value
-        dropped = {action.field, *(_DEPENDENT_FIELDS.get(action.field, ()) if changed else ())}
-        retained = tuple(item for item in draft.answers if item[0] not in dropped)
         updated = _next_snapshot(
             draft,
             now=now,
-            state=DraftState.COLLECTING,
-            answers=(*retained, (action.field, action.value)),
+            state=DraftState.REVIEW if action.complete else DraftState.COLLECTING,
+            answers=merge_answer(draft.answers, action.field, action.value),
             refresh_idle=True,
         )
         return replace(updated, pending_field=action.next_field)
+
+    if isinstance(action, AskField):
+        if draft.state not in {*PAUSABLE_STATES, DraftState.PAUSED}:
+            raise TransitionRejected(f"nothing can be asked from {draft.state}")
+        state = DraftState.REVIEW if action.complete else DraftState.COLLECTING
+        if draft.state is DraftState.PAUSED:
+            state = DraftState.PAUSED
+        updated = _next_snapshot(draft, now=now, state=state, refresh_idle=True)
+        return replace(updated, pending_field=action.field)
 
     if isinstance(action, ReviewAnswers):
         if draft.state is not DraftState.COLLECTING or draft.pending_field is not None:
@@ -199,7 +227,9 @@ def transition(
             raise TransitionRejected("only paused drafts can resume")
         if not action.agent_released or not action.confirmed:
             return draft
-        return _next_snapshot(draft, now=now, state=DraftState.COLLECTING, refresh_idle=True)
+        state = DraftState.REVIEW if action.complete else DraftState.COLLECTING
+        resumed = _next_snapshot(draft, now=now, state=state, refresh_idle=True)
+        return replace(resumed, pending_field=None) if draft.pending_field == CONFIRM_CANCEL else resumed
 
     if isinstance(action, CancelDraft):
         if not action.confirmed:

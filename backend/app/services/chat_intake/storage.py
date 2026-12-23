@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from app.models.chat_intake_draft import ChatIntakeDraft, ChatIntakeProcessedEve
 from app.models.user import User
 from app.services.chat_intake.transitions import (
     ACTIVE_STATES,
+    CONFIRM_CANCEL,
     PAUSABLE_STATES,
     DraftSnapshot,
     DraftState,
@@ -78,16 +79,49 @@ async def load_draft(
 
 
 async def pause_open_draft(db: AsyncSession, *, owner_id: int, channel: str, now: datetime) -> None:
-    """Pause a draft being filled in or reviewed. Idempotent, so it needs no event ID."""
+    """Pause an open draft. Safe to repeat, so it needs no event ID.
+
+    Runs on every citizen message during staff chat: each one keeps a live draft
+    from expiring and drops a cancel question asked before the takeover.
+    """
     await db.execute(
         update(ChatIntakeDraft)
         .where(
             ChatIntakeDraft.owner_id == owner_id,
             ChatIntakeDraft.channel == channel,
-            ChatIntakeDraft.state.in_([state.value for state in PAUSABLE_STATES]),
+            ChatIntakeDraft.state.in_([state.value for state in (*PAUSABLE_STATES, DraftState.PAUSED)]),
+            ChatIntakeDraft.idle_expires_at > now,
         )
-        .values(state=DraftState.PAUSED.value, version=ChatIntakeDraft.version + 1, updated_at=now)
+        .values(
+            state=DraftState.PAUSED.value,
+            # Only the change into paused is a new version.
+            version=ChatIntakeDraft.version
+            + case((ChatIntakeDraft.state == DraftState.PAUSED.value, 0), else_=1),
+            idle_expires_at=literal(now)
+            + func.make_interval(0, 0, 0, 0, 0, 0, ChatIntakeDraft.idle_timeout_seconds),
+            pending_field=func.nullif(ChatIntakeDraft.pending_field, CONFIRM_CANCEL),
+            updated_at=now,
+        )
     )
+
+
+async def expire_idle_drafts(db: AsyncSession, *, now: datetime) -> int:
+    """Expire abandoned drafts and drop their answers, whoever owns them.
+
+    A transition holding the row lock makes this wait and re-check the deadline.
+    """
+    result = await db.execute(
+        update(ChatIntakeDraft)
+        .where(ChatIntakeDraft.state.in_(_ACTIVE_STATES), ChatIntakeDraft.idle_expires_at <= now)
+        .values(
+            state=DraftState.EXPIRED.value,
+            version=ChatIntakeDraft.version + 1,
+            answers=[],
+            pending_field=None,
+            updated_at=now,
+        )
+    )
+    return result.rowcount
 
 
 def _snapshot(row: ChatIntakeDraft) -> DraftSnapshot:

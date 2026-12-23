@@ -41,10 +41,13 @@ from .commands import (
     handle_check_booking,
     handle_check_status,
 )
-from .intent_matching import resolve_reply_responses
+from .intake_reply import is_private_chat, send_intake_reply
+from .intent_matching import is_exact_keyword, resolve_reply_responses
 from .media_extraction import extract_non_text_message
 
 logger = logging.getLogger(__name__)
+
+_STATUS_COMMANDS = frozenset({"ติดตาม", "สถานะ"})
 
 
 def _utcnow() -> datetime:
@@ -194,6 +197,34 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         ):
             return
 
+        # Ahead of the substring handoff keywords and the phone branch: an open
+        # draft owns its answers, which can contain either.
+        intake_reply = None
+        if is_private_chat(event):
+            intake_reply = await route_intake_text(
+                db,
+                user=user,
+                text=text,
+                event_id=getattr(event, "webhook_event_id", None),
+                reserved=_STATUS_COMMANDS | BOOKING_QUERY_KEYWORDS,
+                handoff_keywords=partial(handoff_svc.get_configurable_keywords, db),
+                is_command=partial(is_exact_keyword, db),
+            )
+        if intake_reply is not None:
+            if intake_reply:
+                await line_svc.save_message(
+                    db=db,
+                    line_user_id=line_user_id,
+                    direction=MessageDirection.OUTGOING,
+                    message_type="text",
+                    content=intake_reply,
+                    sender_role="BOT",
+                    commit=False,
+                    user_id=user.id,
+                )
+                box.append(reply(partial(send_intake_reply, line_svc, event.reply_token, intake_reply)))
+            return
+
         if await handoff_svc.check_handoff_keywords(
             text,
             user,
@@ -204,7 +235,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         ):
             return
 
-        if text == "ติดตาม" or text == "สถานะ":
+        if text in _STATUS_COMMANDS:
             await handle_check_status(line_user_id, event.reply_token, db, outbox=box)
             return
 
@@ -214,16 +245,6 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         if re.match(r"^0\d{9}$", text):
             await handle_bind_phone(text, line_user_id, event.reply_token, db, outbox=box)
-            return
-
-        intake_reply = await route_intake_text(
-            db, user=user, text=text, event_id=getattr(event, "webhook_event_id", None)
-        )
-        if intake_reply is not None:
-            if intake_reply:
-                box.append(
-                    reply(partial(line_svc.reply_text, event.reply_token, intake_reply))
-                )
             return
 
         responses, cat_name, keyword_match = await resolve_reply_responses(text, db)

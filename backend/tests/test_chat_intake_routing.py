@@ -11,11 +11,11 @@ from app.core.config import Settings, settings
 from app.models.user import ChatMode
 from app.services.chat_intake import routing
 from app.services.chat_intake.transitions import (
-    AcknowledgeNotice,
+    CONFIRM_CANCEL,
+    AskField,
     CancelDraft,
     DraftSnapshot,
     DraftState,
-    ResumeIntake,
 )
 from app.services.message_intake import message_handler
 from app.services.outbox import new_outbox
@@ -46,6 +46,7 @@ def store(monkeypatch):
     monkeypatch.setattr(routing, "load_draft", fake.load)
     monkeypatch.setattr(routing, "create_draft", fake.create)
     monkeypatch.setattr(routing, "transition_draft", fake.transition)
+    monkeypatch.setattr(routing, "_ask", AsyncMock(return_value="current question"))
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", True)
     return fake
 
@@ -107,14 +108,12 @@ async def test_lost_create_race_sends_no_second_notice(store):
 @pytest.mark.parametrize(
     ("state", "text", "action", "reply"),
     [
-        (DraftState.NOTICE, "เริ่มแจ้งเรื่อง", AcknowledgeNotice(), routing.STARTED_TEXT),
-        (DraftState.PAUSED, "เริ่มแจ้งเรื่อง", ResumeIntake(True, True), routing.RESUMED_TEXT),
         (DraftState.NOTICE, "ยกเลิก", CancelDraft(True), routing.CANCELLED_TEXT),
-        (DraftState.COLLECTING, "ยกเลิก", CancelDraft(True), routing.CANCELLED_TEXT),
-        (DraftState.PAUSED, "ยกเลิก", CancelDraft(True), routing.CANCELLED_TEXT),
+        (DraftState.COLLECTING, "ยกเลิก", AskField(CONFIRM_CANCEL), routing.CONFIRM_CANCEL_TEXT),
+        (DraftState.PAUSED, "ยกเลิก", AskField(CONFIRM_CANCEL), routing.CONFIRM_CANCEL_TEXT),
     ],
 )
-async def test_active_draft_commands(store, state, text, action, reply):
+async def test_cancel_needs_confirmation_once_answers_exist(store, state, text, action, reply):
     store.load.return_value = _draft(state)
     assert await _route(text) == reply
     kwargs = store.transition.await_args.kwargs
@@ -131,13 +130,13 @@ async def test_duplicate_or_stale_command_is_silent(store):
 @pytest.mark.asyncio
 async def test_entry_with_active_draft_does_not_create_another(store):
     store.load.return_value = _draft(DraftState.COLLECTING)
-    assert await _route("แจ้งเรื่อง") == routing.ACTIVE_TEXT
+    assert await _route("แจ้งเรื่อง") == f"{routing.ACTIVE_TEXT}\n\ncurrent question"
     store.create.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", [DraftState.NOTICE, DraftState.COLLECTING, DraftState.PAUSED])
-async def test_unrelated_text_is_not_captured_by_active_draft(store, state):
+@pytest.mark.parametrize("state", [DraftState.NOTICE, DraftState.PAUSED])
+async def test_unrelated_text_is_not_captured_before_collecting(store, state):
     store.load.return_value = _draft(state)
     assert await _route("อยากยกเลิกนัดเมื่อวาน") is None
     store.transition.assert_not_awaited()
@@ -157,6 +156,18 @@ async def test_unrelated_text_is_not_captured_by_active_draft(store, state):
 async def test_message_handler_wiring(
     monkeypatch, chat_mode, intake_reply, replies, intent_calls, pauses
 ):
+    await _text_message(monkeypatch, chat_mode, intake_reply, replies, intent_calls, pauses, "user")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["group", "room"])
+async def test_intake_never_reads_text_outside_a_private_chat(monkeypatch, source):
+    await _text_message(monkeypatch, "BOT", None, 0, 1, 0, source)
+
+
+async def _text_message(
+    monkeypatch, chat_mode, intake_reply, replies, intent_calls, pauses, source
+):
     user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode))
     line = SimpleNamespace(
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
@@ -171,6 +182,7 @@ async def test_message_handler_wiring(
     handoff = SimpleNamespace(
         check_exact_zero=AsyncMock(return_value=False),
         check_handoff_keywords=AsyncMock(return_value=False),
+        get_configurable_keywords=AsyncMock(return_value=[]),
     )
     route = AsyncMock(return_value=intake_reply)
     pause = AsyncMock()
@@ -190,7 +202,7 @@ async def test_message_handler_wiring(
             "webhookEventId": "event-1",
             "deliveryContext": {"isRedelivery": False},
             "replyToken": "synthetic-reply",
-            "source": {"type": "user", "userId": "U-synthetic"},
+            "source": {"type": source, "userId": "U-synthetic", f"{source}Id": "synthetic"},
             "message": {"type": "text", "id": "1", "quoteToken": "q", "text": " แจ้งเรื่อง "},
         }
     )
@@ -200,13 +212,18 @@ async def test_message_handler_wiring(
 
     assert intents.await_count == intent_calls
     assert pause.await_count == pauses
-    assert route.await_count == (0 if pauses else 1)
+    assert route.await_count == (1 if source == "user" and not pauses else 0)
     if route.await_count:
-        assert route.await_args.kwargs == {
+        kwargs = dict(route.await_args.kwargs)
+        assert kwargs.pop("is_command") and kwargs.pop("handoff_keywords")
+        assert "สถานะ" in kwargs.pop("reserved")
+        assert kwargs == {
             "user": user, "text": "แจ้งเรื่อง", "event_id": "event-1",
         }
     # One ephemeral loading animation is queued for bot-mode text; the rest are replies.
     assert len(box) == replies + (0 if pauses else 1)
+    recorded = [call.kwargs for call in line.save_message.await_args_list[1:]]
+    assert [(item["content"], item["sender_role"]) for item in recorded] == [(intake_reply, "BOT")] * replies
 
 
 @pytest.mark.asyncio
@@ -244,3 +261,21 @@ async def test_every_switch_to_staff_pauses_intake(monkeypatch, path):
         await messaging.MessagingMixin().set_chat_mode("U-synthetic", ChatMode.HUMAN, db)
         await messaging.MessagingMixin().set_chat_mode("U-synthetic", ChatMode.BOT, db)
     pause.assert_awaited_once_with(db, user=user)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_loop_purges_idle_drafts_even_with_switch_off(monkeypatch):
+    from app.tasks import session_cleanup
+
+    db = AsyncMock()
+    purge = AsyncMock(return_value=2)
+    session = AsyncMock()
+    session.__aenter__.return_value = db
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", False)
+    monkeypatch.setattr(session_cleanup, "AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr(session_cleanup, "expire_idle_drafts", purge)
+
+    await session_cleanup._purge_idle_drafts()
+
+    assert purge.await_args.args == (db,)
+    db.commit.assert_awaited_once()

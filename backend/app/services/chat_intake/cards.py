@@ -1,0 +1,187 @@
+"""LINE Flex cards and quick replies for chat intake.
+
+A reply is still its plain text (history, tests, fallback); the card and
+buttons ride along. Button payloads carry IDs only, never citizen data.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from linebot.v3.messaging import (
+    FlexContainer,
+    FlexMessage,
+    PostbackAction,
+    QuickReply,
+    QuickReplyItem,
+    TextMessage,
+)
+
+from app.services.line_theme import BRAND_NAVY, TEXT_SECONDARY
+
+POSTBACK_PREFIX = "ci|"
+_DANGER = "#B91C1C"
+# LINE limits for action labels.
+_BUTTON_LABEL = 40
+_QUICK_LABEL = 20
+
+
+@dataclass(frozen=True, slots=True)
+class Button:
+    label: str
+    command: str
+    arg: str = ""
+    style: str = "secondary"
+
+
+@dataclass(frozen=True, slots=True)
+class Token:
+    """What a button is bound to. A newer draft version makes it stale."""
+
+    draft_id: str
+    version: int
+
+    def data(self, button: Button) -> str:
+        return f"{POSTBACK_PREFIX}{self.draft_id}|{self.version}|{button.command}|{button.arg}"
+
+
+class IntakeReply(str):
+    """Reply text plus how to draw it on LINE."""
+
+    alt: str = ""
+    bubble: dict | None = None
+    quick: tuple[QuickReplyItem, ...] = ()
+    lead: str = ""
+
+    def __new__(
+        cls,
+        text: str,
+        *,
+        bubble: dict | None = None,
+        alt: str = "",
+        quick: Sequence[QuickReplyItem] = (),
+        lead: str = "",
+    ) -> "IntakeReply":
+        reply = super().__new__(cls, f"{lead}\n\n{text}" if lead else text)
+        reply.bubble, reply.alt, reply.quick, reply.lead = bubble, alt, tuple(quick), lead
+        return reply
+
+    def messages(self) -> list:
+        quick = QuickReply(items=list(self.quick)) if self.quick else None
+        if self.bubble is None:
+            return [TextMessage(text=str(self), quickReply=quick)]
+        card = FlexMessage(
+            altText=self.alt, contents=FlexContainer.from_dict(self.bubble), quickReply=quick
+        )
+        return [TextMessage(text=self.lead), card] if self.lead else [card]
+
+
+def with_lead(lead: str, reply: str) -> IntakeReply:
+    if not isinstance(reply, IntakeReply):
+        return IntakeReply(reply, lead=lead)
+    return IntakeReply(str(reply), bubble=reply.bubble, alt=reply.alt, quick=reply.quick, lead=lead)
+
+
+def quick_reply(token: Token, *buttons: Button) -> list[QuickReplyItem]:
+    return [
+        QuickReplyItem(
+            action=PostbackAction(
+                label=button.label[:_QUICK_LABEL], data=token.data(button), displayText=button.label
+            )
+        )
+        for button in buttons
+    ]
+
+
+def _text(text: str, **extra: object) -> dict:
+    return {"type": "text", "text": text, "wrap": True, "size": "sm", **extra}
+
+
+def _button(token: Token, button: Button) -> dict:
+    component = {
+        "type": "button",
+        "height": "sm",
+        "style": "link" if button.style == "danger" else button.style,
+        "action": {
+            "type": "postback",
+            "label": button.label[:_BUTTON_LABEL],
+            "data": token.data(button),
+            "displayText": button.label[:300],
+        },
+    }
+    color = {"primary": BRAND_NAVY, "link": BRAND_NAVY, "danger": _DANGER}.get(button.style)
+    if color:
+        component["color"] = color
+    return component
+
+
+def bubble(
+    token: Token,
+    title: str,
+    subtitle: str,
+    *,
+    body: Sequence[dict] = (),
+    buttons: Sequence[Button] = (),
+    rows: bool = False,
+) -> dict:
+    card: dict = {
+        "type": "bubble",
+        "size": "mega",
+        "header": {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": BRAND_NAVY,
+            "paddingAll": "16px",
+            "spacing": "4px",
+            "contents": [
+                {"type": "text", "text": title, "weight": "bold", "size": "lg", "color": "#FFFFFF"},
+                {"type": "text", "text": subtitle, "size": "xs", "color": "#DBEAFE"},
+            ],
+        },
+    }
+    if body:
+        card["body"] = {
+            "type": "box",
+            "layout": "vertical",
+            "paddingAll": "16px",
+            "paddingBottom": "8px",
+            "spacing": "none" if rows else "8px",
+            "contents": list(body),
+        }
+    if buttons:
+        card["footer"] = {
+            "type": "box",
+            "layout": "vertical",
+            "paddingAll": "16px",
+            "paddingTop": "8px" if body else "16px",
+            "spacing": "8px",
+            "contents": [_button(token, button) for button in buttons],
+        }
+    return card
+
+
+def paragraph(text: str) -> dict:
+    return _text(text)
+
+
+def edit_row(token: Token, number: int, title: str, value: str) -> dict:
+    """One answer in the review. The whole row is the tap target."""
+    return {
+        "type": "box",
+        "layout": "baseline",
+        "spacing": "12px",
+        "paddingTop": "8px",
+        "paddingBottom": "8px",
+        "action": {
+            "type": "postback",
+            "label": "แก้ไข",
+            "data": token.data(Button("แก้ไข", "edit", str(number))),
+            "displayText": f"แก้ไข {title}",
+        },
+        "contents": [
+            _text(title, color=TEXT_SECONDARY, flex=3, wrap=False),
+            _text(value or "-", flex=5),
+            _text("แก้ไข", color=BRAND_NAVY, weight="bold", flex=0, wrap=False),
+        ],
+    }

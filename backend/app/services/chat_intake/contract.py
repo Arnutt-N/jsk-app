@@ -14,10 +14,13 @@ from app.models.taxonomy import TaxonomyCategory, TaxonomyTopic
 from app.schemas.service_request_liff import ServiceRequestCreate
 
 # ponytail: mirror frontend/lib/constants/{prefixes,agencies}.ts until LIFF serves these choices.
-_PREFIXES = frozenset({"นาย", "นาง", "นางสาว", "เด็กชาย", "เด็กหญิง", "พระ", "อื่นๆ"})
-_AGENCIES = frozenset(
-    {"ศูนย์ยุติธรรมชุมชน", "ศูนย์ดำรงธรรม", "สถานีตำรวจภูธร", "ผู้นำชุมชนและจิตอาสา"}
-)
+PREFIXES = ("นาย", "นาง", "นางสาว", "เด็กชาย", "เด็กหญิง", "พระ", "อื่นๆ")
+AGENCY_LABELS = {
+    "ศูนย์ยุติธรรมชุมชน": "ศูนย์ยุติธรรมชุมชน",
+    "ศูนย์ดำรงธรรม": "ศูนย์ดำรงธรรม",
+    "สถานีตำรวจภูธร": "สถานีตำรวจภูธร",
+    "ผู้นำชุมชนและจิตอาสา": "กำนัน ผู้ใหญ่บ้าน จิตอาสา ผู้นำชุมชน",
+}
 
 _PHONE_SEPARATORS = re.compile(r"[-\s]")
 _PHONE_DIGITS = re.compile(r"[0-9]{9,15}")
@@ -30,6 +33,16 @@ _EMAIL = re.compile(
 _CATALOG_LABEL_MAX_LENGTH = 100
 _CatalogId = Annotated[int, Field(gt=0, le=2**31 - 1)]
 _MediaId = Annotated[UUID, Field(strict=False)]
+
+
+def normalize_phone(value: str) -> str | None:
+    compact = _PHONE_SEPARATORS.sub("", value)
+    digits = "0" + compact[3:] if compact.startswith("+66") else compact.removeprefix("+")
+    return digits if _PHONE_DIGITS.fullmatch(digits) else None
+
+
+def is_email(value: str) -> bool:
+    return _EMAIL.fullmatch(value) is not None
 
 
 class ChatIntakeValidationError(ValueError):
@@ -74,7 +87,7 @@ class ChatIntakeDraft(BaseModel):
     @field_validator("prefix", "agency")
     @classmethod
     def _check_choice(cls, value: str, info: ValidationInfo) -> str:
-        choices = _PREFIXES if info.field_name == "prefix" else _AGENCIES
+        choices = PREFIXES if info.field_name == "prefix" else AGENCY_LABELS
         if value not in choices:
             raise PydanticCustomError("invalid_choice", "Select a listed option")
         return value
@@ -82,16 +95,15 @@ class ChatIntakeDraft(BaseModel):
     @field_validator("phone_number")
     @classmethod
     def _normalize_phone(cls, value: str) -> str:
-        compact = _PHONE_SEPARATORS.sub("", value)
-        digits = "0" + compact[3:] if compact.startswith("+66") else compact.removeprefix("+")
-        if _PHONE_DIGITS.fullmatch(digits) is None:
+        digits = normalize_phone(value)
+        if digits is None:
             raise PydanticCustomError("invalid_phone", "Enter a valid phone number")
         return digits
 
     @field_validator("email")
     @classmethod
     def _check_email(cls, value: str | None) -> str | None:
-        if value and _EMAIL.fullmatch(value) is None:
+        if value and not is_email(value):
             raise PydanticCustomError("invalid_email", "Enter a valid email address")
         return value or None
 
