@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -16,6 +17,7 @@ from app.models.service_request import RequestStatus, ServiceRequest
 from app.models.user import User, UserRole
 from app.services.chat_intake import routing, supplement
 from app.services.chat_intake.storage import pause_open_draft, photo_ids
+from app.services.chat_intake.submission import CONSENT_TEXT, CONSENT_VERSION
 from app.services.message_intake.pre_intake_photo_buffer import pre_intake_photo_buffer
 from tests.test_chat_intake_cards import _buttons, _tap
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
@@ -162,6 +164,7 @@ async def test_confirm_appends_once_and_changes_nothing_else(chat):  # noqa: F81
     [entry] = after.details["supplements"]
     assert entry["media_ids"] == [media_id] and entry["channel"] == "line" and entry["at"]
     assert entry["draft_id"] == (await chat.row()).draft_id
+    assert entry["consent"] == {"version": CONSENT_VERSION, "action": CONFIRM, "at": entry["at"], "channel": "line"}
     same = await _get(chat, bystander)
     assert (same.attachments, same.details) == (untouched.attachments, untouched.details)
     assert (await chat.row()).state == "submitted"
@@ -386,3 +389,14 @@ async def test_the_submission_receipt_offers_more_photos(chat):  # noqa: F811
     [offer] = [item.action.text for item in receipt.quick if item.action.label == "เพิ่มรูป"]
 
     assert "รูปใหม่ 0 รูป" in await chat(offer)
+
+
+@pytest.mark.asyncio
+async def test_the_confirmation_shows_the_consent_sentence(chat):  # noqa: F811
+    target = await _request(chat)
+    await chat(f"เพิ่มรูป {target}")
+
+    reply = await _send(chat, await _media(chat))
+
+    assert CONSENT_TEXT in reply
+    assert CONSENT_TEXT in json.dumps(reply.bubble, ensure_ascii=False)

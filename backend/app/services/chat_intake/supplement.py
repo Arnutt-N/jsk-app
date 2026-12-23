@@ -26,6 +26,7 @@ from app.services.chat_intake.cards import (
     Token,
     bubble,
     message_quick_reply,
+    paragraph,
     photo_quick_reply,
     with_lead,
 )
@@ -36,7 +37,7 @@ from app.services.chat_intake.storage import (
     photo_ids,
     transition_draft,
 )
-from app.services.chat_intake.submission import stored_images
+from app.services.chat_intake.submission import CONSENT_TEXT, CONSENT_VERSION, stored_images
 from app.services.chat_intake.transitions import (
     CancelDraft,
     DraftSnapshot,
@@ -190,7 +191,9 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     count = len(photo_ids(dict(draft.answers)))
     free = await room(db, draft)
     buttons = [cancel]
+    consent = []
     if count:
+        consent = [CONSENT_TEXT]
         buttons = [
             Button(CONFIRM_COMMAND, "attach", style="primary"),
             Button(REMOVE_PHOTO_COMMAND, "remove", style="link"),
@@ -203,8 +206,8 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         else f"ส่งรูปได้เลย หรือพิมพ์ “{CANCEL_COMMAND}”"
     )
     return IntakeReply(
-        f"{title}\n{summary}\n{ask}",
-        bubble=bubble(token, title, summary, buttons=buttons),
+        "\n".join([title, summary, *consent, ask]),
+        bubble=bubble(token, title, summary, body=[paragraph(line) for line in consent], buttons=buttons),
         alt=title,
         quick=photo_quick_reply() if count < free else (),
     )
@@ -301,7 +304,14 @@ async def _attach(
         return ""
     request.attachments = [*existing, *(media_attachment(media_id, names[media_id]) for media_id in media_ids)]
     details = request.details or {}
-    entry = {"draft_id": draft.draft_id, "at": now.isoformat(), "channel": draft.channel, "media_ids": media_ids}
+    at = now.isoformat()
+    entry = {
+        "draft_id": draft.draft_id,
+        "at": at,
+        "channel": draft.channel,
+        "media_ids": media_ids,
+        "consent": {"version": CONSENT_VERSION, "action": CONFIRM_COMMAND, "at": at, "channel": draft.channel},
+    }
     request.details = {**details, "supplements": [*details.get("supplements", []), entry]}
     await db.flush()
     return _receipt(request.id)
