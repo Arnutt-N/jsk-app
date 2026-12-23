@@ -254,3 +254,75 @@ async def test_the_generic_settings_endpoint_cannot_bypass_the_audit(api):
 
     assert response.status_code == 400
     assert (await api.get("/liff/consent")).json()["version"] == "liff-pdpa-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redraw", ["แก้ไข", "แจ้งเรื่อง"])
+async def test_a_redrawn_review_with_new_text_expires_the_old_card(chat, redraw):  # noqa: F811
+    old_card = await _fill(chat)
+    await _edit(chat, EDITED)
+    new_card = await chat(redraw)
+    assert EDITED in new_card
+
+    said, _ = await _tap(chat, _buttons(old_card)[SUBMIT])
+
+    assert said == "กดปุ่มเดิม"
+    assert await _requests(chat) == []
+
+    _, receipt = await _tap(chat, _buttons(new_card)[SUBMIT])
+    assert "เลขติดตาม" in receipt
+    [saved] = await _requests(chat)
+    assert saved.details["consent"]["version"] == EDITED_VERSION
+
+
+@pytest.mark.asyncio
+async def test_the_old_card_stays_expired_when_the_new_review_never_arrives(chat):  # noqa: F811
+    old_card = await _fill(chat)
+    await _edit(chat, EDITED)
+    await chat("แก้ไข")  # Committed, but the reply is lost.
+
+    _, shown_again = await _tap(chat, _buttons(old_card)[SUBMIT])
+
+    assert EDITED in shown_again and await _requests(chat) == []
+    await _tap(chat, _buttons(shown_again)[SUBMIT])
+    [saved] = await _requests(chat)
+    assert saved.details["consent"]["version"] == EDITED_VERSION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivered", [True, False])
+async def test_a_redrawn_photo_card_with_new_text_expires_the_old_card(chat, delivered):  # noqa: F811
+    request_id = await _request(chat)
+    await chat(f"เพิ่มรูป {request_id}")
+    old_card = await _send(chat, await _media(chat))
+    await _edit(chat, EDITED)
+    new_card = await chat("แจ้งเรื่อง")
+    assert EDITED in new_card
+
+    said, shown_again = await _tap(chat, _buttons(old_card)[CONFIRM])
+
+    assert said == "กดปุ่มเดิม"
+    assert (await _get(chat, request_id)).attachments == []
+
+    await _tap(chat, _buttons(new_card if delivered else shown_again)[CONFIRM])
+    stored = await _get(chat, request_id)
+    assert stored.details["supplements"][0]["consent"]["version"] == EDITED_VERSION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    ["ยินยอม\x00", "\u200b\u200b", "\u2060 \ufeff\u200d\u00ad", "\u3164\u115f\u2800", "\ufe0f\u034f"],
+)
+async def test_text_that_cannot_be_stored_or_seen_is_refused(api, text):
+    assert (await api.put("/admin/settings/pdpa-consent", json={"text": text})).status_code == 422
+    assert (await api.get("/liff/consent")).json()["version"] == "liff-pdpa-1"
+
+
+@pytest.mark.asyncio
+async def test_zero_width_breaks_inside_real_text_are_kept(api):
+    text = "ข้อมูล\u200bของท่าน"
+
+    response = await api.put("/admin/settings/pdpa-consent", json={"text": text})
+
+    assert response.json()["text"] == text

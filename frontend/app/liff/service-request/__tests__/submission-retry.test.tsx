@@ -132,3 +132,32 @@ describe('F02: wizard submission id follows the sent payload', () => {
     expect(screen.queryByText(/พบคำร้องที่ส่งไปแล้ว/)).toBeNull();
   });
 });
+
+describe('PDPA consent', () => {
+  beforeEach(() => {
+    submitMock.mockReset();
+    submitMock.mockResolvedValue(jsonResponse(201, {}));
+    global.fetch = (async (url: string) => {
+      if (String(url).includes('/api/v1/locations/provinces')) {
+        return jsonResponse(200, [{ PROVINCE_ID: 1, PROVINCE_THAI: 'กทม' }]);
+      }
+      if (String(url).includes('/api/v1/liff/consent')) {
+        return jsonResponse(200, { text: 'ข้อความยินยอมที่แอดมินแก้', version: 'pdpa-0123456789ab' });
+      }
+      return originalFetch(url);
+    }) as unknown as typeof fetch;
+    window.scrollTo = vi.fn();
+  });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it('sends the version of the sentence shown on the submit step', { timeout: 25000 }, async () => {
+    const { container } = render(<LiffServiceRequest />);
+    await reachSubmitStep(container);
+    expect(screen.getByText('ข้อความยินยอมที่แอดมินแก้')).toBeTruthy();
+
+    await confirmSubmit();
+
+    await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
+    expect(submitMock.mock.calls[0][0]).toMatchObject({ consent_version: 'pdpa-0123456789ab' });
+  });
+});

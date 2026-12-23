@@ -222,6 +222,11 @@ async def start(
 
 async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     request_id = target_of(draft)
+    count = len(photo_ids(dict(draft.answers)))
+    consent = []
+    if count and draft.state is not DraftState.PAUSED:
+        text, draft = await consent_to_show(db, draft)
+        consent = [text]
     token = Token(draft.draft_id, draft.version)
     title = f"เพิ่มรูปในเรื่อง #{request_id}"
     cancel = Button(CANCEL_COMMAND, "cancel", style="link")
@@ -235,12 +240,9 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         text = f"{title} ค้างอยู่ พิมพ์ “{RESUME_COMMAND}” เพื่อทำต่อ หรือ “{CANCEL_COMMAND}”"
         return IntakeReply(text, bubble=card, alt=title)
 
-    count = len(photo_ids(dict(draft.answers)))
     free = await room(db, draft)
     buttons = [cancel]
-    consent = []
     if count:
-        consent = [await consent_to_show(db, draft)]
         buttons = [
             Button(CONFIRM_COMMAND, "attach", style="primary"),
             Button(REMOVE_PHOTO_COMMAND, "remove", style="link"),
