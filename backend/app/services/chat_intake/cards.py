@@ -61,6 +61,8 @@ class IntakeReply(str):
     bubble: dict | None = None
     quick: tuple[QuickReplyItem, ...] = ()
     lead: str = ""
+    # Replies sent together on one token, in place of this one's own card.
+    parts: tuple[IntakeReply, ...] = ()
     # Run once the caller's transaction has committed.
     after_commit: Callable[[], Awaitable[None]] | None = None
 
@@ -80,6 +82,8 @@ class IntakeReply(str):
         return reply
 
     def messages(self) -> list:
+        if self.parts:
+            return [message for part in self.parts for message in part.messages()]
         quick = QuickReply(items=list(self.quick)) if self.quick else None
         if self.bubble is None:
             return [TextMessage(text=str(self), quickReply=quick)]
@@ -93,6 +97,13 @@ def with_lead(lead: str, reply: str) -> IntakeReply:
     if not isinstance(reply, IntakeReply):
         return IntakeReply(reply, lead=lead)
     return IntakeReply(str(reply), bubble=reply.bubble, alt=reply.alt, quick=reply.quick, lead=lead)
+
+
+def joined(*replies: IntakeReply) -> IntakeReply:
+    """One reply that sends each in turn and records all their text."""
+    together = IntakeReply("\n\n".join(replies))
+    together.parts = replies
+    return together
 
 
 def quick_reply(token: Token, *buttons: Button) -> list[QuickReplyItem]:

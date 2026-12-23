@@ -119,6 +119,10 @@ def _refusal(request: ServiceRequest | None) -> str | None:
     return None
 
 
+def accepts_photos(request: ServiceRequest) -> bool:
+    return _refusal(request) is None
+
+
 async def room(db: AsyncSession, draft: DraftSnapshot) -> int:
     """How many new photos the target can still take."""
     request = await _owned(db, int(draft.owner_key), target_of(draft))

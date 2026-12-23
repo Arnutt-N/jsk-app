@@ -529,6 +529,19 @@ async def _current(db: AsyncSession, draft: DraftSnapshot) -> str:
     return await _ask(db, draft)
 
 
+async def redraw_open_draft(db: AsyncSession, user: User, *, event_id: str) -> str | None:
+    """What an open draft is waiting on, to show again after a lookup. None with no draft."""
+    now = _utcnow()
+    draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
+    if draft is None:
+        return None
+    if supplement.target_of(draft) is not None:
+        closed = await supplement.close_if_refused(db, draft, now=now, event_id=event_id)
+        if closed is not None:
+            return closed or None
+    return await _current(db, draft)
+
+
 async def _keywords(load: Callable[[], Awaitable[list[str]]] | None) -> list[str]:
     return await load() if load else []
 
