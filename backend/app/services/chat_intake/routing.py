@@ -18,11 +18,13 @@ from app.services.chat_intake.cards import (
     Token,
     bubble,
     edit_row,
+    message_quick_reply,
     paragraph,
     photo_quick_reply,
     quick_reply,
     with_lead,
 )
+from app.services.chat_intake.contract import ChatIntakeValidationError
 from app.services.chat_intake.questions import (
     DONE,
     FIELDS,
@@ -52,7 +54,15 @@ from app.services.chat_intake.storage import (
     load_draft,
     pause_open_draft,
     photo_ids,
+    recently_submitted_draft_id,
     transition_draft,
+)
+from app.services.chat_intake.submission import (
+    CONSENT_TEXT,
+    SUBMIT_COMMAND,
+    submit_draft,
+    submitted_request,
+    surviving_photos,
 )
 from app.services.chat_intake.transitions import (
     CONFIRM_CANCEL,
@@ -73,7 +83,7 @@ _ENTRY_COMMANDS = frozenset({"แจ้งเรื่อง", "แจ้งเ�
 _START_COMMAND = "เริ่มแจ้งเรื่อง"
 _CANCEL_COMMAND = "ยกเลิก"
 _BACK_COMMAND = "ย้อนกลับ"
-_SUBMIT_COMMAND = "ยืนยันส่งเรื่อง"
+_TRACK_COMMAND = "ติดตาม"
 _YES_COMMANDS = frozenset({"ใช่", "ยืนยันยกเลิก"})
 _NO_COMMANDS = frozenset({"ไม่", "ทำต่อ"})
 _EDIT_COMMAND = re.compile(r"แก้ไข\s*([0-9]{1,2})")
@@ -90,6 +100,7 @@ _POSTBACK_COMMANDS = {
     "summary": "แก้ไข",
     "done": DONE,
     "remove": _REMOVE_PHOTO,
+    "submit": SUBMIT_COMMAND,
 }
 _USE_ONE = re.compile(r"ใช้รูปที่ ([1-3])")
 USE_PHOTOS_TEXT = "พบรูปที่ส่งก่อนเริ่ม พิมพ์ “ใช้ทั้งหมด” หรือ “ไม่ใช้”"
@@ -109,7 +120,8 @@ NOTICE_TEXT = (
 )
 STARTED_TEXT = "เริ่มบันทึกเรื่องแล้ว พิมพ์ “ยกเลิก” ได้ทุกเมื่อ"
 CONFIRM_CANCEL_TEXT = "ยืนยันยกเลิกเรื่องนี้และลบคำตอบทั้งหมดหรือไม่ พิมพ์ “ใช่” หรือ “ไม่”"
-NOT_YET_TEXT = "ขณะนี้ยังส่งเรื่องผ่านแชทไม่ได้ กรุณาใช้แบบฟอร์มแจ้งเรื่อง"
+UNAVAILABLE_TEXT = "ข้อนี้ใช้ไม่ได้แล้ว กรุณาเลือกใหม่"
+PHOTOS_GONE_TEXT = "รูปบางรูปใช้ไม่ได้แล้ว ระบบเอาออกให้ กรุณาตรวจสอบอีกครั้ง"
 RESUMED_TEXT = "กลับมาที่เรื่องเดิมแล้ว"
 CANCELLED_TEXT = "ยกเลิกเรื่องที่กรอกค้างไว้แล้ว"
 ACTIVE_TEXT = "มีเรื่องที่กรอกค้างอยู่ พิมพ์ “ยกเลิก” หากต้องการเริ่มใหม่"
@@ -146,6 +158,10 @@ async def route_intake_text(
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
 
     if draft is None:
+        if text == SUBMIT_COMMAND:
+            # The first confirm saved, but its reply may never have arrived.
+            done = await recently_submitted_draft_id(db, owner_id=user.id, channel=_CHANNEL, now=now)
+            return await _saved_receipt(db, user, done) if done else None
         if text not in _ENTRY_COMMANDS:
             return None
         created = await create_draft(
@@ -185,6 +201,8 @@ async def route_intake_postback(
     now = _utcnow()
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
     if draft is None or draft.draft_id != draft_id:
+        if command == "submit" and (receipt := await _saved_receipt(db, user, draft_id)):
+            return SUBMIT_COMMAND, receipt
         return "กดปุ่มเดิม", IntakeReply(EXPIRED_TEXT)
     if str(draft.version) != version:
         return "กดปุ่มเดิม", with_lead(STALE_TEXT, await _current(db, draft))
@@ -214,6 +232,8 @@ async def route_intake_postback(
     if reply == "":
         # A photo moved the draft on between reading it and writing the tap.
         latest = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
+        if latest is None and command == "submit" and (receipt := await _saved_receipt(db, user, draft_id)):
+            return said, receipt
         reply = with_lead(STALE_TEXT, await _current(db, latest)) if latest else IntakeReply(EXPIRED_TEXT)
     return (said, reply) if reply else None
 
@@ -351,6 +371,9 @@ async def _handle(
             now=now,
             event_id=event_id,
         )
+
+    if text == SUBMIT_COMMAND and draft.state is DraftState.REVIEW and draft.pending_field is None:
+        return await _submit(db, user, draft, apply, now=now, event_id=event_id)
 
     # A tapped choice is an answer even when its label reads like a command.
     if picked is not None:
@@ -518,20 +541,72 @@ async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
 
 
 async def _review(db: AsyncSession, token: Token, answers: dict[str, str]) -> IntakeReply:
-    # The submit button arrives with submission itself; a dead button helps no one.
     rows = await review_rows(db, answers)
     card = bubble(
         token,
         "ตรวจสอบข้อมูล",
-        "ยังส่งเรื่องผ่านแชทไม่ได้",
+        "ก่อนยืนยันส่งเรื่อง",
         body=[
-            edit_row(token, number, title, short_value(value))
-            for number, title, value in rows
+            *(edit_row(token, number, title, short_value(value)) for number, title, value in rows),
+            paragraph(CONSENT_TEXT),
         ],
-        buttons=[Button("ดูรายละเอียด", "details", "1"), Button("ยกเลิก", "cancel", style="link")],
+        buttons=[
+            Button(SUBMIT_COMMAND, "submit", style="primary"),
+            Button("ดูรายละเอียด", "details", "1"),
+            Button("ยกเลิก", "cancel", style="link"),
+        ],
         rows=True,
     )
-    return IntakeReply(review_text(rows), bubble=card, alt="ตรวจสอบข้อมูล")
+    text = f"{review_text(rows)}\n\n{CONSENT_TEXT}\nพิมพ์ “{SUBMIT_COMMAND}” เพื่อส่ง"
+    return IntakeReply(text, bubble=card, alt="ตรวจสอบข้อมูล")
+
+
+async def _saved_receipt(db: AsyncSession, user: User, draft_id: str) -> IntakeReply | None:
+    sent = await submitted_request(db, owner_id=user.id, draft_id=draft_id)
+    return _receipt(sent.id) if sent else None
+
+
+def _receipt(request_id: int) -> IntakeReply:
+    # Message actions, not postbacks: these start other flows after the draft is closed.
+    return IntakeReply(
+        f"รับเรื่องแล้ว เลขติดตาม #{request_id}\nพิมพ์ “{_TRACK_COMMAND}” เพื่อดูสถานะ",
+        quick=message_quick_reply(("ติดตามสถานะ", _TRACK_COMMAND), ("แจ้งเรื่องใหม่", "แจ้งเรื่องใหม่")),
+    )
+
+
+async def _submit(
+    db: AsyncSession,
+    user: User,
+    draft: DraftSnapshot,
+    apply: Callable[[TransitionAction], Awaitable[DraftSnapshot | None]],
+    *,
+    now: datetime,
+    event_id: str,
+) -> str:
+    try:
+        sent = await submit_draft(
+            db, owner_id=user.id, channel=_CHANNEL, draft=draft, now=now, event_id=event_id
+        )
+    except ChatIntakeValidationError as error:
+        return await _repair(db, draft, error, apply)
+    return _receipt(sent.id) if sent else ""
+
+
+async def _repair(
+    db: AsyncSession,
+    draft: DraftSnapshot,
+    error: ChatIntakeValidationError,
+    apply: Callable[[TransitionAction], Awaitable[DraftSnapshot | None]],
+) -> str:
+    """Send the citizen back to the first answer that no longer holds."""
+    bad = next((field for field in FIELDS if field in error.field_errors), None)
+    if bad:
+        action, lead = AskField(bad), UNAVAILABLE_TEXT
+    else:
+        kept = ",".join(await surviving_photos(db, dict(draft.answers)))
+        action, lead = RecordAnswer("media_ids", kept, next_field="photos"), PHOTOS_GONE_TEXT
+    moved = await apply(action)
+    return with_lead(lead, await _ask(db, moved)) if moved else ""
 
 
 async def _answer(
@@ -595,8 +670,6 @@ async def _answer(
             if full_description(answers, page + 1) != full_description(answers, page):
                 buttons.insert(0, Button("อ่านต่อ", "details", str(page + 1)))
             return IntakeReply(full_description(answers, page), quick=quick_reply(_token(draft), *buttons))
-        if text == _SUBMIT_COMMAND:
-            return IntakeReply(NOT_YET_TEXT)
         return None
 
     if picked is None and is_choice(field) and text in (NEXT_PAGE, PREVIOUS_PAGE):

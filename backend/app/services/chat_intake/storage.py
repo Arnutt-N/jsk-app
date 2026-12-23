@@ -139,6 +139,23 @@ async def append_photo(
     return _snapshot(row), "added"
 
 
+async def recently_submitted_draft_id(
+    db: AsyncSession, *, owner_id: int, channel: str, now: datetime
+) -> str | None:
+    """The newest draft, only if it was submitted within its own idle window."""
+    query = (
+        select(ChatIntakeDraft)
+        .where(ChatIntakeDraft.owner_id == owner_id, ChatIntakeDraft.channel == channel)
+        .order_by(ChatIntakeDraft.id.desc())
+        .limit(1)
+    )
+    row = (await db.execute(query)).scalar_one_or_none()
+    if row is None or row.state != DraftState.SUBMITTED.value:
+        return None
+    age = now - row.updated_at
+    return row.draft_id if age <= timedelta(seconds=row.idle_timeout_seconds) else None
+
+
 def photo_ids(answers: Mapping[str, str], field: str = "media_ids") -> list[str]:
     return [value for value in answers.get(field, "").split(",") if value]
 

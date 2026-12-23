@@ -30,6 +30,7 @@ from app.schemas.debt_mediation_liff import (
 )
 from app.schemas.service_request_liff import ServiceRequestCreate, ServiceRequestResponse
 from app.services.friend_service import friend_service
+from app.services.service_request_intake import build_service_request, media_attachment
 from app.services.user_identity_service import resolve_by_line_id
 from app.utils.bounded_upload import read_bounded_upload
 from app.utils.mime_sniff import sniff_mime
@@ -300,55 +301,15 @@ async def create_service_request(
         filename = media_by_id.get(media_uuid)
         if filename is None:
             raise HTTPException(status_code=400, detail=f"ไม่พบไฟล์แนบ: {raw_id}")
-        attachments.append({
-            "id": str(media_uuid),
-            "url": f"/api/v1/media/{media_uuid}",
-            "name": name or filename,
-        })
+        attachments.append(media_attachment(media_uuid, name or filename))
 
     # Map Pydantic to SQLAlchemy Model
-    # Note: Our Pydantic has 'name', 'phone', 'service_type'
-    # But our DB Model has 'requester_name', 'phone_number', 'category'
-
-    # Construct full name. Guard each part with `or ''` so an anonymous
-    # submission (no prefix/firstname/lastname) yields "" — not the literal
-    # "None None" — and is stored as NULL rather than junk text.
-    full_name = f"{request.prefix or ''}{request.firstname or ''} {request.lastname or ''}".strip()
-    if request.name and not full_name:
-        full_name = request.name # Fallback
-
-    db_obj = ServiceRequest(
-        # Context
-        submission_id=x_submission_id,
+    db_obj = build_service_request(
+        request,
         user_id=caller_user_id,
-        status=RequestStatus.PENDING,
-        priority=None, # User requested no initial priority
+        submission_id=x_submission_id,
         details=source_details,
-        
-        # Personal
-        prefix=request.prefix,
-        firstname=request.firstname,
-        lastname=request.lastname,
-        requester_name=full_name or None,
-        phone_number=request.phone_number,
-        email=request.email,
-        
-        # Location
-        agency=request.agency,
-        province=request.province,
-        district=request.district,
-        sub_district=request.sub_district,
-        
-        # Topic
-        topic_category=request.topic_category,
-        topic_subcategory=request.topic_subcategory,
-        
-        # Legacy/Compatibility Mapping
-        category=request.topic_category or request.service_type,
-        
-        # Content
-        description=request.description,
-        attachments=attachments
+        attachments=attachments,
     )
     
     db.add(db_obj)

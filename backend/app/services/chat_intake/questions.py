@@ -284,7 +284,6 @@ def review_text(rows: list[tuple[int, str, str]]) -> str:
     lines = ["ตรวจสอบข้อมูลก่อนส่ง"]
     lines += [f"{number}. {title}: {value}" for number, title, value in rows]
     lines.append("พิมพ์ “แก้ไข” ตามด้วยเลขข้อ เช่น “แก้ไข 11” หรือ “ยกเลิก”")
-    lines.append("ขณะนี้ยังส่งเรื่องผ่านแชทไม่ได้")
     return "\n".join(lines)
 
 
