@@ -6,6 +6,7 @@ from json import JSONDecodeError, loads
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.session import AsyncSessionLocal
 from app.models.user import ChatMode, User
 from app.services.discord_notify_service import discord_notify_service
 from app.services.live_chat_service import live_chat_service
@@ -188,10 +189,11 @@ class HandoffService:
             summary=f"user_id={user_id} trigger={matched_label}",
         )
         senders = {}
-        if staff_line_oa_service.is_configured():
-            senders["staff_line_oa"] = partial(staff_line_oa_service.send_alert, alert_text)
-        if discord_notify_service.is_configured():
-            senders["discord"] = partial(discord_notify_service.send_alert, alert_text)
+        async with AsyncSessionLocal() as db:
+            if line := await staff_line_oa_service.load_config(db):
+                senders["staff_line_oa"] = partial(staff_line_oa_service.send_alert, alert_text, line)
+            if discord := await discord_notify_service.load_config(db):
+                senders["discord"] = partial(discord_notify_service.send_alert, alert_text, discord)
         if senders:
             await dispatch_with_settlement(senders)
 
@@ -209,8 +211,7 @@ class HandoffService:
         box = outbox if outbox is not None else new_outbox()
         try:
             await live_chat_service.initiate_handoff(user, reply_token, db, commit=commit, outbox=box)
-            if staff_line_oa_service.is_configured() or discord_notify_service.is_configured():
-                box.append(ephemeral(partial(self._notify_staff_handoff, user.id, matched_label)))
+            box.append(ephemeral(partial(self._notify_staff_handoff, user.id, matched_label)))
             if outbox is None:
                 await drain_outbox(box)
             return True

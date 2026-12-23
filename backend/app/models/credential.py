@@ -13,6 +13,8 @@ class Provider(str, Enum):
     N8N = "N8N"
     GOOGLE_SHEETS = "GOOGLE_SHEETS"
     CUSTOM = "CUSTOM"
+    STAFF_LINE_OA = "STAFF_LINE_OA"
+    DISCORD = "DISCORD"
 
 class Credential(Base):
     __tablename__ = "credentials"

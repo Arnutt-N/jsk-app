@@ -105,6 +105,15 @@ class CredentialService:
         )
         return result.scalar_one_or_none()
 
+    async def saved_secrets(self, provider: Provider, db: AsyncSession) -> Optional[dict]:
+        """Decrypted default credential. None when absent or unreadable, so callers can fall back to env."""
+        try:
+            credential = await self.get_default_credential(provider, db)
+            return self.decrypt_credentials(credential.credentials) if credential else None
+        except Exception as exc:
+            logger.error("Failed to load %s credentials: %s", provider.value, type(exc).__name__)
+            return None
+
     async def list_credentials(
         self,
         provider: Optional[str],

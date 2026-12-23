@@ -187,10 +187,10 @@ async def detailed_health(
     from app.services.staff_line_oa_service import staff_line_oa_service
 
     checks["services"]["staff_line_oa"] = _optional_service_status(
-        staff_line_oa_service.is_configured()
+        await staff_line_oa_service.load_config(db) is not None
     )
     checks["services"]["discord"] = _optional_service_status(
-        discord_notify_service.is_configured()
+        await discord_notify_service.load_config(db) is not None
     )
 
     return checks

@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.http_timeouts import DEFAULT_TIMEOUT
+from app.models.credential import Provider
+from app.services.credential_service import credential_service
 from app.services.delivery_outcome import DeliveryOutcome
 from app.services.notify_settlement import redact_citizen_pii
 
@@ -15,33 +19,42 @@ logger = logging.getLogger(__name__)
 _LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
 
 
+@dataclass(frozen=True)
+class LineTarget:
+    token: str
+    target_id: str
+    source: str
+
+
 class StaffLineOAService:
-    @staticmethod
-    def is_configured() -> bool:
-        return bool(
-            settings.STAFF_LINE_OA_ENABLED
-            and settings.STAFF_LINE_OA_CHANNEL_ACCESS_TOKEN.strip()
-            and settings.STAFF_LINE_OA_TARGET_ID.strip()
-        )
+    async def load_config(self, db: AsyncSession) -> LineTarget | None:
+        """The saved channel, else the env one. None when neither is complete."""
+        saved = await credential_service.saved_secrets(Provider.STAFF_LINE_OA, db) or {}
+        token, target_id = saved.get("channel_access_token", ""), saved.get("target_id", "")
+        if token and target_id:
+            return LineTarget(token, target_id, "saved")
+        token = settings.STAFF_LINE_OA_CHANNEL_ACCESS_TOKEN.strip()
+        target_id = settings.STAFF_LINE_OA_TARGET_ID.strip()
+        if settings.STAFF_LINE_OA_ENABLED and token and target_id:
+            return LineTarget(token, target_id, "env")
+        return None
 
     async def send_alert(
         self,
         text: str,
+        config: LineTarget,
         *,
         retry_key: str | None = None,
     ) -> DeliveryOutcome:
-        if not self.is_configured():
-            return DeliveryOutcome.NOT_SENT
-
         safe_text = redact_citizen_pii(text)[:4000]
         headers = {
-            "Authorization": f"Bearer {settings.STAFF_LINE_OA_CHANNEL_ACCESS_TOKEN.strip()}",
+            "Authorization": f"Bearer {config.token}",
             "Content-Type": "application/json",
         }
         if retry_key:
             headers["X-Line-Retry-Key"] = retry_key
         payload = {
-            "to": settings.STAFF_LINE_OA_TARGET_ID.strip(),
+            "to": config.target_id,
             "messages": [{"type": "text", "text": safe_text}],
         }
 
@@ -56,7 +69,7 @@ class StaffLineOAService:
             logger.warning("Staff LINE OA alert uncertain status=%s", response.status_code)
             return DeliveryOutcome.UNKNOWN
         except Exception as exc:
-            logger.warning("Staff LINE OA alert error: %s", exc)
+            logger.warning("Staff LINE OA alert error: %s", type(exc).__name__)
             return DeliveryOutcome.UNKNOWN
 
 

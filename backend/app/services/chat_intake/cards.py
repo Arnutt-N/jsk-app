@@ -6,7 +6,7 @@ buttons ride along. Button payloads carry IDs only, never citizen data.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from linebot.v3.messaging import (
@@ -61,6 +61,8 @@ class IntakeReply(str):
     bubble: dict | None = None
     quick: tuple[QuickReplyItem, ...] = ()
     lead: str = ""
+    # Run once the caller's transaction has committed.
+    after_commit: Callable[[], Awaitable[None]] | None = None
 
     def __new__(
         cls,
@@ -70,9 +72,11 @@ class IntakeReply(str):
         alt: str = "",
         quick: Sequence[QuickReplyItem] = (),
         lead: str = "",
+        after_commit: Callable[[], Awaitable[None]] | None = None,
     ) -> "IntakeReply":
         reply = super().__new__(cls, f"{lead}\n\n{text}" if lead else text)
         reply.bubble, reply.alt, reply.quick, reply.lead = bubble, alt, tuple(quick), lead
+        reply.after_commit = after_commit
         return reply
 
     def messages(self) -> list:

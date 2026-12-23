@@ -113,12 +113,7 @@ def test_pdpa_redaction_strips_line_id_phone_and_email():
 @pytest.mark.asyncio
 async def test_staff_line_oa_disabled_makes_no_http_call(monkeypatch):
     monkeypatch.setattr(settings, "STAFF_LINE_OA_ENABLED", False)
-    svc = StaffLineOAService()
-    assert svc.is_configured() is False
-    with patch("app.services.staff_line_oa_service.httpx.AsyncClient") as client_cls:
-        outcome = await svc.send_alert("test alert")
-    assert outcome is DeliveryOutcome.NOT_SENT
-    client_cls.assert_not_called()
+    assert await StaffLineOAService().load_config(None) is None
 
 
 @pytest.mark.asyncio
@@ -127,6 +122,7 @@ async def test_staff_line_oa_enabled_status_mapping_and_redaction(monkeypatch):
     monkeypatch.setattr(settings, "STAFF_LINE_OA_CHANNEL_ACCESS_TOKEN", "tok-test")
     monkeypatch.setattr(settings, "STAFF_LINE_OA_TARGET_ID", "C123456")
     svc = StaffLineOAService()
+    config = await svc.load_config(None)
     raw_id = "U0123456789abcdef0123456789abcdef"
 
     captured_json = {}
@@ -146,22 +142,21 @@ async def test_staff_line_oa_enabled_status_mapping_and_redaction(monkeypatch):
         return mock_client
 
     with patch("app.services.staff_line_oa_service.httpx.AsyncClient", return_value=_make_client(200)):
-        assert await svc.send_alert(f"alert {raw_id}") is DeliveryOutcome.SENT
+        assert await svc.send_alert(f"alert {raw_id}", config) is DeliveryOutcome.SENT
     assert raw_id not in captured_json["messages"][0]["text"]
 
     with patch("app.services.staff_line_oa_service.httpx.AsyncClient", return_value=_make_client(400)):
-        assert await svc.send_alert("alert") is DeliveryOutcome.NOT_SENT
+        assert await svc.send_alert("alert", config) is DeliveryOutcome.NOT_SENT
 
     with patch("app.services.staff_line_oa_service.httpx.AsyncClient", return_value=_make_client(503)):
-        assert await svc.send_alert("alert") is DeliveryOutcome.UNKNOWN
+        assert await svc.send_alert("alert", config) is DeliveryOutcome.UNKNOWN
 
 
 @pytest.mark.asyncio
 async def test_discord_notify_disabled_and_enabled(monkeypatch):
     monkeypatch.setattr(settings, "DISCORD_WEBHOOK_ENABLED", False)
     svc = DiscordNotifyService()
-    assert svc.is_configured() is False
-    assert await svc.send_alert("alert") is DeliveryOutcome.NOT_SENT
+    assert await svc.load_config(None) is None
 
     monkeypatch.setattr(settings, "DISCORD_WEBHOOK_ENABLED", True)
     monkeypatch.setattr(settings, "DISCORD_WEBHOOK_URL", "https://discord.example/hook")
@@ -170,7 +165,8 @@ async def test_discord_notify_disabled_and_enabled(monkeypatch):
     mock_client.__aenter__.return_value = mock_client
     mock_client.post = AsyncMock(return_value=httpx.Response(204, request=req))
     with patch("app.services.discord_notify_service.httpx.AsyncClient", return_value=mock_client):
-        assert await svc.send_alert("ok alert") is DeliveryOutcome.SENT
+        config = await svc.load_config(None)
+        assert await svc.send_alert("ok alert", config) is DeliveryOutcome.SENT
 
 
 @pytest.mark.asyncio
@@ -183,9 +179,13 @@ async def test_sla_service_retry_skips_sent_telegram_and_redacts_line_id(monkeyp
 
     monkeypatch.setattr("app.services.sla_service.ws_manager.broadcast_to_all", broadcast)
     monkeypatch.setattr("app.services.sla_service.telegram_service.send_alert_message", telegram_send)
-    monkeypatch.setattr("app.services.sla_service.staff_line_oa_service.is_configured", lambda: True)
+    monkeypatch.setattr(
+        "app.services.sla_service.staff_line_oa_service.load_config", AsyncMock(return_value="line-config")
+    )
     monkeypatch.setattr("app.services.sla_service.staff_line_oa_service.send_alert", staff_line_send)
-    monkeypatch.setattr("app.services.sla_service.discord_notify_service.is_configured", lambda: False)
+    monkeypatch.setattr(
+        "app.services.sla_service.discord_notify_service.load_config", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr("app.services.sla_service.settings.SLA_ALERT_TELEGRAM_ENABLED", True)
 
     now = datetime.now(timezone.utc)
@@ -218,16 +218,16 @@ async def test_handoff_queues_staff_notification_in_post_commit_outbox(monkeypat
         AsyncMock(),
     )
     monkeypatch.setattr(
-        "app.services.handoff_service.staff_line_oa_service.is_configured",
-        lambda: True,
+        "app.services.handoff_service.staff_line_oa_service.load_config",
+        AsyncMock(return_value="line-config"),
     )
     monkeypatch.setattr(
         "app.services.handoff_service.staff_line_oa_service.send_alert",
         staff_send,
     )
     monkeypatch.setattr(
-        "app.services.handoff_service.discord_notify_service.is_configured",
-        lambda: False,
+        "app.services.handoff_service.discord_notify_service.load_config",
+        AsyncMock(return_value=None),
     )
 
     ok = await svc._do_handoff(
@@ -261,8 +261,8 @@ async def test_detailed_health_reports_optional_staff_channels(monkeypatch):
         "app.tasks.webhook_recovery.get_recovery_health_snapshot",
         AsyncMock(return_value={"status": "healthy"}),
     )
-    monkeypatch.setattr("app.services.staff_line_oa_service.staff_line_oa_service.is_configured", lambda: False)
-    monkeypatch.setattr("app.services.discord_notify_service.discord_notify_service.is_configured", lambda: False)
+    monkeypatch.setattr("app.services.staff_line_oa_service.staff_line_oa_service.load_config", AsyncMock(return_value=None))
+    monkeypatch.setattr("app.services.discord_notify_service.discord_notify_service.load_config", AsyncMock(return_value=None))
 
     payload = await detailed_health(db=db, _current_admin=SimpleNamespace(id=1))
     assert payload["services"]["staff_line_oa"] == {"status": "unconfigured", "optional": True}

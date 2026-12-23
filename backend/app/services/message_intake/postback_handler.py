@@ -12,7 +12,7 @@ from app.services.outbox import Outbox, drain_outbox, new_outbox, reply
 
 from ._deps import get_friend_service, get_line_service
 from .commands import handle_check_status
-from .intake_reply import is_private_chat, send_intake_reply
+from .intake_reply import is_private_chat, queue_intake_reply
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ async def handle_intake_postback(event, db: AsyncSession, box: Outbox) -> None:
             commit=False,
             user_id=user.id,
         )
-    box.append(reply(partial(send_intake_reply, line_service, event.reply_token, answer)))
+    queue_intake_reply(box, line_service, event.reply_token, answer)
 
 
 async def handle_csat_response(line_user_id: str, data: str, reply_token: str, db: AsyncSession, outbox: Outbox | None = None):
