@@ -54,9 +54,10 @@ class StaffAlertsOut(BaseModel):
 class StaffLineIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    # No inner whitespace: the token goes into an HTTP header.
-    channel_access_token: str = Field(..., min_length=1, max_length=500, pattern=r"^[!-~]+$")
-    target_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[!-~]+$")
+    # No inner whitespace: the token goes into an HTTP header. No "*": neither value can contain
+    # one, so this refuses a masked value from GET that would overwrite the real one.
+    channel_access_token: str = Field(..., min_length=1, max_length=500, pattern=r"^[!-)+-~]+$")
+    target_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[!-)+-~]+$")
 
 
 class DiscordIn(BaseModel):
