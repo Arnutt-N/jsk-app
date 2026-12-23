@@ -11,8 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.user import User
+from app.services.chat_intake import supplement
 from app.services.chat_intake.cards import (
+    CANCEL_COMMAND,
+    ENTRY_COMMANDS,
     POSTBACK_PREFIX,
+    REMOVE_PHOTO_COMMAND,
+    RESUME_COMMAND,
     Button,
     IntakeReply,
     Token,
@@ -79,18 +84,14 @@ from app.services.chat_intake.transitions import (
 
 _CHANNEL = "line"
 _IDLE_TIMEOUT = timedelta(hours=24)
-_ENTRY_COMMANDS = frozenset({"แจ้งเรื่อง", "แจ้งเรื่องใหม่"})
-_START_COMMAND = "เริ่มแจ้งเรื่อง"
-_CANCEL_COMMAND = "ยกเลิก"
 _BACK_COMMAND = "ย้อนกลับ"
 _TRACK_COMMAND = "ติดตาม"
 _YES_COMMANDS = frozenset({"ใช่", "ยืนยันยกเลิก"})
 _NO_COMMANDS = frozenset({"ไม่", "ทำต่อ"})
 _EDIT_COMMAND = re.compile(r"แก้ไข\s*([0-9]{1,2})")
-_REMOVE_PHOTO = "ลบรูปล่าสุด"
 _POSTBACK_COMMANDS = {
-    "start": _START_COMMAND,
-    "cancel": _CANCEL_COMMAND,
+    "start": RESUME_COMMAND,
+    "cancel": CANCEL_COMMAND,
     "yes": "ใช่",
     "no": "ไม่",
     "back": _BACK_COMMAND,
@@ -99,8 +100,9 @@ _POSTBACK_COMMANDS = {
     "skip": SKIP,
     "summary": "แก้ไข",
     "done": DONE,
-    "remove": _REMOVE_PHOTO,
+    "remove": REMOVE_PHOTO_COMMAND,
     "submit": SUBMIT_COMMAND,
+    "attach": supplement.CONFIRM_COMMAND,
 }
 _USE_ONE = re.compile(r"ใช้รูปที่ ([1-3])")
 USE_PHOTOS_TEXT = "พบรูปที่ส่งก่อนเริ่ม พิมพ์ “ใช้ทั้งหมด” หรือ “ไม่ใช้”"
@@ -123,6 +125,7 @@ CONFIRM_CANCEL_TEXT = "ยืนยันยกเลิกเรื่องน
 UNAVAILABLE_TEXT = "ข้อนี้ใช้ไม่ได้แล้ว กรุณาเลือกใหม่"
 PHOTOS_GONE_TEXT = "รูปบางรูปใช้ไม่ได้แล้ว ระบบเอาออกให้ กรุณาตรวจสอบอีกครั้ง"
 RESUMED_TEXT = "กลับมาที่เรื่องเดิมแล้ว"
+PHOTOS_TO_DRAFT_TEXT = "รูปที่ส่งตอนนี้จะแนบกับเรื่องที่กำลังกรอกอยู่"
 CANCELLED_TEXT = "ยกเลิกเรื่องที่กรอกค้างไว้แล้ว"
 ACTIVE_TEXT = "มีเรื่องที่กรอกค้างอยู่ พิมพ์ “ยกเลิก” หากต้องการเริ่มใหม่"
 CONTINUE_TEXT = "มีเรื่องที่กรอกค้างอยู่ พิมพ์ “เริ่มแจ้งเรื่อง” เพื่อทำต่อ หรือ “ยกเลิก” เพื่อเริ่มใหม่"
@@ -162,7 +165,20 @@ async def route_intake_text(
             # The first confirm saved, but its reply may never have arrived.
             done = await recently_submitted_draft_id(db, owner_id=user.id, channel=_CHANNEL, now=now)
             return await _saved_receipt(db, user, done) if done else None
-        if text not in _ENTRY_COMMANDS:
+        if text == supplement.CONFIRM_COMMAND:
+            done = await recently_submitted_draft_id(db, owner_id=user.id, channel=_CHANNEL, now=now)
+            return await supplement.saved_receipt(db, owner_id=user.id, draft_id=done) if done else None
+        if supplement.is_add_command(text):
+            return await supplement.start(
+                db,
+                user=user,
+                text=text,
+                channel=_CHANNEL,
+                now=now,
+                idle_timeout=_IDLE_TIMEOUT,
+                event_id=event_id,
+            )
+        if text not in ENTRY_COMMANDS:
             return None
         created = await create_draft(
             db,
@@ -201,10 +217,14 @@ async def route_intake_postback(
     now = _utcnow()
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
     if draft is None or draft.draft_id != draft_id:
-        if command == "submit" and (receipt := await _saved_receipt(db, user, draft_id)):
-            return SUBMIT_COMMAND, receipt
+        if repeated := await _repeated_confirm(db, user, command, draft_id):
+            return repeated
         return "กดปุ่มเดิม", IntakeReply(EXPIRED_TEXT)
     if str(draft.version) != version:
+        if supplement.target_of(draft) is not None:
+            closed = await supplement.close_if_refused(db, draft, now=now, event_id=event_id)
+            if closed is not None:
+                return ("กดปุ่มเดิม", closed) if closed else None
         return "กดปุ่มเดิม", with_lead(STALE_TEXT, await _current(db, draft))
 
     picked = None
@@ -232,10 +252,21 @@ async def route_intake_postback(
     if reply == "":
         # A photo moved the draft on between reading it and writing the tap.
         latest = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
-        if latest is None and command == "submit" and (receipt := await _saved_receipt(db, user, draft_id)):
-            return said, receipt
+        if latest is None and (repeated := await _repeated_confirm(db, user, command, draft_id)):
+            return repeated
         reply = with_lead(STALE_TEXT, await _current(db, latest)) if latest else IntakeReply(EXPIRED_TEXT)
     return (said, reply) if reply else None
+
+
+async def _repeated_confirm(
+    db: AsyncSession, user: User, command: str, draft_id: str
+) -> tuple[str, str] | None:
+    """The receipt again for a confirm button whose draft already closed."""
+    if command == "submit" and (receipt := await _saved_receipt(db, user, draft_id)):
+        return SUBMIT_COMMAND, receipt
+    if command == "attach" and (receipt := await supplement.saved_receipt(db, owner_id=user.id, draft_id=draft_id)):
+        return supplement.CONFIRM_COMMAND, receipt
+    return None
 
 
 async def route_intake_media(
@@ -253,18 +284,30 @@ async def route_intake_media(
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
     if draft is None or draft.state not in {DraftState.COLLECTING, DraftState.REVIEW}:
         return None
+    adding = supplement.target_of(draft) is not None
+    if adding:
+        closed = await supplement.close_if_refused(db, draft, now=now, event_id=event_id)
+        if closed is not None:
+            return closed
     if message_type != "image":
         return with_lead(ONLY_PHOTOS_TEXT, await _current(db, draft))
     if not media_id:
         return with_lead(PHOTO_FAILED_TEXT, await _current(db, draft))
     updated, outcome = await append_photo(
-        db, owner_id=user.id, channel=_CHANNEL, media_id=media_id, now=now
+        db,
+        owner_id=user.id,
+        channel=_CHANNEL,
+        media_id=media_id,
+        now=now,
+        limit=await supplement.room(db, draft) if adding else MAX_PHOTOS,
     )
     if updated is None:
         return None
     # Attached here, so it must not be offered again to a later draft.
-    await _photo_buffer().clear(f"user:{user.id}")
+    await supplement.photo_buffer().clear(f"user:{user.id}")
     reply = await _current(db, updated)
+    if adding:
+        return with_lead(supplement.EXCESS_TEXT, reply) if outcome == "full" else reply
     if outcome == "full":
         return with_lead(PHOTOS_FULL_TEXT, reply)
     on_photo_step = (
@@ -279,13 +322,6 @@ async def route_intake_media(
 
 def _received(count: int) -> str:
     return f"✓ รับรูปแล้ว {count} จาก {MAX_PHOTOS} รูป"
-
-
-def _photo_buffer():
-    # Imported late: the message_intake package imports this module.
-    from app.services.message_intake.pre_intake_photo_buffer import pre_intake_photo_buffer
-
-    return pre_intake_photo_buffer
 
 
 def _offer_pending(draft: DraftSnapshot) -> bool:
@@ -336,7 +372,7 @@ def _photo_step(token: Token, text: str, count: int) -> IntakeReply:
         f"{count} จาก {MAX_PHOTOS} รูป",
         buttons=[
             Button("ตรวจสอบข้อมูล", "done", style="primary"),
-            Button(_REMOVE_PHOTO, "remove", style="link"),
+            Button(REMOVE_PHOTO_COMMAND, "remove", style="link"),
         ],
     )
     return IntakeReply(
@@ -372,6 +408,12 @@ async def _handle(
             event_id=event_id,
         )
 
+    if supplement.target_of(draft) is not None:
+        return await supplement.handle(db, draft, text, now=now, event_id=event_id)
+
+    if supplement.is_add_command(text) and picked is None:
+        return with_lead(PHOTOS_TO_DRAFT_TEXT, await _current(db, draft))
+
     if text == SUBMIT_COMMAND and draft.state is DraftState.REVIEW and draft.pending_field is None:
         return await _submit(db, user, draft, apply, now=now, event_id=event_id)
 
@@ -382,10 +424,10 @@ async def _handle(
     async def cancel() -> str:
         if not await apply(CancelDraft(confirmed=True)):
             return ""
-        await _photo_buffer().clear(f"user:{user.id}")
+        await supplement.photo_buffer().clear(f"user:{user.id}")
         return IntakeReply(CANCELLED_TEXT)
 
-    if text in _ENTRY_COMMANDS:
+    if text in ENTRY_COMMANDS:
         if draft.state is DraftState.NOTICE:
             return _consent(draft, CONTINUE_TEXT)
         if draft.state is DraftState.PAUSED:
@@ -406,20 +448,20 @@ async def _handle(
             if text in reserved or _asks_for_staff(text, await _keywords(handoff_keywords)):
                 return None
             return _confirm_cancel(draft)
-        if text not in (_START_COMMAND, _CANCEL_COMMAND):
+        if text not in (RESUME_COMMAND, CANCEL_COMMAND):
             return None
 
-    if text == _CANCEL_COMMAND:
+    if text == CANCEL_COMMAND:
         if draft.state is DraftState.NOTICE:
             return await cancel()
         asked = await apply(AskField(CONFIRM_CANCEL))
         return _confirm_cancel(asked) if asked else ""
 
     if draft.state in {DraftState.NOTICE, DraftState.PAUSED}:
-        if text != _START_COMMAND:
+        if text != RESUME_COMMAND:
             return None
         if draft.state is DraftState.NOTICE:
-            offered = await _photo_buffer().list_photos(f"user:{user.id}")
+            offered = await supplement.photo_buffer().list_photos(f"user:{user.id}")
             action, opening = AcknowledgeNotice(",".join(offered[:MAX_PHOTOS])), STARTED_TEXT
         else:
             complete = first_unanswered(dict(draft.answers)) is None
@@ -427,7 +469,7 @@ async def _handle(
             opening = RESUMED_TEXT
         started = await apply(action)
         if started and _offer_pending(started):
-            await _photo_buffer().clear(f"user:{user.id}")
+            await supplement.photo_buffer().clear(f"user:{user.id}")
         return with_lead(opening, await _ask(db, started)) if started else ""
 
     if text in reserved:
@@ -473,6 +515,8 @@ def _confirm_cancel(draft: DraftSnapshot) -> IntakeReply:
 
 async def _current(db: AsyncSession, draft: DraftSnapshot) -> str:
     """Redraw whatever the draft is waiting on."""
+    if supplement.target_of(draft) is not None:
+        return await supplement.render(db, draft)
     if draft.pending_field == CONFIRM_CANCEL:
         return _confirm_cancel(draft)
     if draft.state is DraftState.NOTICE:
@@ -570,7 +614,11 @@ def _receipt(request_id: int) -> IntakeReply:
     # Message actions, not postbacks: these start other flows after the draft is closed.
     return IntakeReply(
         f"รับเรื่องแล้ว เลขติดตาม #{request_id}\nพิมพ์ “{_TRACK_COMMAND}” เพื่อดูสถานะ",
-        quick=message_quick_reply(("ติดตามสถานะ", _TRACK_COMMAND), ("แจ้งเรื่องใหม่", "แจ้งเรื่องใหม่")),
+        quick=message_quick_reply(
+            ("ติดตามสถานะ", _TRACK_COMMAND),
+            (supplement.ADD_COMMAND, f"{supplement.ADD_COMMAND} {request_id}"),
+            ("แจ้งเรื่องใหม่", "แจ้งเรื่องใหม่"),
+        ),
     )
 
 
@@ -646,7 +694,7 @@ async def _answer(
         reply = await _ask(db, used)
         return with_lead(PHOTOS_FULL_TEXT, reply) if len(photos) > MAX_PHOTOS else reply
 
-    if field == "photos" and text == _REMOVE_PHOTO:
+    if field == "photos" and text == REMOVE_PHOTO_COMMAND:
         remaining = ",".join(photo_ids(answers)[:-1])
         removed = await apply(RecordAnswer("media_ids", remaining, next_field="photos"))
         return await _ask(db, removed) if removed else ""
