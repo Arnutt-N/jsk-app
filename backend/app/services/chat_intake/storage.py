@@ -25,16 +25,18 @@ from app.services.chat_intake.transitions import (
 from app.services.chat_intake.transitions import create_draft as new_draft
 
 _ACTIVE_STATES = tuple(state.value for state in ACTIVE_STATES)
+# pending_field left on an expired row whose notice was never acknowledged.
+_NEVER_STARTED = "never_started"
 
 
 def _expire_if_idle(row: ChatIntakeDraft, *, now: datetime) -> DraftSnapshot:
     expired = expire_if_idle(_snapshot(row), now=now)
     if expired.version == row.version:
         return expired
+    row.pending_field = _NEVER_STARTED if row.state == DraftState.NOTICE.value else None
     row.state = expired.state.value
     row.version = expired.version
     row.answers = []
-    row.pending_field = None
     row.updated_at = now
     return expired
 
@@ -167,11 +169,17 @@ async def recently_submitted_draft_id(
 
 
 async def recently_expired(db: AsyncSession, *, owner_id: int, channel: str, now: datetime) -> bool:
-    """Whether the newest draft lapsed within one more idle window."""
+    """Whether the newest draft was started and lapsed within one more idle window."""
     row = await _newest_row(db, owner_id, channel)
-    if row is None or row.state != DraftState.EXPIRED.value:
+    if row is None or row.state != DraftState.EXPIRED.value or row.pending_field == _NEVER_STARTED:
         return False
     return now - row.idle_expires_at <= timedelta(seconds=row.idle_timeout_seconds)
+
+
+async def claim_notice(db: AsyncSession, *, owner_id: int, channel: str, notice: str) -> bool:
+    """True only the first time this notice is claimed for the newest draft."""
+    row = await _newest_row(db, owner_id, channel)
+    return row is not None and await _claim_event(db, f"{notice}:{row.id}", row.id)
 
 
 async def _newest_row(db: AsyncSession, owner_id: int, channel: str) -> ChatIntakeDraft | None:
@@ -201,7 +209,7 @@ async def expire_idle_drafts(db: AsyncSession, *, now: datetime) -> int:
             state=DraftState.EXPIRED.value,
             version=ChatIntakeDraft.version + 1,
             answers=[],
-            pending_field=None,
+            pending_field=case((ChatIntakeDraft.state == DraftState.NOTICE.value, _NEVER_STARTED), else_=None),
             updated_at=now,
         )
     )

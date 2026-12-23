@@ -57,6 +57,7 @@ from app.services.chat_intake.questions import (
 from app.services.chat_intake.storage import (
     MAX_PHOTOS,
     append_photo,
+    claim_notice,
     create_draft,
     load_draft,
     pause_open_draft,
@@ -348,7 +349,7 @@ async def route_intake_media(
 
 
 async def _stray_photo(db: AsyncSession, user: User, now: datetime, skipped: str | None) -> IntakeReply | None:
-    """A photo that just missed its draft. None for a photo intake never expected."""
+    """A photo that just missed its draft. None for a photo intake never expected, or already answered."""
     if done := await recently_submitted_draft_id(db, owner_id=user.id, channel=_CHANNEL, now=now):
         reply = await supplement.after_confirm(db, owner_id=user.id, draft_id=done)
     elif await recently_expired(db, owner_id=user.id, channel=_CHANNEL, now=now):
@@ -357,7 +358,12 @@ async def _stray_photo(db: AsyncSession, user: User, now: datetime, skipped: str
         reply = IntakeReply(EXPIRED_PHOTO_TEXT)
     else:
         return None
-    return IntakeReply(PHOTO_TOO_LARGE_TEXT) if reply and skipped == "too_large" else reply
+    too_large = skipped == "too_large"
+    # LINE sends an album as one event per photo, so each problem is told once per closed draft.
+    notice = "too_large" if too_large else "stray"
+    if not reply or not await claim_notice(db, owner_id=user.id, channel=_CHANNEL, notice=notice):
+        return None
+    return IntakeReply(PHOTO_TOO_LARGE_TEXT) if too_large else reply
 
 
 def _received(count: int) -> str:
@@ -762,8 +768,11 @@ async def _answer(
         return with_lead(PHOTOS_FULL_TEXT, reply) if len(photos) > MAX_PHOTOS else reply
 
     # Photos can arrive at any question, so they can be removed from any of them.
-    if text == REMOVE_PHOTO_COMMAND and (field == "photos" or photo_ids(answers)):
-        remaining = ",".join(photo_ids(answers)[:-1])
+    if text == REMOVE_PHOTO_COMMAND:
+        # A repeated tap must not be read as the answer to the question.
+        if not (attached := photo_ids(answers)):
+            return await _ask(db, draft)
+        remaining = ",".join(attached[:-1])
         asking = "photos" if field == "photos" else draft.pending_field
         complete = first_unanswered(answers) is None
         removed = await apply(RecordAnswer("media_ids", remaining, next_field=asking, complete=complete))

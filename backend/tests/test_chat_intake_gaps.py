@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -115,6 +116,90 @@ async def test_photo_after_expiry_asks_for_a_resend(chat, by_job):  # noqa: F811
 
     assert await _send(chat) == routing.EXPIRED_PHOTO_TEXT
     assert (await chat.row()).state == "expired" and await _buffered(chat) == []
+
+
+async def _expire(say, *, by_job: bool) -> None:
+    await _set_deadline(say, datetime.now(timezone.utc) - timedelta(minutes=1))
+    if by_job:
+        async with say.sessions() as db:
+            await expire_idle_drafts(db, now=datetime.now(timezone.utc))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_album_after_confirm_is_answered_once_per_submission(chat):  # noqa: F811
+    await _fill(chat)
+    await chat("ยืนยันส่งเรื่อง")
+
+    replies = await asyncio.gather(*(_send(chat) for _ in range(5)))
+
+    assert len([reply for reply in replies if reply]) == 1
+    assert await _send(chat) is None
+    # A different problem is still told, once.
+    assert await _send_oversize(chat) == routing.PHOTO_TOO_LARGE_TEXT
+    assert await _send_oversize(chat) is None
+    # The next submission gets its own reply.
+    await _fill(chat)
+    await chat("ยืนยันส่งเรื่อง")
+    assert await _send(chat)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_job", [False, True])
+async def test_a_never_started_draft_stays_quiet_and_keeps_photos(chat, by_job):  # noqa: F811
+    await chat("แจ้งเรื่อง")
+    await _expire(chat, by_job=by_job)
+    early = [_photo(), _photo()]
+
+    for media_id in early:
+        await pre_intake_photo_buffer.add_photo(f"user:{chat.owner_id}", media_id)
+        assert await _send(chat, media_id) is None
+
+    assert await _buffered(chat) == early
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_job", [False, True])
+async def test_an_expired_started_draft_is_told_once(chat, by_job):  # noqa: F811
+    await _fill(chat, until="description")
+    await _expire(chat, by_job=by_job)
+
+    replies = [await _send(chat) for _ in range(5)]
+
+    assert replies == [routing.EXPIRED_PHOTO_TEXT, None, None, None, None]
+
+
+@pytest.mark.asyncio
+async def test_expired_photo_adding_is_told(chat):  # noqa: F811
+    number = await _request(chat)
+    await chat(f"เพิ่มรูป {number}")
+    await _expire(chat, by_job=True)
+
+    assert await _send(chat) == routing.EXPIRED_PHOTO_TEXT
+
+
+@pytest.mark.asyncio
+async def test_removing_the_only_photo_keeps_the_photo_step(chat):  # noqa: F811
+    await _fill(chat, until="description")
+    await _send(chat)
+    await chat("ลบรูปล่าสุด")
+
+    for text in ("รายละเอียดเหตุการณ์", "4", f"จังหวัดทดสอบ-{chat.tag}", "อำเภอ00", "ตำบลหนึ่ง", "นาย", "สมชาย", "ใจดี", "081-000-0000"):
+        await chat(text)
+
+    assert "ส่งรูปภาพได้ไม่เกิน 3 รูป" in await chat("ข้าม")
+
+
+@pytest.mark.asyncio
+async def test_removing_with_no_photo_left_is_not_an_answer(chat):  # noqa: F811
+    await _fill(chat, until="description")
+    await _send(chat)
+    await chat("ลบรูปล่าสุด")
+
+    reply = await chat("ลบรูปล่าสุด")
+
+    assert "รายละเอียด" in reply
+    assert "description" not in dict((await chat.row()).answers)
 
 
 @pytest.mark.asyncio
