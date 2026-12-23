@@ -28,6 +28,7 @@ from app.models.permission_setting import PermissionSetting
 from app.models.system_setting import SystemSetting
 from app.models.user import User, UserRole
 from app.schemas.rich_menu import SystemSettingBase, SystemSettingResponse
+from app.services import consent_text
 from app.services.settings_service import SECRET_DENY_LIST, SettingsService
 
 router = APIRouter()
@@ -357,6 +358,8 @@ async def update_setting(
     db: AsyncSession = Depends(get_db),
     current_admin: User = Depends(require_permission(KEY_EDIT_SYSTEM_SETTINGS))
 ):
+    if setting_data.key == consent_text.SETTING_KEY:
+        raise HTTPException(status_code=400, detail="แก้ข้อความยินยอมได้ที่หน้าข้อความยินยอม PDPA เท่านั้น")
     try:
         setting = await SettingsService.set_setting(
             db,

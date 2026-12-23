@@ -12,7 +12,7 @@ from app.models.media_file import MediaFile
 from app.models.service_request import ServiceRequest
 from app.models.taxonomy import TaxonomyTopic
 from app.services.chat_intake import routing
-from app.services.chat_intake.submission import CONSENT_VERSION
+from app.services.consent_text import DEFAULT_VERSION as CONSENT_VERSION
 from tests.test_chat_intake_cards import _buttons, _tap
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
 from tests.test_chat_intake_photos import _empty_buffer, _send  # noqa: F401

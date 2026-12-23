@@ -13,6 +13,8 @@ _EXPECTED_LIFF_ROUTES = {
     ("/api/v1/liff/media", "POST"),
     ("/api/v1/liff/service-requests", "POST"),
     ("/api/v1/liff/debt-mediation", "POST"),
+    # Public on purpose: the consent sentence every visitor is shown anyway.
+    ("/api/v1/liff/consent", "GET"),
     ("/api/v1/liff/bookings", "POST"),
     ("/api/v1/liff/bookings/availability", "GET"),
     ("/api/v1/liff/bookings/availability/range", "GET"),

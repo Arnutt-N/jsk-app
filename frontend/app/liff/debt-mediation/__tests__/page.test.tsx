@@ -41,6 +41,9 @@ function stubFetch(overrides: { submitStatus?: number; submitBody?: unknown; pro
         { PROVINCE_ID: 1, PROVINCE_THAI: 'กรุงเทพมหานคร', PROVINCE_ENGLISH: 'Bangkok' },
       ])
     }
+    if (u.includes('/liff/consent')) {
+      return jsonResponse({ text: 'ข้อความยินยอมที่แอดมินแก้', version: 'pdpa-0123456789ab' })
+    }
     if (u.includes('/liff/debt-mediation') && init?.method === 'POST') {
       const status = overrides.submitStatus ?? 201
       const body = overrides.submitBody ?? { id: 9, status: 'PENDING' }
@@ -122,6 +125,8 @@ describe('debt mediation wizard', () => {
     await chooseDebtorIssue(user)
     await user.click(screen.getByRole('button', { name: 'ยื่นคำขอ' }))
 
+    expect(screen.getByText('ข้อความยินยอมที่แอดมินแก้')).toBeInTheDocument()
+
     // Confirm modal
     await user.click(screen.getByRole('button', { name: 'ยืนยันคำขอ' }))
     expect(await screen.findByText('ลงทะเบียนสำเร็จ')).toBeInTheDocument()
@@ -146,6 +151,7 @@ describe('debt mediation wizard', () => {
       counterparty_name: 'นายทุนตลาดทอน',
       interest_rate: 'ร้อยละ 20 ต่อเดือน',
       line_user_id: 'U1',
+      consent_version: 'pdpa-0123456789ab',
     })
 
     // In-LINE success screen offers auto close

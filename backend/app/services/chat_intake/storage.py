@@ -107,6 +107,16 @@ async def pause_open_draft(db: AsyncSession, *, owner_id: int, channel: str, now
     )
 
 
+async def note_answer(db: AsyncSession, draft: DraftSnapshot, field: str, value: str) -> None:
+    """Keep a fact about the screen just drawn. No new version, so its buttons stay valid."""
+    query = _active_query(int(draft.owner_key), draft.channel).with_for_update()
+    row = (await db.execute(query)).scalar_one_or_none()
+    if row is None or (row.draft_id, row.version) != (draft.draft_id, draft.version):
+        return
+    row.answers = [*(pair for pair in row.answers if pair[0] != field), [field, value]]
+    await db.flush()
+
+
 MAX_PHOTOS = 3
 
 

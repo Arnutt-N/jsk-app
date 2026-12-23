@@ -4,7 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
-import { MessageSquare, Send, Webhook, Puzzle, BellRing } from 'lucide-react';
+import { MessageSquare, Send, Webhook, Puzzle, BellRing, FileCheck } from 'lucide-react';
 
 const tabs = [
     { href: '/admin/settings', label: 'Overview', icon: Puzzle, exact: true },
@@ -13,6 +13,7 @@ const tabs = [
     { href: '/admin/settings/n8n', label: 'n8n', icon: Webhook },
     { href: '/admin/settings/custom', label: 'Custom', icon: Puzzle },
     { href: '/admin/settings/alerts', label: 'แจ้งเตือน', icon: BellRing },
+    { href: '/admin/settings/consent', label: 'ข้อความ PDPA', icon: FileCheck },
 ];
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {

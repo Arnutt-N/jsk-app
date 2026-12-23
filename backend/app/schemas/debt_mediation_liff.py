@@ -7,6 +7,7 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.person_name import compose_person_name
+from app.services.consent_text import VERSION_PATTERN
 
 ISSUE_OTHER_LABEL = "อื่น ๆ"
 
@@ -73,6 +74,9 @@ class DebtMediationCreate(BaseModel):
 
     issue_category: str = Field(min_length=1, max_length=200)
     issue_other: Optional[str] = Field(default=None, max_length=500)
+
+    # Version of the PDPA sentence the form showed. Older clients send none.
+    consent_version: Optional[str] = Field(default=None, pattern=VERSION_PATTERN)
 
     # User context — LINE ids are fixed-shape (≤33 chars); the cap keeps a
     # multi-MB body value from being parsed/persisted as identity in
