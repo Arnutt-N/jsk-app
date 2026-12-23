@@ -54,6 +54,8 @@ from .pre_intake_photo_buffer import extract_media_id_from_payload, pre_intake_p
 logger = logging.getLogger(__name__)
 
 _STATUS_COMMANDS = frozenset({"ติดตาม", "สถานะ"})
+_PHONE_PATTERN = r"^0\d{9}$"
+_RECOVERY_WARNING = "เพื่อความปลอดภัย กรุณาใช้รหัสกู้คืนผ่านหน้าเว็บตั้งรหัสผ่านใหม่โดยตรง ระบบจะไม่บันทึกข้อความนี้"
 # Read by the service menu router only, so nothing changes while it is off.
 _SERVICE_BOOKING_COMMANDS = BOOKING_QUERY_KEYWORDS | {"เช็กคิว", "เช็คคิว"}
 
@@ -115,6 +117,76 @@ async def handle_message_event(
         await _handle_message_event_inner(event, db, outbox)
 
 
+async def _keyword_messages(text: str, db: AsyncSession) -> list:
+    """The LINE messages the admin's keywords and intents answer `text` with."""
+    responses, cat_name, keyword_match = await resolve_reply_responses(text, db)
+
+    if not responses:
+        return []
+
+    all_messages = []
+
+    for res in responses:
+        if len(all_messages) >= 5:
+            break
+
+        text_content = res.text_content if isinstance(res, IntentResponse) else res["text_content"]
+        payload = res.payload if isinstance(res, IntentResponse) else res["payload"]
+
+        try:
+            if payload:
+                from linebot.v3.messaging import FlexContainer, FlexMessage
+
+                from app.utils.url_utils import resolve_payload_urls, strip_flex_body
+
+                resolved_payload = resolve_payload_urls(payload)
+                stripped_payload = strip_flex_body(resolved_payload)
+                container = FlexContainer.from_dict(stripped_payload)
+
+                if text_content:
+                    all_messages.append(TextMessage(text=text_content))
+
+                if len(all_messages) < 5:
+                    keyword_label = keyword_match.keyword if keyword_match else res.get("keyword", "Bot")
+                    all_messages.append(FlexMessage(alt_text=keyword_label, contents=container))
+            else:
+                msgs = await parse_response(text_content or "", db)
+                if msgs:
+                    for m in msgs:
+                        if len(all_messages) < 5:
+                            all_messages.append(m)
+                elif text_content:
+                    all_messages.append(TextMessage(text=text_content))
+        except Exception as e:
+            logger.error(f"Error building response in category {cat_name}: {e}")
+
+    return all_messages
+
+
+async def _answer_shared_chat(event: MessageEvent, db: AsyncSession, box: Outbox):
+    """Answer a group or room with public content only.
+
+    The sender's 1:1 chat belongs to them alone: nothing said here is saved to
+    it, switches it to staff, moves it in the inbox or touches a draft. Personal
+    lookups stay silent, since everyone here would read the answer.
+    """
+    if not isinstance(event.message, TextMessageContent):
+        return
+    text = event.message.text.strip()
+    line_svc = get_line_service()
+
+    from app.services.staff_recovery_service import is_staff_recovery_command
+
+    if is_staff_recovery_command(text):
+        box.append(reply(partial(line_svc.reply_text, event.reply_token, _RECOVERY_WARNING)))
+        return
+    if text in _STATUS_COMMANDS or text in BOOKING_QUERY_KEYWORDS or re.match(_PHONE_PATTERN, text):
+        return
+    messages = await _keyword_messages(text, db)
+    if messages:
+        box.append(reply(partial(line_svc.reply_messages, event.reply_token, messages)))
+
+
 async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box: Outbox):
     line_svc = get_line_service()
     friend_svc = get_friend_service()
@@ -122,6 +194,10 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
     if event.reply_token == "00000000000000000000000000000000":
         logger.info("Received Verify Event (dummy token). Skipping reply.")
+        return
+
+    if not is_private_chat(event):
+        await _answer_shared_chat(event, db, box)
         return
 
     line_user_id = event.source.user_id
@@ -161,11 +237,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             # Intercept before save_message so recovery tokens never enter chat history.
             box.append(
                 reply(
-                    partial(
-                        line_svc.reply_text,
-                        event.reply_token,
-                        "เพื่อความปลอดภัย กรุณาใช้รหัสกู้คืนผ่านหน้าเว็บตั้งรหัสผ่านใหม่โดยตรง ระบบจะไม่บันทึกข้อความนี้",
-                    )
+                    partial(line_svc.reply_text, event.reply_token, _RECOVERY_WARNING)
                 )
             )
             return
@@ -186,8 +258,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         if user.chat_mode and user.chat_mode.value == "HUMAN":
             logger.info(f"User {mask_line_id(line_user_id)} in HUMAN mode - skipping bot reply")
-            if is_private_chat(event):
-                await pause_intake_for_staff(db, user=user)
+            await pause_intake_for_staff(db, user=user)
             return
 
         box.append(ephemeral(partial(line_svc.show_loading_animation, line_user_id)))
@@ -208,16 +279,14 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         # Ahead of the substring handoff keywords and the phone branch: an open
         # draft owns its answers, which can contain either.
-        intake_reply = None
-        if is_private_chat(event):
-            intake_reply = await route_service_text(
-                db,
-                user=user,
-                text=text,
-                event_id=getattr(event, "webhook_event_id", None),
-                booking_commands=_SERVICE_BOOKING_COMMANDS,
-            )
-        if intake_reply is None and is_private_chat(event):
+        intake_reply = await route_service_text(
+            db,
+            user=user,
+            text=text,
+            event_id=getattr(event, "webhook_event_id", None),
+            booking_commands=_SERVICE_BOOKING_COMMANDS,
+        )
+        if intake_reply is None:
             intake_reply = await route_intake_text(
                 db,
                 user=user,
@@ -252,60 +321,18 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         ):
             return
 
-        # These answer with the sender's own records, and a reply in a group or
-        # room is readable by everyone there, so they stay silent outside 1:1.
         lookup = None
         if text in _STATUS_COMMANDS:
             lookup = partial(handle_check_status, line_user_id)
         elif text in BOOKING_QUERY_KEYWORDS:
             lookup = partial(handle_check_booking, line_user_id)
-        elif re.match(r"^0\d{9}$", text):
+        elif re.match(_PHONE_PATTERN, text):
             lookup = partial(handle_bind_phone, text, line_user_id)
         if lookup:
-            if is_private_chat(event):
-                await lookup(event.reply_token, db, outbox=box)
+            await lookup(event.reply_token, db, outbox=box)
             return
 
-        responses, cat_name, keyword_match = await resolve_reply_responses(text, db)
-
-        if not responses:
-            return
-
-        all_messages = []
-
-        for res in responses:
-            if len(all_messages) >= 5:
-                break
-
-            text_content = res.text_content if isinstance(res, IntentResponse) else res["text_content"]
-            payload = res.payload if isinstance(res, IntentResponse) else res["payload"]
-
-            try:
-                if payload:
-                    from linebot.v3.messaging import FlexContainer, FlexMessage
-
-                    from app.utils.url_utils import resolve_payload_urls, strip_flex_body
-
-                    resolved_payload = resolve_payload_urls(payload)
-                    stripped_payload = strip_flex_body(resolved_payload)
-                    container = FlexContainer.from_dict(stripped_payload)
-
-                    if text_content:
-                        all_messages.append(TextMessage(text=text_content))
-
-                    if len(all_messages) < 5:
-                        keyword_label = keyword_match.keyword if keyword_match else res.get("keyword", "Bot")
-                        all_messages.append(FlexMessage(alt_text=keyword_label, contents=container))
-                else:
-                    msgs = await parse_response(text_content or "", db)
-                    if msgs:
-                        for m in msgs:
-                            if len(all_messages) < 5:
-                                all_messages.append(m)
-                    elif text_content:
-                        all_messages.append(TextMessage(text=text_content))
-            except Exception as e:
-                logger.error(f"Error building response in category {cat_name}: {e}")
+        all_messages = await _keyword_messages(text, db)
 
         if all_messages:
             for sent_message in all_messages:
@@ -332,7 +359,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         if not message_type:
             logger.info("Unsupported non-text message type: %s", getattr(event.message, "type", "unknown"))
             return
-        if message_type == "image" and is_private_chat(event) and not (user.chat_mode and user.chat_mode.value == "HUMAN"):
+        if message_type == "image" and not (user.chat_mode and user.chat_mode.value == "HUMAN"):
             media_id = extract_media_id_from_payload(payload)
             if media_id:
                 await pre_intake_photo_buffer.add_photo(f"user:{user.id}", media_id)
@@ -352,16 +379,14 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             db, event, line_user_id, user, saved_message, box
         )
 
-        answer = None
-        if is_private_chat(event):
-            answer = await route_intake_media(
-                db,
-                user=user,
-                message_type=message_type,
-                media_id=extract_media_id_from_payload(payload),
-                event_id=getattr(event, "webhook_event_id", None),
-                skipped=(payload or {}).get("skipped"),
-            )
+        answer = await route_intake_media(
+            db,
+            user=user,
+            message_type=message_type,
+            media_id=extract_media_id_from_payload(payload),
+            event_id=getattr(event, "webhook_event_id", None),
+            skipped=(payload or {}).get("skipped"),
+        )
         if answer:
             await line_svc.save_message(
                 db=db,

@@ -146,7 +146,7 @@ async def test_phase_b_recover_command_intercepted_before_chat_persistence():
     msg.id = "msg-1"
     event = SimpleNamespace(
         reply_token="rt-1",
-        source=SimpleNamespace(user_id="U0123456789abcdef0123456789abcdef"),
+        source=SimpleNamespace(type="user", user_id="U0123456789abcdef0123456789abcdef"),
         message=msg,
         webhook_event_id="evt-1",
     )

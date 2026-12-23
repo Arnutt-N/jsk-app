@@ -386,7 +386,7 @@ class TestWebhookDeduplication:
         existing_message = SimpleNamespace(id=99, created_at=datetime.now(timezone.utc))
         event = SimpleNamespace(
             reply_token="reply-token",
-            source=SimpleNamespace(user_id="U123"),
+            source=SimpleNamespace(type="user", user_id="U123"),
             message=SimpleNamespace(id="line-msg-123"),
         )
         db = AsyncMock()
@@ -470,7 +470,7 @@ class TestRedeliverySkipLogMasking:
         )
         event = SimpleNamespace(
             reply_token="reply-token",
-            source=SimpleNamespace(user_id=raw_line_id),
+            source=SimpleNamespace(type="user", user_id=raw_line_id),
             message=SimpleNamespace(id="line-msg-456"),
         )
         db = AsyncMock()
