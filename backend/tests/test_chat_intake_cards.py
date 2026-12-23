@@ -246,3 +246,10 @@ async def test_a_name_equal_to_a_bot_keyword_is_accepted(chat):  # noqa: F811
         await db.commit()
 
     assert "กรุณาพิมพ์นามสกุล" in reply
+
+
+@pytest.mark.asyncio
+async def test_prefix_question_lists_every_prefix_without_paging(chat):  # noqa: F811
+    question = await _fill(chat, until="prefix")
+
+    assert "7. อื่นๆ" in question and "หน้า 1/" not in question

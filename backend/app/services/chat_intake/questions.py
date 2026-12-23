@@ -186,10 +186,12 @@ async def question_text(
             choices = await load_choices(db, field, answers)
         if not choices:
             return NO_CHOICES_TEXT
-        pages = (len(choices) - 1) // PAGE_SIZE + 1
+        # Prefixes all fit as quick replies, so their text is never paged.
+        size = len(choices) if field == "prefix" else PAGE_SIZE
+        pages = (len(choices) - 1) // size + 1
         page %= pages
-        start = page * PAGE_SIZE
-        lines += _numbered(choices[start : start + PAGE_SIZE], start + 1)
+        start = page * size
+        lines += _numbered(choices[start : start + size], start + 1)
         if pages > 1:
             lines.append(f"หน้า {page + 1}/{pages} พิมพ์ “{NEXT_PAGE}” หรือ “{PREVIOUS_PAGE}” หรือพิมพ์ชื่อเพื่อค้นหา")
     if field != FIELDS[0]:
