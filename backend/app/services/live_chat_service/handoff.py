@@ -14,6 +14,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.chat_session import ChatSession, SessionStatus
 from app.models.user import ChatMode, User
 from app.services.business_hours_service import business_hours_service
+from app.services.chat_intake.routing import pause_intake_for_staff
 from app.services.line_service import line_service
 from app.services.line_theme import BRAND_PRIMARY
 from app.services.outbox import Outbox, drain_outbox, ephemeral, new_outbox, reply
@@ -78,6 +79,7 @@ class HandoffMixin:
         existing_session = await self.get_active_session(raw_line_id, db)
         if existing_session:
             user.chat_mode = ChatMode.HUMAN
+            await pause_intake_for_staff(db, user=user)
             if commit:
                 await db.commit()
             else:
@@ -102,6 +104,7 @@ class HandoffMixin:
             # chat_mode is set after the savepoint: a savepoint rollback would
             # discard a chat_mode change flushed inside it
             user.chat_mode = ChatMode.HUMAN
+            await pause_intake_for_staff(db, user=user)
             if commit:
                 await db.commit()
             else:
@@ -119,6 +122,7 @@ class HandoffMixin:
         # 3. Update user mode — after the savepoint so a rollback there cannot
         #    discard a flushed chat_mode change
         user.chat_mode = ChatMode.HUMAN
+        await pause_intake_for_staff(db, user=user)
 
         if not created:
             # A concurrent handoff won the race and already sent its own
