@@ -64,21 +64,23 @@ class PreIntakePhotoBuffer:
     ) -> None:
         self.ttl_seconds = ttl_seconds
         self.max_items = max_items
-        self._memory: dict[str, tuple[float, list[str]]] = {}
+        self._memory: dict[str, list[tuple[str, float]]] = {}
 
     @staticmethod
     def _key(user_key: str) -> str:
         return f"{PRE_INTAKE_BUFFER_KEY_PREFIX}{user_key}"
 
-    def _read_memory(self, key: str, current_now: float) -> list[str]:
-        entry = self._memory.get(key)
-        if entry is None:
-            return []
-        expires_at, items = entry
-        if current_now >= expires_at:
-            self._memory.pop(key, None)
-            return []
-        return list(items)
+    async def _entries(self, key: str, current_now: float) -> list[tuple[str, float]]:
+        """(media ID, sent at) still inside their own window, oldest first."""
+        if redis_client.is_connected:
+            raw = await redis_client.get(key)
+            try:
+                stored = [(str(media_id), float(at)) for media_id, at in json.loads(raw)] if raw else []
+            except (TypeError, ValueError):
+                stored = []
+        else:
+            stored = self._memory.get(key, [])
+        return [(media_id, at) for media_id, at in stored if current_now < at + self.ttl_seconds]
 
     async def list_photos(
         self,
@@ -86,18 +88,14 @@ class PreIntakePhotoBuffer:
         *,
         now: float | None = None,
     ) -> list[str]:
-        key = self._key(user_key)
-        if redis_client.is_connected:
-            raw = await redis_client.get(key)
-            if not raw:
-                return []
-            try:
-                parsed = json.loads(raw)
-                return [str(x) for x in parsed] if isinstance(parsed, list) else []
-            except (TypeError, ValueError):
-                return []
-        current_now = time.monotonic() if now is None else now
-        return self._read_memory(key, current_now)
+        current_now = time.time() if now is None else now
+        entries = await self._entries(self._key(user_key), current_now)
+        return [media_id for media_id, _ in entries[-self.max_items :]]
+
+    async def has_left_out(self, user_key: str, *, now: float | None = None) -> bool:
+        """Whether more photos arrived than the buffer hands on."""
+        current_now = time.time() if now is None else now
+        return len(await self._entries(self._key(user_key), current_now)) > self.max_items
 
     async def add_photo(
         self,
@@ -108,17 +106,18 @@ class PreIntakePhotoBuffer:
     ) -> list[str]:
         valid_id = _validate_media_id(media_id)
         key = self._key(user_key)
-        current_now = time.monotonic() if now is None else now
-        items = await self.list_photos(user_key, now=current_now)
-        if valid_id not in items:
-            items.append(valid_id)
-        trimmed = items[-self.max_items :]
+        current_now = time.time() if now is None else now
+        entries = await self._entries(key, current_now)
+        if valid_id not in [stored for stored, _ in entries]:
+            entries.append((valid_id, current_now))
+        # One more than is handed on, so an overflow can be told.
+        entries = entries[-(self.max_items + 1) :]
 
         if redis_client.is_connected:
-            await redis_client.setex(key, self.ttl_seconds, json.dumps(trimmed))
+            await redis_client.setex(key, self.ttl_seconds, json.dumps(entries))
         else:
-            self._memory[key] = (current_now + self.ttl_seconds, list(trimmed))
-        return trimmed
+            self._memory[key] = entries
+        return [stored for stored, _ in entries[-self.max_items :]]
 
     async def consume_photos(
         self,

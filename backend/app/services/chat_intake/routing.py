@@ -61,6 +61,7 @@ from app.services.chat_intake.storage import (
     load_draft,
     pause_open_draft,
     photo_ids,
+    recently_expired,
     recently_submitted_draft_id,
     transition_draft,
 )
@@ -86,6 +87,7 @@ from app.services.chat_intake.transitions import (
     merge_answer,
 )
 from app.services.consent_text import load_consent
+from app.services.line_service import MAX_LINE_MEDIA_BYTES
 
 _CHANNEL = "line"
 _IDLE_TIMEOUT = timedelta(hours=24)
@@ -113,7 +115,16 @@ _USE_ONE = re.compile(r"ใช้รูปที่ ([1-3])")
 USE_PHOTOS_TEXT = "พบรูปที่ส่งก่อนเริ่ม พิมพ์ “ใช้ทั้งหมด” หรือ “ไม่ใช้”"
 ONLY_PHOTOS_TEXT = "รองรับเฉพาะรูปภาพ"
 PHOTO_FAILED_TEXT = "รับรูปไม่สำเร็จ กรุณาส่งใหม่"
-PHOTOS_FULL_TEXT = "แนบได้ไม่เกิน 3 รูป ลบรูปเดิมก่อนจึงเพิ่มใหม่ได้"
+PHOTOS_FULL_TEXT = "แนบได้ไม่เกิน 3 รูป พิมพ์ “ลบรูปล่าสุด” ก่อนจึงเพิ่มใหม่ได้"
+PHOTO_TOO_LARGE_TEXT = (
+    f"รูปมีขนาดใหญ่เกินไป (สูงสุด {MAX_LINE_MEDIA_BYTES // (1024 * 1024)} MB) กรุณาส่งรูปที่เล็กลง"
+)
+PAUSED_PHOTO_TEXT = "รูปนี้ยังไม่ได้แนบ กรุณากด “ทำต่อ” ก่อน แล้วส่งรูปอีกครั้ง"
+EXPIRED_PHOTO_TEXT = (
+    "รายการที่ทำค้างไว้หมดอายุแล้ว รูปนี้ไม่ได้ถูกแนบ "
+    "พิมพ์ “แจ้งเรื่อง” หรือ “เพิ่มรูป” เพื่อเริ่มใหม่ แล้วส่งรูปอีกครั้ง"
+)
+EARLY_DROPPED_TEXT = "ท่านส่งรูปมาเกิน 3 รูป ระบบเก็บไว้เฉพาะ 3 รูปล่าสุด"
 EXPIRED_TEXT = "ปุ่มนี้หมดอายุแล้ว พิมพ์ “แจ้งเรื่อง” เพื่อเริ่มใหม่"
 STALE_TEXT = "ปุ่มนี้เป็นของข้อความก่อนหน้า นี่คือขั้นตอนปัจจุบัน"
 GONE_TEXT = "ตัวเลือกนี้ปิดแล้ว กรุณาเลือกใหม่"
@@ -281,23 +292,33 @@ async def route_intake_media(
     message_type: str,
     media_id: str | None,
     event_id: str | None,
+    skipped: str | None = None,
 ) -> str | None:
-    """Handle a non-text message. None means no open draft wants it."""
+    """Handle a non-text message. None means intake has nothing to say about it."""
     if not _is_routable(user, event_id) or (user.chat_mode and user.chat_mode.value == "HUMAN"):
         return None
     now = _utcnow()
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
-    if draft is None or draft.state not in {DraftState.COLLECTING, DraftState.REVIEW}:
+    if draft is None:
+        return await _stray_photo(db, user, now, skipped) if message_type == "image" else None
+    if draft.state is DraftState.NOTICE:
         return None
     adding = supplement.target_of(draft) is not None
     if adding:
         closed = await supplement.close_if_refused(db, draft, now=now, event_id=event_id)
         if closed is not None:
             return closed
+    too_large = skipped == "too_large"
+    if draft.state is DraftState.PAUSED:
+        if message_type != "image":
+            return None
+        # Not attached, and asked for again, so it must not come back on a later draft.
+        await supplement.photo_buffer().clear(f"user:{user.id}")
+        return with_lead(PHOTO_TOO_LARGE_TEXT if too_large else PAUSED_PHOTO_TEXT, await _current(db, draft))
     if message_type != "image":
         return with_lead(ONLY_PHOTOS_TEXT, await _current(db, draft))
     if not media_id:
-        return with_lead(PHOTO_FAILED_TEXT, await _current(db, draft))
+        return with_lead(PHOTO_TOO_LARGE_TEXT if too_large else PHOTO_FAILED_TEXT, await _current(db, draft))
     updated, outcome = await append_photo(
         db,
         owner_id=user.id,
@@ -307,7 +328,8 @@ async def route_intake_media(
         limit=await supplement.room(db, draft) if adding else MAX_PHOTOS,
     )
     if updated is None:
-        return None
+        # A confirm closed the draft while this photo was arriving.
+        return await _stray_photo(db, user, now, skipped)
     # Attached here, so it must not be offered again to a later draft.
     await supplement.photo_buffer().clear(f"user:{user.id}")
     reply = await _current(db, updated)
@@ -323,6 +345,19 @@ async def route_intake_media(
     if outcome == "duplicate" or on_photo_step:
         return reply
     return with_lead(_received(len(photo_ids(dict(updated.answers)))), reply)
+
+
+async def _stray_photo(db: AsyncSession, user: User, now: datetime, skipped: str | None) -> IntakeReply | None:
+    """A photo that just missed its draft. None for a photo intake never expected."""
+    if done := await recently_submitted_draft_id(db, owner_id=user.id, channel=_CHANNEL, now=now):
+        reply = await supplement.after_confirm(db, owner_id=user.id, draft_id=done)
+    elif await recently_expired(db, owner_id=user.id, channel=_CHANNEL, now=now):
+        # Asked for again, so it must not come back on the next draft as well.
+        await supplement.photo_buffer().clear(f"user:{user.id}")
+        reply = IntakeReply(EXPIRED_PHOTO_TEXT)
+    else:
+        return None
+    return IntakeReply(PHOTO_TOO_LARGE_TEXT) if reply and skipped == "too_large" else reply
 
 
 def _received(count: int) -> str:
@@ -440,7 +475,7 @@ async def _handle(
             return _consent(draft, CONTINUE_TEXT)
         if draft.state is DraftState.PAUSED:
             return _resume_offer(draft)
-        return with_lead(ACTIVE_TEXT, await _ask(db, draft))
+        return with_lead(ACTIVE_TEXT, await _current(db, draft))
 
     if draft.pending_field == CONFIRM_CANCEL:
         if text in _YES_COMMANDS:
@@ -470,7 +505,9 @@ async def _handle(
             return None
         if draft.state is DraftState.NOTICE:
             offered = await supplement.photo_buffer().list_photos(f"user:{user.id}")
-            action, opening = AcknowledgeNotice(",".join(offered[:MAX_PHOTOS])), STARTED_TEXT
+            left_out = await supplement.photo_buffer().has_left_out(f"user:{user.id}")
+            action = AcknowledgeNotice(",".join(offered[:MAX_PHOTOS]))
+            opening = f"{STARTED_TEXT}\n{EARLY_DROPPED_TEXT}" if left_out else STARTED_TEXT
         else:
             complete = first_unanswered(dict(draft.answers)) is None
             action = ResumeIntake(agent_released=True, confirmed=True, complete=complete)
@@ -724,9 +761,12 @@ async def _answer(
         reply = await _ask(db, used)
         return with_lead(PHOTOS_FULL_TEXT, reply) if len(photos) > MAX_PHOTOS else reply
 
-    if field == "photos" and text == REMOVE_PHOTO_COMMAND:
+    # Photos can arrive at any question, so they can be removed from any of them.
+    if text == REMOVE_PHOTO_COMMAND and (field == "photos" or photo_ids(answers)):
         remaining = ",".join(photo_ids(answers)[:-1])
-        removed = await apply(RecordAnswer("media_ids", remaining, next_field="photos"))
+        asking = "photos" if field == "photos" else draft.pending_field
+        complete = first_unanswered(answers) is None
+        removed = await apply(RecordAnswer("media_ids", remaining, next_field=asking, complete=complete))
         return await _ask(db, removed) if removed else ""
 
     if picked is None and text == _BACK_COMMAND:

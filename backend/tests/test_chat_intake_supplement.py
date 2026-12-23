@@ -339,7 +339,7 @@ async def test_staff_pause_and_resume(chat):  # noqa: F811
         await db.commit()
 
     assert await chat("สวัสดี") is None
-    assert await _send(chat) is None
+    assert (await _send(chat)).startswith(routing.PAUSED_PHOTO_TEXT)
     offer = await chat("เพิ่มรูป")
     assert f"#{target}" in offer and (await chat.row()).state == "paused"
     _, resumed = await _tap(chat, _buttons(offer)["ทำต่อ"])

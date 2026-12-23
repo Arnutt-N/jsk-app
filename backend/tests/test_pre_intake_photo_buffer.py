@@ -76,3 +76,12 @@ def test_apply_single_field_edit_preserves_siblings():
 
     with pytest.raises(ValueError):
         apply_single_field_edit(draft, "unknown_field", "x")
+
+
+@pytest.mark.asyncio
+async def test_a_later_upload_does_not_extend_an_earlier_photo():
+    buf = PreIntakePhotoBuffer()
+    await buf.add_photo("u4", "media-1", now=100.0)
+    await buf.add_photo("u4", "media-2", now=100.0 + PRE_INTAKE_BUFFER_TTL_SECONDS - 1)
+
+    assert await buf.list_photos("u4", now=100.0 + PRE_INTAKE_BUFFER_TTL_SECONDS + 1) == ["media-2"]

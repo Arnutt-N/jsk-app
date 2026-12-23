@@ -1,0 +1,255 @@
+"""What the citizen hears where chat intake used to drop a message without a word."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from linebot.v3.webhooks import MessageEvent
+from sqlalchemy import update
+
+from app.core.config import settings
+from app.models import ChatIntakeDraft
+from app.models.user import User
+from app.services.chat_intake import routing, supplement
+from app.services.chat_intake.storage import expire_idle_drafts, pause_open_draft
+from app.services.message_intake import message_handler
+from app.services.message_intake.pre_intake_photo_buffer import pre_intake_photo_buffer
+from app.services.outbox import new_outbox
+from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
+from tests.test_chat_intake_photos import _empty_buffer, _photo, _photos, _send  # noqa: F401
+from tests.test_chat_intake_storage import draft_sessions  # noqa: F401
+from tests.test_chat_intake_submission import _media
+from tests.test_chat_intake_supplement import _no_leftover_media, _request  # noqa: F401
+
+
+async def _buffered(say) -> list[str]:
+    return await pre_intake_photo_buffer.list_photos(f"user:{say.owner_id}")
+
+
+async def _send_oversize(say):
+    async with say.sessions() as db:
+        user = await db.get(User, say.owner_id)
+        reply = await routing.route_intake_media(
+            db, user=user, message_type="image", media_id=None, event_id=uuid.uuid4().hex, skipped="too_large"
+        )
+        await db.commit()
+        return reply
+
+
+async def _set_deadline(say, deadline: datetime) -> None:
+    async with say.sessions() as db:
+        await db.execute(
+            update(ChatIntakeDraft)
+            .where(ChatIntakeDraft.owner_id == say.owner_id)
+            .values(idle_expires_at=deadline)
+        )
+        await db.commit()
+
+
+async def _pause(say) -> None:
+    async with say.sessions() as db:
+        await pause_open_draft(db, owner_id=say.owner_id, channel="line", now=datetime.now(timezone.utc))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_latest_photo_can_be_removed_from_the_review(chat):  # noqa: F811
+    await _fill(chat)
+    for _ in range(3):
+        await _send(chat)
+    kept = (await _photos(chat))[:2]
+    assert "ลบรูปล่าสุด" in await _send(chat)
+
+    review = await chat("ลบรูปล่าสุด")
+
+    assert await _photos(chat) == kept and "✓ 2 รูป" in review
+    assert (await chat.row()).state == "review"
+
+
+@pytest.mark.asyncio
+async def test_removing_a_photo_during_a_question_keeps_the_question(chat):  # noqa: F811
+    await _fill(chat, until="description")
+    await _send(chat)
+
+    reply = await chat("ลบรูปล่าสุด")
+
+    assert "รายละเอียด" in reply and await _photos(chat) == []
+    assert "description" not in dict((await chat.row()).answers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "told"), [(3, False), (4, True)])
+async def test_start_says_when_early_photos_were_left_out(chat, count, told):  # noqa: F811
+    for _ in range(count):
+        await pre_intake_photo_buffer.add_photo(f"user:{chat.owner_id}", _photo())
+    await chat("แจ้งเรื่อง")
+
+    reply = await chat("เริ่มแจ้งเรื่อง")
+
+    assert (routing.EARLY_DROPPED_TEXT in reply) is told
+
+
+@pytest.mark.asyncio
+async def test_adding_photos_to_a_request_says_when_early_ones_were_left_out(chat):  # noqa: F811
+    number = await _request(chat)
+    for _ in range(4):
+        await pre_intake_photo_buffer.add_photo(f"user:{chat.owner_id}", _photo())
+
+    assert supplement.LEFT_OUT_TEXT in await chat(f"เพิ่มรูป {number}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_job", [False, True])
+async def test_photo_after_expiry_asks_for_a_resend(chat, by_job):  # noqa: F811
+    await _fill(chat, until="description")
+    await _set_deadline(chat, datetime.now(timezone.utc) - timedelta(minutes=1))
+    if by_job:
+        async with chat.sessions() as db:
+            await expire_idle_drafts(db, now=datetime.now(timezone.utc))
+            await db.commit()
+    await pre_intake_photo_buffer.add_photo(f"user:{chat.owner_id}", _photo())
+
+    assert await _send(chat) == routing.EXPIRED_PHOTO_TEXT
+    assert (await chat.row()).state == "expired" and await _buffered(chat) == []
+
+
+@pytest.mark.asyncio
+async def test_a_long_expired_draft_stays_quiet(chat):  # noqa: F811
+    await chat("แจ้งเรื่อง")
+    await _set_deadline(chat, datetime.now(timezone.utc) - timedelta(days=2))
+
+    assert await _send(chat) is None
+
+
+@pytest.mark.asyncio
+async def test_photo_while_paused_offers_to_resume_and_resend(chat):  # noqa: F811
+    await _fill(chat, until="description")
+    await _pause(chat)
+
+    reply = await _send(chat)
+
+    assert reply.startswith(routing.PAUSED_PHOTO_TEXT) and reply.bubble
+    assert await _photos(chat) == [] and (await chat.row()).state == "paused"
+    assert await _send(chat, message_type="sticker") is None
+
+
+@pytest.mark.asyncio
+async def test_oversize_image_is_not_told_to_send_again(chat):  # noqa: F811
+    await _fill(chat, until="description")
+
+    reply = await _send_oversize(chat)
+
+    assert reply.startswith(routing.PHOTO_TOO_LARGE_TEXT) and "50 MB" in reply
+    assert routing.PHOTO_FAILED_TEXT not in reply
+
+
+@pytest.mark.asyncio
+async def test_photo_after_confirm_points_at_adding_it(chat):  # noqa: F811
+    await _fill(chat)
+    receipt = await chat("ยืนยันส่งเรื่อง")
+    number = receipt.split("#")[1].split()[0]
+    media_id = await _media(chat)
+    await pre_intake_photo_buffer.add_photo(f"user:{chat.owner_id}", media_id)
+
+    reply = await _send(chat, media_id)
+
+    assert f"เรื่อง #{number}" in reply and reply.quick[0].action.text == f"เพิ่มรูป {number}"
+    assert "รูปใหม่ 1 รูป" in await chat(f"เพิ่มรูป {number}")
+
+
+@pytest.mark.asyncio
+async def test_photo_after_confirming_three_photos_says_there_is_no_room(chat):  # noqa: F811
+    await _fill(chat, until="photos")
+    for _ in range(3):
+        await _send(chat, await _media(chat))
+    await chat("เสร็จแล้ว")
+    assert "เลขติดตาม" in await chat("ยืนยันส่งเรื่อง")
+
+    assert supplement.NO_ROOM_TEXT in await _send(chat)
+
+
+@pytest.mark.asyncio
+async def test_photo_after_adding_photos_points_at_the_same_request(chat):  # noqa: F811
+    number = await _request(chat)
+    await chat(f"เพิ่มรูป {number}")
+    await _send(chat, await _media(chat))
+    assert "แล้ว" in await chat("ยืนยันเพิ่มรูป")
+
+    assert f"เรื่อง #{number}" in await _send(chat)
+
+
+@pytest.mark.asyncio
+async def test_entry_word_during_a_cancel_question_asks_it_again(chat):  # noqa: F811
+    await _fill(chat, until="firstname")
+    await chat("ยกเลิก")
+
+    reply = await chat("แจ้งเรื่อง")
+
+    assert reply.startswith(routing.ACTIVE_TEXT) and routing.CONFIRM_CANCEL_TEXT in reply
+
+
+def _handler(monkeypatch, *, chat_mode: str = "BOT"):
+    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode))
+    line = SimpleNamespace(
+        get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
+        save_message=AsyncMock(),
+    )
+    friend = SimpleNamespace(
+        get_or_create_user=AsyncMock(return_value=user),
+        refresh_profile=AsyncMock(return_value=user),
+    )
+    monkeypatch.setattr(message_handler, "get_line_service", lambda: line)
+    monkeypatch.setattr(message_handler, "get_friend_service", lambda: friend)
+    monkeypatch.setattr(message_handler, "get_handoff_service", lambda: SimpleNamespace())
+    monkeypatch.setattr(message_handler, "_enqueue_inbound_message_effects", AsyncMock())
+    return line
+
+
+def _event(message: dict, source: str = "user") -> MessageEvent:
+    ids = {"userId": "U-synthetic"} | ({} if source == "user" else {f"{source}Id": "synthetic"})
+    return MessageEvent.from_dict(
+        {
+            "type": "message",
+            "mode": "active",
+            "timestamp": 0,
+            "webhookEventId": "event-1",
+            "deliveryContext": {"isRedelivery": False},
+            "replyToken": "synthetic-reply",
+            "source": {"type": source, **ids},
+            "message": message,
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("source", "paused"), [("user", 1), ("group", 0), ("room", 0)])
+async def test_only_a_private_message_in_staff_mode_touches_the_draft(monkeypatch, source, paused):
+    _handler(monkeypatch, chat_mode="HUMAN")
+    pause = AsyncMock()
+    monkeypatch.setattr(message_handler, "pause_intake_for_staff", pause)
+    event = _event({"type": "text", "id": "1", "quoteToken": "q", "text": "สวัสดี"}, source)
+
+    await message_handler.handle_message_event(event, object(), new_outbox())
+
+    assert pause.await_count == paused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "saved"), [(True, 2), (False, 0)])
+async def test_a_location_is_answered_only_while_intake_is_on(monkeypatch, enabled, saved):
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", enabled)
+    line = _handler(monkeypatch)
+    route = AsyncMock(return_value=routing.ONLY_PHOTOS_TEXT)
+    monkeypatch.setattr(message_handler, "route_intake_media", route)
+    event = _event({"type": "location", "id": "1", "latitude": 17.1, "longitude": 104.1})
+    box = new_outbox()
+
+    await message_handler.handle_message_event(event, object(), box)
+
+    assert line.save_message.await_count == saved and len(box) == (1 if enabled else 0)
+    if enabled:
+        assert route.await_args.kwargs["message_type"] == "location"

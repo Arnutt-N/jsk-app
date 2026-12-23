@@ -159,17 +159,30 @@ async def recently_submitted_draft_id(
     db: AsyncSession, *, owner_id: int, channel: str, now: datetime
 ) -> str | None:
     """The newest draft, only if it was submitted within its own idle window."""
+    row = await _newest_row(db, owner_id, channel)
+    if row is None or row.state != DraftState.SUBMITTED.value:
+        return None
+    age = now - row.updated_at
+    return row.draft_id if age <= timedelta(seconds=row.idle_timeout_seconds) else None
+
+
+async def recently_expired(db: AsyncSession, *, owner_id: int, channel: str, now: datetime) -> bool:
+    """Whether the newest draft lapsed within one more idle window."""
+    row = await _newest_row(db, owner_id, channel)
+    if row is None or row.state != DraftState.EXPIRED.value:
+        return False
+    return now - row.idle_expires_at <= timedelta(seconds=row.idle_timeout_seconds)
+
+
+async def _newest_row(db: AsyncSession, owner_id: int, channel: str) -> ChatIntakeDraft | None:
     query = (
         select(ChatIntakeDraft)
         .where(ChatIntakeDraft.owner_id == owner_id, ChatIntakeDraft.channel == channel)
         .order_by(ChatIntakeDraft.id.desc())
         .limit(1)
+        .execution_options(populate_existing=True)
     )
-    row = (await db.execute(query)).scalar_one_or_none()
-    if row is None or row.state != DraftState.SUBMITTED.value:
-        return None
-    age = now - row.updated_at
-    return row.draft_id if age <= timedelta(seconds=row.idle_timeout_seconds) else None
+    return (await db.execute(query)).scalar_one_or_none()
 
 
 def photo_ids(answers: Mapping[str, str], field: str = "media_ids") -> list[str]:

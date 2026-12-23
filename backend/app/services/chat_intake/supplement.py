@@ -44,6 +44,7 @@ from app.services.chat_intake.submission import (
     consent_to_show,
     shown_version,
     stored_images,
+    submitted_request,
 )
 from app.services.chat_intake.transitions import (
     AskField,
@@ -78,6 +79,7 @@ GONE_TEXT = "รูปบางรูปใช้ไม่ได้แล้ว 
 ACTIVE_TEXT = "มีการเพิ่มรูปที่ค้างอยู่ พิมพ์ “ยกเลิก” หากต้องการทำรายการอื่น"
 RESUMED_TEXT = "กลับมาที่การเพิ่มรูปแล้ว"
 CANCELLED_TEXT = "ยกเลิกการเพิ่มรูปแล้ว"
+NOT_ATTACHED_TEXT = "รูปนี้ยังไม่ได้แนบ"
 
 
 def photo_buffer():
@@ -207,6 +209,7 @@ async def start(
         return IntakeReply(refusal)
     buffered = await photo_buffer().list_photos(f"user:{user.id}")
     kept = buffered[: MAX_PHOTOS - len(request.attachments or [])]
+    left_out = await photo_buffer().has_left_out(f"user:{user.id}")
     draft = await create_draft(
         db,
         owner_id=user.id,
@@ -221,7 +224,7 @@ async def start(
         return ""
     await photo_buffer().clear(f"user:{user.id}")
     reply = await render(db, draft)
-    return with_lead(LEFT_OUT_TEXT, reply) if len(buffered) > len(kept) else reply
+    return with_lead(LEFT_OUT_TEXT, reply) if left_out or len(buffered) > len(kept) else reply
 
 
 async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
@@ -266,14 +269,34 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     )
 
 
-async def saved_receipt(db: AsyncSession, *, owner_id: int, draft_id: str) -> IntakeReply | None:
-    """The receipt for a draft that already added its photos."""
+async def _added_to(db: AsyncSession, owner_id: int, draft_id: str) -> int | None:
+    """The request a supplement draft added its photos to."""
     query = select(ServiceRequest.id).where(
         ServiceRequest.user_id == owner_id,
         ServiceRequest.details.contains({"supplements": [{"draft_id": draft_id}]}),
     )
-    request_id = (await db.execute(query)).scalar_one_or_none()
+    return (await db.execute(query)).scalar_one_or_none()
+
+
+async def saved_receipt(db: AsyncSession, *, owner_id: int, draft_id: str) -> IntakeReply | None:
+    """The receipt for a draft that already added its photos."""
+    request_id = await _added_to(db, owner_id, draft_id)
     return None if request_id is None else _receipt(request_id)
+
+
+async def after_confirm(db: AsyncSession, *, owner_id: int, draft_id: str) -> IntakeReply | None:
+    """For a photo that arrived after its draft was confirmed."""
+    sent = await submitted_request(db, owner_id=owner_id, draft_id=draft_id)
+    request_id = sent.id if sent else await _added_to(db, owner_id, draft_id)
+    if request_id is None:
+        return None
+    if refusal := _refusal(await _owned(db, owner_id, request_id)):
+        return IntakeReply(f"{NOT_ATTACHED_TEXT}\n{refusal}")
+    command = f"{ADD_COMMAND} {request_id}"
+    return IntakeReply(
+        f"{NOT_ATTACHED_TEXT}กับเรื่อง #{request_id} พิมพ์ “{command}” เพื่อแนบ",
+        quick=message_quick_reply((ADD_COMMAND, command)),
+    )
 
 
 def _receipt(request_id: int, after_commit: Callable[[], Awaitable[None]] | None = None) -> IntakeReply:
