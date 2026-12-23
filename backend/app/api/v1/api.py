@@ -20,6 +20,7 @@ from app.api.v1.endpoints import (
     admin_reply_objects,
     admin_reports,
     admin_requests,
+    admin_staff_alerts,
     admin_tags,
     admin_taxonomy,
     admin_users,
@@ -64,6 +65,7 @@ api_router.include_router(admin_tags.router, prefix="/admin/tags", tags=["admin"
 api_router.include_router(admin_credentials.router, prefix="/admin/credentials", tags=["admin-credentials"])
 api_router.include_router(admin_friends.router, prefix="/admin/friends", tags=["admin-friends"])
 api_router.include_router(admin_integrations.router, prefix="/admin/settings", tags=["admin-settings"])
+api_router.include_router(admin_staff_alerts.router, prefix="/admin/settings", tags=["admin-settings"])
 api_router.include_router(admin_broadcast.router, prefix="/admin/broadcasts", tags=["admin-broadcast"])
 api_router.include_router(admin_reports.router, prefix="/admin/reports", tags=["admin-reports"])
 api_router.include_router(admin_taxonomy.router, prefix="/admin/taxonomy", tags=["admin"])

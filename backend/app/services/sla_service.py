@@ -143,13 +143,13 @@ class SLAService:
                 ),
                 db=db,
             )
-        if staff_line_oa_service.is_configured():
+        if line := await staff_line_oa_service.load_config(db):
             senders["staff_line_oa"] = partial(
-                staff_line_oa_service.send_alert, safe_text
+                staff_line_oa_service.send_alert, safe_text, line
             )
-        if discord_notify_service.is_configured():
+        if discord := await discord_notify_service.load_config(db):
             senders["discord"] = partial(
-                discord_notify_service.send_alert, safe_text
+                discord_notify_service.send_alert, safe_text, discord
             )
 
         return await dispatch_with_settlement(senders, prior_outcomes=prior_outcomes)

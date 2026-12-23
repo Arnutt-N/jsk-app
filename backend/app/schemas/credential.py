@@ -11,6 +11,8 @@ class Provider(str, Enum):
     N8N = "N8N"
     GOOGLE_SHEETS = "GOOGLE_SHEETS"
     CUSTOM = "CUSTOM"
+    STAFF_LINE_OA = "STAFF_LINE_OA"
+    DISCORD = "DISCORD"
 
 class CredentialBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)

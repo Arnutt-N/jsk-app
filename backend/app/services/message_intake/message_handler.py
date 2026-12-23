@@ -45,7 +45,7 @@ from .commands import (
     handle_check_booking,
     handle_check_status,
 )
-from .intake_reply import is_private_chat, send_intake_reply
+from .intake_reply import is_private_chat, queue_intake_reply
 from .intent_matching import is_exact_keyword, resolve_reply_responses
 from .media_extraction import extract_non_text_message
 from .pre_intake_photo_buffer import extract_media_id_from_payload, pre_intake_photo_buffer
@@ -227,7 +227,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
                     commit=False,
                     user_id=user.id,
                 )
-                box.append(reply(partial(send_intake_reply, line_svc, event.reply_token, intake_reply)))
+                queue_intake_reply(box, line_svc, event.reply_token, intake_reply)
             return
 
         if await handoff_svc.check_handoff_keywords(
@@ -360,4 +360,4 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
                 commit=False,
                 user_id=user.id,
             )
-            box.append(reply(partial(send_intake_reply, line_svc, event.reply_token, answer)))
+            queue_intake_reply(box, line_svc, event.reply_token, answer)

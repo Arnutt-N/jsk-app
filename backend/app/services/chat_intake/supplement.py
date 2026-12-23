@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from functools import partial
 from uuid import uuid4
 
 from sqlalchemy import case, func, select
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_request import RequestStatus, ServiceRequest
 from app.models.user import User
+from app.services import staff_alerts
 from app.services.chat_intake.cards import (
     CANCEL_COMMAND,
     ENTRY_COMMANDS,
@@ -261,10 +263,11 @@ async def saved_receipt(db: AsyncSession, *, owner_id: int, draft_id: str) -> In
     return None if request_id is None else _receipt(request_id)
 
 
-def _receipt(request_id: int) -> IntakeReply:
+def _receipt(request_id: int, after_commit: Callable[[], Awaitable[None]] | None = None) -> IntakeReply:
     return IntakeReply(
         f"เพิ่มรูปในเรื่อง #{request_id} แล้ว\nพิมพ์ “ติดตาม” เพื่อดูสถานะ",
         quick=message_quick_reply(("ติดตามสถานะ", "ติดตาม")),
+        after_commit=after_commit,
     )
 
 
@@ -345,4 +348,4 @@ async def _attach(
     }
     request.details = {**details, "supplements": [*details.get("supplements", []), entry]}
     await db.flush()
-    return _receipt(request.id)
+    return _receipt(request.id, partial(staff_alerts.notify_request_supplement, request.id, len(media_ids)))

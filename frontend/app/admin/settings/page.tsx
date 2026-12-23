@@ -17,6 +17,7 @@ import {
     ShieldCheck,
     CalendarCheck,
     Clock,
+    BellRing,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { logger } from '@/lib/logger';
@@ -208,6 +209,28 @@ export default function SettingsOverviewPage() {
                                                 <CardTitle>เวลาทำการ</CardTitle>
                                                 <CardDescription>
                                                     เวลาเปิด-ปิดรายสัปดาห์ สำหรับช่วงจองคิวและการโอนแชทเข้าเจ้าหน้าที่
+                                                </CardDescription>
+                                            </div>
+                                        </div>
+                                        <ChevronRight className="w-5 h-5 text-text-tertiary" />
+                                    </div>
+                                </CardHeader>
+                            </Card>
+                        </Link>
+                    </StaggerItem>
+                    <StaggerItem>
+                        <Link href="/admin/settings/alerts">
+                            <Card hover="border" className="h-full">
+                                <CardHeader>
+                                    <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="w-10 h-10 rounded-xl bg-brand-50 dark:bg-brand-900/30 flex items-center justify-center">
+                                                <BellRing className="w-5 h-5 text-brand-500" />
+                                            </div>
+                                            <div>
+                                                <CardTitle>การแจ้งเตือนเจ้าหน้าที่</CardTitle>
+                                                <CardDescription>
+                                                    เลือกช่องทาง LINE, Telegram และ Discord สำหรับแจ้งเตือนเจ้าหน้าที่
                                                 </CardDescription>
                                             </div>
                                         </div>
