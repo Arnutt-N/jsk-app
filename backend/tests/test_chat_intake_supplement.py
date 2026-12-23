@@ -168,15 +168,24 @@ async def test_confirm_appends_once_and_changes_nothing_else(chat):  # noqa: F81
 
 
 @pytest.mark.asyncio
-async def test_concurrent_confirms_append_once(chat):  # noqa: F811
-    target = await _request(chat, files=2)
+async def test_the_losing_confirm_of_a_race_appends_nothing(chat, monkeypatch):  # noqa: F811
+    target = await _request(chat)
     await chat(f"เพิ่มรูป {target}")
     await _send(chat, await _media(chat))
+    await _send(chat, await _media(chat))
+    real = supplement._attach
 
-    await asyncio.gather(chat(CONFIRM), chat(CONFIRM))
+    async def overtaken(*args, **kwargs):
+        monkeypatch.setattr(supplement, "_attach", real)
+        await chat(CONFIRM)  # the other delivery wins here
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(supplement, "_attach", overtaken)
+
+    assert await chat(CONFIRM) == ""
 
     saved = await _get(chat, target)
-    assert len(saved.attachments) == 3 and len(saved.details["supplements"]) == 1
+    assert len(saved.attachments) == 2 and len(saved.details["supplements"]) == 1
 
 
 @pytest.mark.asyncio
