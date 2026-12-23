@@ -16,6 +16,7 @@ from app.services.chat_intake.routing import (
     route_intake_media,
     route_intake_text,
 )
+from app.services.chat_intake.tracking import route_service_text
 from app.services.line_service import describe_line_message
 from app.services.outbox import (
     Outbox,
@@ -53,6 +54,8 @@ from .pre_intake_photo_buffer import extract_media_id_from_payload, pre_intake_p
 logger = logging.getLogger(__name__)
 
 _STATUS_COMMANDS = frozenset({"ติดตาม", "สถานะ"})
+# Read by the service menu router only, so nothing changes while it is off.
+_SERVICE_BOOKING_COMMANDS = BOOKING_QUERY_KEYWORDS | {"เช็กคิว", "เช็คคิว"}
 
 
 def _utcnow() -> datetime:
@@ -206,6 +209,14 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         # draft owns its answers, which can contain either.
         intake_reply = None
         if is_private_chat(event):
+            intake_reply = await route_service_text(
+                db,
+                user=user,
+                text=text,
+                event_id=getattr(event, "webhook_event_id", None),
+                booking_commands=_SERVICE_BOOKING_COMMANDS,
+            )
+        if intake_reply is None and is_private_chat(event):
             intake_reply = await route_intake_text(
                 db,
                 user=user,

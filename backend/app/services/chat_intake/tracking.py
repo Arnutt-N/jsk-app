@@ -1,0 +1,243 @@
+"""The service menu and read-only lookups of a citizen's own requests and bookings.
+
+Every reply is built from the database at the moment of the tap or text, scoped
+to the sender's account. Nothing here writes to a draft or a request.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.date_windows import BANGKOK
+from app.models.service_request import RequestStatus, ServiceRequest
+from app.models.user import User
+from app.services import booking_settings
+from app.services.booking_service import list_user_bookings
+from app.services.chat_intake import supplement
+from app.services.chat_intake.cards import (
+    FAQ_BUTTON,
+    STAFF_BUTTON,
+    IntakeReply,
+    joined,
+    message_quick_reply,
+)
+from app.services.chat_intake.routing import redraw_open_draft
+from app.services.flex_messages import (
+    build_booking_list,
+    build_card_line,
+    build_case_row,
+    build_service_card,
+    message_action,
+    postback_action,
+)
+from app.services.message_intake.intent_matching import is_exact_keyword
+
+POSTBACK_PREFIX = "svc|"
+_OLD_TRACK_DATA = "action=track_requests"
+PAGE_SIZE = 5
+
+_MENU_COMMANDS = frozenset({"เมนู", "บริการ"})
+_LIST_COMMANDS = frozenset({"ติดตาม", "สถานะ", "ติดตามงาน", "เช็กสถานะ", "เช็คสถานะ", "ติดตามเรื่อง"})
+_PAGE_COMMAND = re.compile(r"(?:ติดตาม|สถานะ) ?หน้า ?([1-9][0-9]{0,2})")
+_CASE_COMMAND = re.compile(r"(?:ติดตามเรื่อง|ติดตามงาน|ติดตาม) ?#?([0-9]{1,9})")
+_NUMBER = re.compile(r"[1-9][0-9]{0,8}")
+
+_TRACK = "ติดตามเรื่อง"
+_NEW = "แจ้งเรื่องใหม่"
+NOT_FOUND_TEXT = f"ไม่พบเรื่องตามเลขติดตามนี้ในบัญชี LINE ของท่าน หากต้องการความช่วยเหลือ พิมพ์ “{STAFF_BUTTON}”"
+EMPTY_TEXT = (
+    f"ยังไม่พบเรื่องที่ผูกกับบัญชี LINE นี้ หากเคยยื่นเรื่องผ่านช่องทางอื่น พิมพ์ “{STAFF_BUTTON}” "
+    f"หรือพิมพ์ “{_NEW}” เพื่อแจ้งเรื่อง"
+)
+PENDING_LEAD = "รายการที่ทำค้างไว้ยังอยู่ ทำต่อได้ด้านล่าง"
+
+
+@dataclass(frozen=True, slots=True)
+class Stage:
+    label: str
+    step: str | None
+    next_action: str
+
+
+_RECEIVED = Stage("รับเรื่องแล้ว รอดำเนินการ", "รับเรื่อง", "ได้รับเรื่องแล้ว กรุณารอเจ้าหน้าที่ตรวจสอบ")
+_STAGES = {
+    RequestStatus.PENDING: _RECEIVED,
+    # Acknowledged by the assignee but not started: still waiting, to a citizen.
+    RequestStatus.ACKNOWLEDGED: _RECEIVED,
+    RequestStatus.IN_PROGRESS: Stage("กำลังดำเนินงาน", "กำลังดำเนินงาน", "เจ้าหน้าที่กำลังดำเนินการ"),
+    RequestStatus.AWAITING_APPROVAL: Stage("รออนุมัติ", "รออนุมัติ", "อยู่ระหว่างรออนุมัติ"),
+    RequestStatus.COMPLETED: Stage("เสร็จสิ้น", "เสร็จสิ้น", "เรื่องนี้ดำเนินการเสร็จสิ้นแล้ว"),
+    RequestStatus.REJECTED: Stage("ยกเลิกหรือปฏิเสธ", None, f"หากต้องการสอบถามเพิ่มเติม พิมพ์ “{STAFF_BUTTON}”"),
+}
+_UNKNOWN = Stage("ตรวจสอบสถานะอีกครั้ง", None, f"กรุณาลองใหม่ภายหลัง หรือพิมพ์ “{STAFF_BUTTON}”")
+
+
+def _strip(status: RequestStatus | None) -> list[str]:
+    """The normal path with the current step marked. Nothing is claimed as done."""
+    current = _STAGES.get(status, _UNKNOWN).step
+    if current is None:
+        return []
+    steps = ["รับเรื่อง", "กำลังดำเนินงาน", "รออนุมัติ", "เสร็จสิ้น"]
+    if status is not RequestStatus.AWAITING_APPROVAL:
+        steps.remove("รออนุมัติ")
+    return [f"● {step} (ขั้นตอนปัจจุบัน)" if step == current else f"○ {step}" for step in steps]
+
+
+def _thai_date(value: datetime | None, *, time: bool = False) -> str:
+    if value is None:
+        return "-"
+    local = value.astimezone(BANGKOK)
+    day = f"{local.day}/{local.month}/{local.year + 543}"
+    return f"{day} {local:%H:%M} น." if time else day
+
+
+def _topic(request: ServiceRequest) -> str:
+    return request.topic_category or request.category or "ไม่ระบุหมวดหมู่"
+
+
+async def _menu(db: AsyncSession) -> IntakeReply:
+    labels = [("แจ้งเรื่อง", "แจ้งเรื่อง"), (_TRACK, _TRACK)]
+    booking = await booking_settings.load_booking_config(db)
+    if booking.enabled and booking.service_types:
+        labels += [("จองคิว", "จองคิว"), ("คิวของฉัน", "คิวของฉัน")]
+    # Answered by the admin's own keyword, so offer it only when one exists.
+    if await is_exact_keyword(db, FAQ_BUTTON):
+        labels.append((FAQ_BUTTON, FAQ_BUTTON))
+    labels.append((STAFF_BUTTON, STAFF_BUTTON))
+    card = build_service_card(
+        "บริการ", "เลือกบริการที่ต้องการ", actions=[(message_action(label, text), "secondary") for label, text in labels]
+    )
+    text = "\n".join(["บริการ พิมพ์ชื่อบริการที่ต้องการ", *(f"• {label}" for label, _ in labels)])
+    return IntakeReply(text, bubble=card, alt="เมนูบริการ")
+
+
+async def _case_list(db: AsyncSession, owner_id: int, page: int) -> IntakeReply:
+    query = (
+        select(ServiceRequest)
+        .where(ServiceRequest.user_id == owner_id)
+        .order_by(ServiceRequest.created_at.desc(), ServiceRequest.id.desc())
+        .limit(PAGE_SIZE + 1)
+    )
+    rows = (await db.execute(query.offset((page - 1) * PAGE_SIZE))).scalars().all()
+    if not rows and page > 1:
+        return await _case_list(db, owner_id, 1)
+    if not rows:
+        return IntakeReply(EMPTY_TEXT, quick=message_quick_reply((_NEW, _NEW), (STAFF_BUTTON, STAFF_BUTTON)))
+
+    title = f"เรื่องของท่าน หน้า {page}"
+    lines, body = [title], []
+    for request in rows[:PAGE_SIZE]:
+        heading = f"#{request.id} {_topic(request)}"
+        detail = f"{_STAGES.get(request.status, _UNKNOWN).label} · แจ้งเมื่อ {_thai_date(request.created_at)}"
+        lines.append(f"{heading}\n{detail}")
+        action = postback_action(f"ดูความคืบหน้า #{request.id}", f"{POSTBACK_PREFIX}case|{request.id}")
+        body.extend(build_case_row(heading, detail, action))
+    lines.append(f"พิมพ์ “ติดตาม {rows[0].id}” (เลขติดตามของเรื่อง) เพื่อดูความคืบหน้า")
+
+    actions = []
+    if len(rows) > PAGE_SIZE:
+        lines.append(f"พิมพ์ “ติดตาม หน้า {page + 1}” เพื่อดูเรื่องเก่ากว่า")
+        actions.append((postback_action("ดูเรื่องเก่ากว่า", f"{POSTBACK_PREFIX}list|{page + 1}"), "secondary"))
+    if page > 1:
+        actions.append((postback_action("เรื่องใหม่กว่า", f"{POSTBACK_PREFIX}list|{page - 1}"), "secondary"))
+    card = build_service_card(title, body=body, actions=actions)
+    return IntakeReply("\n".join(lines), bubble=card, alt="เรื่องของท่าน")
+
+
+async def _case(db: AsyncSession, owner_id: int, request_id: int) -> IntakeReply:
+    # One owner-scoped query: a missing and a foreign number cannot differ.
+    query = select(ServiceRequest).where(ServiceRequest.id == request_id, ServiceRequest.user_id == owner_id)
+    request = (await db.execute(query)).scalar_one_or_none()
+    if request is None:
+        return IntakeReply(NOT_FOUND_TEXT, quick=message_quick_reply((_TRACK, _TRACK), (STAFF_BUTTON, STAFF_BUTTON)))
+
+    stage = _STAGES.get(request.status, _UNKNOWN)
+    title = f"เรื่อง #{request.id}"
+    dates = [f"แจ้งเมื่อ {_thai_date(request.created_at, time=True)}"]
+    if request.status is RequestStatus.COMPLETED and request.completed_at:
+        dates.append(f"เสร็จสิ้นเมื่อ {_thai_date(request.completed_at, time=True)}")
+    lines = [f"สถานะ: {stage.label}", *_strip(request.status), *dates, stage.next_action]
+
+    actions = [(postback_action("รีเฟรช", f"{POSTBACK_PREFIX}case|{request.id}"), "primary")]
+    hints = []
+    if supplement.accepts_photos(request):
+        command = f"{supplement.ADD_COMMAND} {request.id}"
+        actions.append((message_action(supplement.ADD_COMMAND, command), "secondary"))
+        hints.append(f"พิมพ์ “{command}” เพื่อเพิ่มรูป")
+    actions.append((message_action(STAFF_BUTTON), "secondary"))
+    actions.append((postback_action("กลับไปรายการ", f"{POSTBACK_PREFIX}list|1"), "link"))
+    card = build_service_card(
+        title,
+        _topic(request),
+        body=[build_card_line(lines[0], strong=True), *(build_card_line(line) for line in lines[1:])],
+        actions=actions,
+    )
+    return IntakeReply("\n".join([f"{title} {_topic(request)}", *lines, *hints]), bubble=card, alt=title)
+
+
+async def _bookings(db: AsyncSession, owner_id: int) -> IntakeReply:
+    bookings = await list_user_bookings(db, owner_id)
+    text = f"คิวนัดหมายของคุณ {len(bookings)} รายการ" if bookings else "ไม่พบคิวนัดหมายของคุณ"
+    return IntakeReply(text, bubble=build_booking_list(bookings), alt="คิวนัดหมายของคุณ")
+
+
+async def _with_pending(db: AsyncSession, user: User, answer: IntakeReply, *, event_id: str) -> IntakeReply:
+    """The lookup, then whatever an open draft was waiting on."""
+    pending = await redraw_open_draft(db, user, lead=PENDING_LEAD, event_id=event_id)
+    return answer if pending is None else joined(answer, pending)
+
+
+def _is_open_to(user: User, event_id: str | None) -> bool:
+    """Staff own the chat in HUMAN mode."""
+    human = user.chat_mode is not None and user.chat_mode.value == "HUMAN"
+    return bool(settings.LINE_CHAT_INTAKE_ENABLED and event_id and not human)
+
+
+async def route_service_text(
+    db: AsyncSession, *, user: User, text: str, event_id: str | None, booking_commands: frozenset[str]
+) -> IntakeReply | None:
+    """One 1:1 text. None means it is not a service command. Caller owns commit."""
+    if not _is_open_to(user, event_id):
+        return None
+    command = " ".join(text.split())
+    if command in _MENU_COMMANDS:
+        answer = await _menu(db)
+    elif command in _LIST_COMMANDS:
+        answer = await _case_list(db, user.id, 1)
+    elif page := _PAGE_COMMAND.fullmatch(command):
+        answer = await _case_list(db, user.id, int(page.group(1)))
+    elif reference := _CASE_COMMAND.fullmatch(command):
+        answer = await _case(db, user.id, int(reference.group(1)))
+    elif command in booking_commands:
+        answer = await _bookings(db, user.id)
+    else:
+        return None
+    return await _with_pending(db, user, answer, event_id=event_id)
+
+
+def handles_postback(data: str) -> bool:
+    return settings.LINE_CHAT_INTAKE_ENABLED and (data.startswith(POSTBACK_PREFIX) or data == _OLD_TRACK_DATA)
+
+
+async def route_service_postback(
+    db: AsyncSession, *, user: User, data: str, event_id: str | None
+) -> tuple[str, IntakeReply] | None:
+    """One button tap in a 1:1 chat. Returns (what was chosen, reply), or None to ignore."""
+    if not _is_open_to(user, event_id):
+        return None
+    kind, _, arg = ("list|1" if data == _OLD_TRACK_DATA else data.removeprefix(POSTBACK_PREFIX)).partition("|")
+    if not _NUMBER.fullmatch(arg):
+        return None
+    if kind == "list":
+        said, answer = _TRACK, await _case_list(db, user.id, int(arg))
+    elif kind == "case":
+        said, answer = f"ดูความคืบหน้า #{arg}", await _case(db, user.id, int(arg))
+    else:
+        return None
+    return said, await _with_pending(db, user, answer, event_id=event_id)

@@ -15,9 +15,11 @@ from app.services.chat_intake import supplement
 from app.services.chat_intake.cards import (
     CANCEL_COMMAND,
     ENTRY_COMMANDS,
+    FAQ_BUTTON,
     POSTBACK_PREFIX,
     REMOVE_PHOTO_COMMAND,
     RESUME_COMMAND,
+    STAFF_BUTTON,
     Button,
     IntakeReply,
     Token,
@@ -424,6 +426,9 @@ async def _handle(
     if picked is not None:
         return await _answer(db, draft, text, apply, None, None, picked)
 
+    if text in (STAFF_BUTTON, FAQ_BUTTON):
+        return None
+
     async def cancel() -> str:
         if not await apply(CancelDraft(confirmed=True)):
             return ""
@@ -527,6 +532,22 @@ async def _current(db: AsyncSession, draft: DraftSnapshot) -> str:
     if draft.state is DraftState.PAUSED:
         return _resume_offer(draft)
     return await _ask(db, draft)
+
+
+async def redraw_open_draft(db: AsyncSession, user: User, *, lead: str, event_id: str) -> str | None:
+    """What an open draft is waiting on, to show again after a lookup. None with no draft.
+
+    ``lead`` promises the draft goes on, so a draft closed here comes back without it.
+    """
+    now = _utcnow()
+    draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
+    if draft is None:
+        return None
+    if supplement.target_of(draft) is not None:
+        closed = await supplement.close_if_refused(db, draft, now=now, event_id=event_id)
+        if closed is not None:
+            return closed or None
+    return with_lead(lead, await _current(db, draft))
 
 
 async def _keywords(load: Callable[[], Awaitable[list[str]]] | None) -> list[str]:

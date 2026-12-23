@@ -7,7 +7,7 @@ from app.services.outbox import Outbox, ephemeral, reply
 
 
 async def send_intake_reply(line_service, reply_token: str, answer: str) -> None:
-    if isinstance(answer, IntakeReply) and (answer.bubble or answer.quick or answer.lead):
+    if isinstance(answer, IntakeReply) and (answer.bubble or answer.quick or answer.lead or answer.parts):
         await line_service.reply_messages(reply_token, answer.messages())
     else:
         await line_service.reply_text(reply_token, str(answer))

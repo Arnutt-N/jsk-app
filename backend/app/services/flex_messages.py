@@ -1,4 +1,4 @@
-from app.services.line_theme import BRAND_PRIMARY, TEXT_SECONDARY
+from app.services.line_theme import BRAND_NAVY, BRAND_PRIMARY, TEXT_SECONDARY
 
 _BOOKING_STATUS_MAP = {
     "CONFIRMED": {"text": "ยืนยันแล้ว", "color": "#10B981"},   # Emerald
@@ -355,3 +355,65 @@ def build_request_status_list(requests):
             "contents": body_contents
         }
     }
+
+
+def postback_action(label: str, data: str) -> dict:
+    return {"type": "postback", "label": label, "data": data, "displayText": label}
+
+
+def message_action(label: str, text: str | None = None) -> dict:
+    """Sends text, so the button works like typing the command."""
+    return {"type": "message", "label": label, "text": text or label}
+
+
+def _action_button(action: dict, style: str = "secondary") -> dict:
+    button = {"type": "button", "height": "sm", "style": style, "action": action}
+    if style != "secondary":
+        button["color"] = BRAND_NAVY
+    return button
+
+
+def _wrapped(text: str, **extra: object) -> dict:
+    return {"type": "text", "text": text, "wrap": True, "size": "sm", **extra}
+
+
+def build_service_card(title: str, subtitle: str = "", *, body=(), actions=()) -> dict:
+    """Header, lines of content and a stack of buttons."""
+    header = [{"type": "text", "text": title, "weight": "bold", "size": "lg", "color": "#FFFFFF", "wrap": True}]
+    if subtitle:
+        header.append({"type": "text", "text": subtitle, "size": "xs", "color": "#DBEAFE", "wrap": True})
+    card: dict = {
+        "type": "bubble",
+        "size": "mega",
+        "header": {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": BRAND_NAVY,
+            "paddingAll": "16px",
+            "spacing": "4px",
+            "contents": header,
+        },
+    }
+    if body:
+        card["body"] = {"type": "box", "layout": "vertical", "spacing": "8px", "contents": list(body)}
+    if actions:
+        card["footer"] = {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "8px",
+            "contents": [_action_button(action, style) for action, style in actions],
+        }
+    return card
+
+
+def build_case_row(heading: str, detail: str, action: dict) -> list[dict]:
+    """One case in the list, with its own button."""
+    return [
+        _wrapped(heading, weight="bold"),
+        _wrapped(detail, size="xs", color=TEXT_SECONDARY),
+        _action_button(action, "link"),
+    ]
+
+
+def build_card_line(text: str, *, strong: bool = False) -> dict:
+    return _wrapped(text, weight="bold") if strong else _wrapped(text)
