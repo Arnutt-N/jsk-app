@@ -240,16 +240,18 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         ):
             return
 
+        # These answer with the sender's own records, and a reply in a group or
+        # room is readable by everyone there, so they stay silent outside 1:1.
+        lookup = None
         if text in _STATUS_COMMANDS:
-            await handle_check_status(line_user_id, event.reply_token, db, outbox=box)
-            return
-
-        if text in BOOKING_QUERY_KEYWORDS:
-            await handle_check_booking(line_user_id, event.reply_token, db, outbox=box)
-            return
-
-        if re.match(r"^0\d{9}$", text):
-            await handle_bind_phone(text, line_user_id, event.reply_token, db, outbox=box)
+            lookup = partial(handle_check_status, line_user_id)
+        elif text in BOOKING_QUERY_KEYWORDS:
+            lookup = partial(handle_check_booking, line_user_id)
+        elif re.match(r"^0\d{9}$", text):
+            lookup = partial(handle_bind_phone, text, line_user_id)
+        if lookup:
+            if is_private_chat(event):
+                await lookup(event.reply_token, db, outbox=box)
             return
 
         responses, cat_name, keyword_match = await resolve_reply_responses(text, db)
