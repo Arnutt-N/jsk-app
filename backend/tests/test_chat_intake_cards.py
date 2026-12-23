@@ -85,7 +85,7 @@ async def test_each_review_row_edits_its_own_answer(chat):  # noqa: F811
     review = await _fill(chat)
 
     sent = _assert_valid_card(review)
-    assert len(sent["body"]["contents"]) == 12
+    assert len(sent["body"]["contents"]) == 13
     phone_row = sent["body"]["contents"][10]["contents"]
     assert phone_row[1]["text"] == "•••••••000"
     _, question = await _tap(chat, _buttons(review)["แก้ไข ชื่อ"])

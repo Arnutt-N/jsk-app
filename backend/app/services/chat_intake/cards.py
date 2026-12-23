@@ -10,6 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from linebot.v3.messaging import (
+    CameraAction,
+    CameraRollAction,
     FlexContainer,
     FlexMessage,
     PostbackAction,
@@ -91,6 +93,13 @@ def quick_reply(token: Token, *buttons: Button) -> list[QuickReplyItem]:
             )
         )
         for button in buttons
+    ]
+
+
+def photo_quick_reply() -> list[QuickReplyItem]:
+    return [
+        QuickReplyItem(action=CameraAction(label="ถ่ายรูป")),
+        QuickReplyItem(action=CameraRollAction(label="เลือกรูป")),
     ]
 
 

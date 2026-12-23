@@ -44,12 +44,13 @@ _DEPENDENT_FIELDS = {
     "topic_category_id": ("topic_subcategory_id",),
     "province_id": ("district_id", "sub_district_id"),
     "district_id": ("sub_district_id",),
+    "media_ids": ("media_offer",),
 }
 
 
 @dataclass(frozen=True, slots=True)
 class AcknowledgeNotice:
-    pass
+    offered_photos: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +133,8 @@ def merge_answer(
     answers: tuple[tuple[str, str], ...], field: str, value: str
 ) -> tuple[tuple[str, str], ...]:
     """Set one answer, dropping the answers that depended on its old value."""
-    changed = dict(answers).get(field) != value
+    # Answering about photos settles the offer even when the list stays the same.
+    changed = field == "media_ids" or dict(answers).get(field) != value
     dropped = {field, *(_DEPENDENT_FIELDS.get(field, ()) if changed else ())}
     return (*(item for item in answers if item[0] not in dropped), (field, value))
 
@@ -180,7 +182,11 @@ def transition(
     if isinstance(action, AcknowledgeNotice):
         if draft.state is not DraftState.NOTICE:
             raise TransitionRejected(f"notice cannot be acknowledged from {draft.state}")
-        return _next_snapshot(draft, now=now, state=DraftState.COLLECTING, refresh_idle=True)
+        started = _next_snapshot(draft, now=now, state=DraftState.COLLECTING, refresh_idle=True)
+        if not action.offered_photos:
+            return started
+        # Asked until answered: the question lasts as long as this entry does.
+        return replace(started, answers=(("media_offer", action.offered_photos),))
 
     if isinstance(action, RecordAnswer):
         if draft.state not in {DraftState.COLLECTING, DraftState.REVIEW}:
