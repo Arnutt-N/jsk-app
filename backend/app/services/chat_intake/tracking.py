@@ -20,7 +20,13 @@ from app.models.user import User
 from app.services import booking_settings
 from app.services.booking_service import list_user_bookings
 from app.services.chat_intake import supplement
-from app.services.chat_intake.cards import IntakeReply, joined, message_quick_reply, with_lead
+from app.services.chat_intake.cards import (
+    FAQ_BUTTON,
+    STAFF_BUTTON,
+    IntakeReply,
+    joined,
+    message_quick_reply,
+)
 from app.services.chat_intake.routing import redraw_open_draft
 from app.services.flex_messages import (
     build_booking_list,
@@ -42,13 +48,11 @@ _PAGE_COMMAND = re.compile(r"(?:ติดตาม|สถานะ) ?หน้�
 _CASE_COMMAND = re.compile(r"(?:ติดตามเรื่อง|ติดตามงาน|ติดตาม) ?#?([0-9]{1,9})")
 _NUMBER = re.compile(r"[1-9][0-9]{0,8}")
 
-_STAFF = "ติดต่อเจ้าหน้าที่"
 _TRACK = "ติดตามเรื่อง"
 _NEW = "แจ้งเรื่องใหม่"
-_FAQ = "คำถามที่พบบ่อย"
-NOT_FOUND_TEXT = f"ไม่พบเรื่องตามเลขติดตามนี้ในบัญชี LINE ของท่าน หากต้องการความช่วยเหลือ พิมพ์ “{_STAFF}”"
+NOT_FOUND_TEXT = f"ไม่พบเรื่องตามเลขติดตามนี้ในบัญชี LINE ของท่าน หากต้องการความช่วยเหลือ พิมพ์ “{STAFF_BUTTON}”"
 EMPTY_TEXT = (
-    f"ยังไม่พบเรื่องที่ผูกกับบัญชี LINE นี้ หากเคยยื่นเรื่องผ่านช่องทางอื่น พิมพ์ “{_STAFF}” "
+    f"ยังไม่พบเรื่องที่ผูกกับบัญชี LINE นี้ หากเคยยื่นเรื่องผ่านช่องทางอื่น พิมพ์ “{STAFF_BUTTON}” "
     f"หรือพิมพ์ “{_NEW}” เพื่อแจ้งเรื่อง"
 )
 PENDING_LEAD = "รายการที่ทำค้างไว้ยังอยู่ ทำต่อได้ด้านล่าง"
@@ -69,9 +73,9 @@ _STAGES = {
     RequestStatus.IN_PROGRESS: Stage("กำลังดำเนินงาน", "กำลังดำเนินงาน", "เจ้าหน้าที่กำลังดำเนินการ"),
     RequestStatus.AWAITING_APPROVAL: Stage("รออนุมัติ", "รออนุมัติ", "อยู่ระหว่างรออนุมัติ"),
     RequestStatus.COMPLETED: Stage("เสร็จสิ้น", "เสร็จสิ้น", "เรื่องนี้ดำเนินการเสร็จสิ้นแล้ว"),
-    RequestStatus.REJECTED: Stage("ยกเลิกหรือปฏิเสธ", None, f"หากต้องการสอบถามเพิ่มเติม พิมพ์ “{_STAFF}”"),
+    RequestStatus.REJECTED: Stage("ยกเลิกหรือปฏิเสธ", None, f"หากต้องการสอบถามเพิ่มเติม พิมพ์ “{STAFF_BUTTON}”"),
 }
-_UNKNOWN = Stage("ตรวจสอบสถานะอีกครั้ง", None, f"กรุณาลองใหม่ภายหลัง หรือพิมพ์ “{_STAFF}”")
+_UNKNOWN = Stage("ตรวจสอบสถานะอีกครั้ง", None, f"กรุณาลองใหม่ภายหลัง หรือพิมพ์ “{STAFF_BUTTON}”")
 
 
 def _strip(status: RequestStatus | None) -> list[str]:
@@ -103,9 +107,9 @@ async def _menu(db: AsyncSession) -> IntakeReply:
     if booking.enabled and booking.service_types:
         labels += [("จองคิว", "จองคิว"), ("คิวของฉัน", "คิวของฉัน")]
     # Answered by the admin's own keyword, so offer it only when one exists.
-    if await is_exact_keyword(db, _FAQ):
-        labels.append((_FAQ, _FAQ))
-    labels.append((_STAFF, _STAFF))
+    if await is_exact_keyword(db, FAQ_BUTTON):
+        labels.append((FAQ_BUTTON, FAQ_BUTTON))
+    labels.append((STAFF_BUTTON, STAFF_BUTTON))
     card = build_service_card(
         "บริการ", "เลือกบริการที่ต้องการ", actions=[(message_action(label, text), "secondary") for label, text in labels]
     )
@@ -124,7 +128,7 @@ async def _case_list(db: AsyncSession, owner_id: int, page: int) -> IntakeReply:
     if not rows and page > 1:
         return await _case_list(db, owner_id, 1)
     if not rows:
-        return IntakeReply(EMPTY_TEXT, quick=message_quick_reply((_NEW, _NEW), (_STAFF, _STAFF)))
+        return IntakeReply(EMPTY_TEXT, quick=message_quick_reply((_NEW, _NEW), (STAFF_BUTTON, STAFF_BUTTON)))
 
     title = f"เรื่องของท่าน หน้า {page}"
     lines, body = [title], []
@@ -151,7 +155,7 @@ async def _case(db: AsyncSession, owner_id: int, request_id: int) -> IntakeReply
     query = select(ServiceRequest).where(ServiceRequest.id == request_id, ServiceRequest.user_id == owner_id)
     request = (await db.execute(query)).scalar_one_or_none()
     if request is None:
-        return IntakeReply(NOT_FOUND_TEXT, quick=message_quick_reply((_TRACK, _TRACK), (_STAFF, _STAFF)))
+        return IntakeReply(NOT_FOUND_TEXT, quick=message_quick_reply((_TRACK, _TRACK), (STAFF_BUTTON, STAFF_BUTTON)))
 
     stage = _STAGES.get(request.status, _UNKNOWN)
     title = f"เรื่อง #{request.id}"
@@ -166,7 +170,7 @@ async def _case(db: AsyncSession, owner_id: int, request_id: int) -> IntakeReply
         command = f"{supplement.ADD_COMMAND} {request.id}"
         actions.append((message_action(supplement.ADD_COMMAND, command), "secondary"))
         hints.append(f"พิมพ์ “{command}” เพื่อเพิ่มรูป")
-    actions.append((message_action(_STAFF), "secondary"))
+    actions.append((message_action(STAFF_BUTTON), "secondary"))
     actions.append((postback_action("กลับไปรายการ", f"{POSTBACK_PREFIX}list|1"), "link"))
     card = build_service_card(
         title,
@@ -185,8 +189,8 @@ async def _bookings(db: AsyncSession, owner_id: int) -> IntakeReply:
 
 async def _with_pending(db: AsyncSession, user: User, answer: IntakeReply, *, event_id: str) -> IntakeReply:
     """The lookup, then whatever an open draft was waiting on."""
-    pending = await redraw_open_draft(db, user, event_id=event_id)
-    return answer if pending is None else joined(answer, with_lead(PENDING_LEAD, pending))
+    pending = await redraw_open_draft(db, user, lead=PENDING_LEAD, event_id=event_id)
+    return answer if pending is None else joined(answer, pending)
 
 
 def _is_open_to(user: User, event_id: str | None) -> bool:

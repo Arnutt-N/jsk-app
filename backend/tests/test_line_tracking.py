@@ -20,7 +20,11 @@ from app.models.intent import IntentCategory, IntentKeyword, MatchType
 from app.models.service_request import RequestStatus, ServiceRequest
 from app.models.user import User, UserRole
 from app.services import booking_settings
+from app.services.chat_intake import supplement
+from app.services.chat_intake.questions import FIELDS
+from app.services.chat_intake.storage import pause_open_draft
 from app.services.flex_messages import build_request_status_list
+from app.services.handoff_service import handoff_service
 from app.services.message_intake import message_handler, postback_handler
 from app.services.outbox import drain_outbox, new_outbox
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
@@ -84,6 +88,9 @@ class Sent:
 async def line_chat(chat, monkeypatch):  # noqa: F811
     """Drive the real message and postback handlers, with LINE itself faked."""
     state = SimpleNamespace(source="user", line=None)
+    # A real handoff replies through the LINE API; only its keyword matching runs.
+    state.handoff = AsyncMock(return_value=True)
+    monkeypatch.setattr(handoff_service, "_do_handoff", state.handoff)
 
     async def run(handler, event) -> Sent:
         line = SimpleNamespace(
@@ -415,6 +422,69 @@ async def test_a_lookup_returns_to_the_pending_question(line_chat, command):
     assert sent.outgoing[-1].endswith(str(question))
     await line_chat.send("สมหญิง")
     assert dict((await line_chat.say.row()).answers)["firstname"] == "สมหญิง"
+
+
+MENU_BUTTONS = ("แจ้งเรื่อง", "ติดตามเรื่อง", "จองคิว", "คิวของฉัน", "คำถามที่พบบ่อย", "ติดต่อเจ้าหน้าที่")
+DRAFT_STEPS = ("notice", "photo_offer", *FIELDS, "review", "cancel_confirm", "paused", "supplement")
+
+
+async def _open_draft(line_chat, step: str) -> None:
+    say = line_chat.say
+    if step == "notice":
+        await say("แจ้งเรื่อง")
+    elif step == "photo_offer":
+        await say("แจ้งเรื่อง")
+        await supplement.photo_buffer().add_photo(f"user:{say.owner_id}", "synthetic-media")
+        await say("เริ่มแจ้งเรื่อง")
+    elif step == "review":
+        await _fill(say)
+    elif step == "cancel_confirm":
+        await _fill(say, until="firstname")
+        await say("ยกเลิก")
+    elif step == "paused":
+        await _fill(say, until="firstname")
+        async with say.sessions() as db:
+            await pause_open_draft(db, owner_id=say.owner_id, channel="line", now=datetime.now(timezone.utc))
+            await db.commit()
+    elif step == "supplement":
+        await line_chat.send(f"เพิ่มรูป {await line_chat.request()}")
+    else:
+        await _fill(say, until=step)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", DRAFT_STEPS)
+async def test_no_menu_button_is_taken_as_an_answer(line_chat, monkeypatch, step):
+    # An admin list that matches the staff button only as part of the text.
+    monkeypatch.setattr(handoff_service, "get_configurable_keywords", AsyncMock(return_value=["เจ้าหน้าที่"]))
+    bot = AsyncMock(return_value=([], None, None))
+    monkeypatch.setattr(message_handler, "resolve_reply_responses", bot)
+    await _open_draft(line_chat, step)
+
+    async def stored() -> tuple:
+        row = await line_chat.say.row()
+        return row.version, row.state, row.pending_field, row.answers
+
+    before = await stored()
+    for button in MENU_BUTTONS:
+        await line_chat.send(button)
+        assert await stored() == before, button
+
+    assert [call.args[0] for call in bot.await_args_list] == ["คำถามที่พบบ่อย"]
+    assert line_chat.handoff.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_that_closes_the_draft_does_not_say_it_can_continue(line_chat):
+    case = await line_chat.request()
+    await line_chat.send(f"เพิ่มรูป {case}")
+    await line_chat.change(case, status=RequestStatus.COMPLETED)
+
+    sent = await line_chat.send("สถานะ")
+
+    assert supplement.CLOSED_TEXT in sent.text
+    assert "ทำต่อ" not in sent.visible()
+    assert (await line_chat.say.row()).state == "cancelled"
 
 
 # Switched off, nothing changes.

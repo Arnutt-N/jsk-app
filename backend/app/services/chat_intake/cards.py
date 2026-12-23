@@ -29,6 +29,9 @@ ENTRY_COMMANDS = frozenset({"แจ้งเรื่อง", "แจ้งเ�
 RESUME_COMMAND = "เริ่มแจ้งเรื่อง"
 CANCEL_COMMAND = "ยกเลิก"
 REMOVE_PHOTO_COMMAND = "ลบรูปล่าสุด"
+# Service menu buttons that other handlers answer. A draft never takes them.
+STAFF_BUTTON = "ติดต่อเจ้าหน้าที่"
+FAQ_BUTTON = "คำถามที่พบบ่อย"
 _DANGER = "#B91C1C"
 # LINE limits for action labels.
 _BUTTON_LABEL = 40
