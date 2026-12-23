@@ -221,6 +221,10 @@ async def route_intake_postback(
             return repeated
         return "กดปุ่มเดิม", IntakeReply(EXPIRED_TEXT)
     if str(draft.version) != version:
+        if supplement.target_of(draft) is not None:
+            closed = await supplement.close_if_refused(db, draft, now=now, event_id=event_id)
+            if closed is not None:
+                return ("กดปุ่มเดิม", closed) if closed else None
         return "กดปุ่มเดิม", with_lead(STALE_TEXT, await _current(db, draft))
 
     picked = None
@@ -280,11 +284,15 @@ async def route_intake_media(
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
     if draft is None or draft.state not in {DraftState.COLLECTING, DraftState.REVIEW}:
         return None
+    adding = supplement.target_of(draft) is not None
+    if adding:
+        closed = await supplement.close_if_refused(db, draft, now=now, event_id=event_id)
+        if closed is not None:
+            return closed
     if message_type != "image":
         return with_lead(ONLY_PHOTOS_TEXT, await _current(db, draft))
     if not media_id:
         return with_lead(PHOTO_FAILED_TEXT, await _current(db, draft))
-    adding = supplement.target_of(draft) is not None
     updated, outcome = await append_photo(
         db,
         owner_id=user.id,

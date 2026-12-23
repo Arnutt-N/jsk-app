@@ -116,6 +116,44 @@ async def room(db: AsyncSession, draft: DraftSnapshot) -> int:
     return 0 if _refusal(request) else MAX_PHOTOS - len(request.attachments or [])
 
 
+async def _close(
+    apply: Callable[[TransitionAction], Awaitable[DraftSnapshot | None]], owner_key: str, refusal: str
+) -> IntakeReply | str:
+    """Drop a draft whose request takes no more photos and say why."""
+    if not await apply(CancelDraft(confirmed=True)):
+        return ""
+    await photo_buffer().clear(f"user:{owner_key}")
+    return IntakeReply(refusal)
+
+
+def _applier(
+    db: AsyncSession, draft: DraftSnapshot, *, now: datetime, event_id: str
+) -> Callable[[TransitionAction], Awaitable[DraftSnapshot | None]]:
+    async def apply(action: TransitionAction) -> DraftSnapshot | None:
+        return await transition_draft(
+            db,
+            owner_id=int(draft.owner_key),
+            channel=draft.channel,
+            draft_id=draft.draft_id,
+            expected_version=draft.version,
+            action=action,
+            now=now,
+            event_id=event_id,
+        )
+
+    return apply
+
+
+async def close_if_refused(
+    db: AsyncSession, draft: DraftSnapshot, *, now: datetime, event_id: str
+) -> IntakeReply | str | None:
+    """Call before showing the draft's screen. None means the request still takes photos."""
+    refusal = _refusal(await _owned(db, int(draft.owner_key), target_of(draft)))
+    if refusal is None:
+        return None
+    return await _close(_applier(db, draft, now=now, event_id=event_id), draft.owner_key, refusal)
+
+
 async def _offer_targets(db: AsyncSession, owner_id: int) -> IntakeReply:
     query = (
         select(ServiceRequest.id, ServiceRequest.topic_category)
@@ -234,18 +272,7 @@ async def handle(
     db: AsyncSession, draft: DraftSnapshot, text: str, *, now: datetime, event_id: str
 ) -> str | None:
     """One text while a supplement draft is open. None leaves it to other handlers."""
-
-    async def apply(action: TransitionAction) -> DraftSnapshot | None:
-        return await transition_draft(
-            db,
-            owner_id=int(draft.owner_key),
-            channel=draft.channel,
-            draft_id=draft.draft_id,
-            expected_version=draft.version,
-            action=action,
-            now=now,
-            event_id=event_id,
-        )
+    apply = _applier(db, draft, now=now, event_id=event_id)
 
     if text == CANCEL_COMMAND:
         if not await apply(CancelDraft(confirmed=True)):
@@ -253,24 +280,28 @@ async def handle(
         await photo_buffer().clear(f"user:{draft.owner_key}")
         return IntakeReply(CANCELLED_TEXT)
 
-    if draft.state is DraftState.PAUSED:
+    paused = draft.state is DraftState.PAUSED
+    if text == CONFIRM_COMMAND and not paused:
+        # Checks the target itself, under a row lock.
+        return await _attach(db, draft, apply, now=now)
+    restated = text in ENTRY_COMMANDS or is_add_command(text)
+    if not restated and text != (RESUME_COMMAND if paused else REMOVE_PHOTO_COMMAND):
+        return None
+    if (closed := await close_if_refused(db, draft, now=now, event_id=event_id)) is not None:
+        return closed
+
+    if paused:
         if text == RESUME_COMMAND:
             resumed = await apply(ResumeIntake(agent_released=True, confirmed=True, complete=True))
             return with_lead(RESUMED_TEXT, await render(db, resumed)) if resumed else ""
-        if text in ENTRY_COMMANDS or is_add_command(text):
-            return await render(db, draft)
-        return None
+        return await render(db, draft)
 
-    if text == CONFIRM_COMMAND:
-        return await _attach(db, draft, apply, now=now)
     if text == REMOVE_PHOTO_COMMAND:
         remaining = ",".join(photo_ids(dict(draft.answers))[:-1])
         removed = await apply(RecordAnswer("media_ids", remaining, complete=True))
         return await render(db, removed) if removed else ""
-    if text in ENTRY_COMMANDS or is_add_command(text):
-        reply = await render(db, draft)
-        return reply if text == f"{ADD_COMMAND} {target_of(draft)}" else with_lead(ACTIVE_TEXT, reply)
-    return None
+    reply = await render(db, draft)
+    return reply if text == f"{ADD_COMMAND} {target_of(draft)}" else with_lead(ACTIVE_TEXT, reply)
 
 
 async def _attach(
@@ -283,15 +314,15 @@ async def _attach(
     """Append the draft's photos to its request and close the draft in one transaction."""
     owner_id = int(draft.owner_key)
     media_ids = photo_ids(dict(draft.answers))
-    if not media_ids:
-        return with_lead(EMPTY_TEXT, await render(db, draft))
     request = await _owned(db, owner_id, target_of(draft), lock=True)
     # Waiting for the lock may have let another confirm close this draft.
     current = await load_draft(db, owner_id=owner_id, channel=draft.channel, now=now)
     if current is None or (current.draft_id, current.version) != (draft.draft_id, draft.version):
         return ""
     if refusal := _refusal(request):
-        return IntakeReply(refusal) if await apply(CancelDraft(confirmed=True)) else ""
+        return await _close(apply, draft.owner_key, refusal)
+    if not media_ids:
+        return with_lead(EMPTY_TEXT, await render(db, draft))
     existing = request.attachments or []
     if len(existing) + len(media_ids) > MAX_PHOTOS:
         return with_lead(OVER_TEXT, await render(db, draft))

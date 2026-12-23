@@ -400,3 +400,61 @@ async def test_the_confirmation_shows_the_consent_sentence(chat):  # noqa: F811
 
     assert CONSENT_TEXT in reply
     assert CONSENT_TEXT in json.dumps(reply.bubble, ensure_ascii=False)
+
+
+_REFUSED = {
+    "closed": ({"status": RequestStatus.COMPLETED}, supplement.CLOSED_TEXT),
+    "full": ({"attachments": _attached(3)}, supplement.NO_ROOM_TEXT),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", _REFUSED)
+@pytest.mark.parametrize("action", ["photo", "sticker", CONFIRM, "เพิ่มรูป", "แจ้งเรื่อง", "ลบรูปล่าสุด"])
+async def test_a_target_that_stops_taking_photos_ends_an_empty_draft(chat, change, action):  # noqa: F811
+    values, told = _REFUSED[change]
+    target = await _request(chat)
+    await chat(f"เพิ่มรูป {target}")
+    await _change(chat, target, **values)
+
+    if action == "photo":
+        reply = await _send(chat, await _media(chat))
+    elif action == "sticker":
+        reply = await _send(chat, message_type="sticker")
+    else:
+        reply = await chat(action)
+
+    assert reply == told
+    assert ((await chat.row()).state, (await chat.row()).answers) == ("cancelled", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", _REFUSED)
+async def test_an_old_button_on_a_refused_target_ends_the_draft(chat, change):  # noqa: F811
+    values, told = _REFUSED[change]
+    target = await _request(chat)
+    await chat(f"เพิ่มรูป {target}")
+    old = await _send(chat, await _media(chat))
+    await _send(chat, await _media(chat))
+    await _change(chat, target, **values)
+
+    _, reply = await _tap(chat, _buttons(old)[CONFIRM])
+
+    assert reply == told
+    assert (await chat.row()).state == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", _REFUSED)
+async def test_resuming_onto_a_refused_target_ends_the_draft(chat, change):  # noqa: F811
+    values, told = _REFUSED[change]
+    target = await _request(chat)
+    await chat(f"เพิ่มรูป {target}")
+    async with chat.sessions() as db:
+        await pause_open_draft(db, owner_id=chat.owner_id, channel="line", now=datetime.now(timezone.utc))
+        await db.commit()
+    await _change(chat, target, **values)
+
+    assert await chat("สวัสดี") is None
+    assert await chat("เริ่มแจ้งเรื่อง") == told
+    assert (await chat.row()).state == "cancelled"
