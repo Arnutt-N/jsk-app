@@ -32,7 +32,8 @@ async def handle_postback_event(event, db: AsyncSession, outbox: Outbox | None =
     if data.startswith(POSTBACK_PREFIX):
         await handle_intake_postback(event, db, box)
     elif data == "action=track_requests":
-        await handle_check_status(line_user_id, event.reply_token, db, outbox=box)
+        if is_private_chat(event):
+            await handle_check_status(line_user_id, event.reply_token, db, outbox=box)
     elif data.startswith("csat|"):
         await handle_csat_response(line_user_id, data, event.reply_token, db, outbox=box)
     else:
