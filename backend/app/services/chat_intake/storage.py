@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 
 from sqlalchemy import case, func, literal, select, update
@@ -103,6 +104,43 @@ async def pause_open_draft(db: AsyncSession, *, owner_id: int, channel: str, now
             updated_at=now,
         )
     )
+
+
+MAX_PHOTOS = 3
+
+
+async def append_photo(
+    db: AsyncSession, *, owner_id: int, channel: str, media_id: str, now: datetime
+) -> tuple[DraftSnapshot | None, str]:
+    """Attach one photo under the row lock, so a burst of uploads loses none.
+
+    Returns (draft, "added" | "duplicate" | "full"), or (None, "") when no draft takes photos.
+    """
+    row = (await db.execute(_active_query(owner_id, channel).with_for_update())).scalar_one_or_none()
+    if row is None:
+        return None, ""
+    snapshot = _expire_if_idle(row, now=now)
+    if snapshot.state not in PAUSABLE_STATES:
+        await db.flush()
+        return None, ""
+    ids = photo_ids(dict(snapshot.answers))
+    if media_id in ids:
+        return snapshot, "duplicate"
+    if len(ids) >= MAX_PHOTOS:
+        return snapshot, "full"
+    # Not merge_answer: a new upload must leave an unanswered offer in place.
+    kept = [[field, value] for field, value in snapshot.answers if field != "media_ids"]
+    row.answers = [*kept, ["media_ids", ",".join([*ids, media_id])]]
+    # A changed photo list makes earlier buttons stale.
+    row.version += 1
+    row.idle_expires_at = now + timedelta(seconds=row.idle_timeout_seconds)
+    row.updated_at = now
+    await db.flush()
+    return _snapshot(row), "added"
+
+
+def photo_ids(answers: Mapping[str, str], field: str = "media_ids") -> list[str]:
+    return [value for value in answers.get(field, "").split(",") if value]
 
 
 async def expire_idle_drafts(db: AsyncSession, *, now: datetime) -> int:

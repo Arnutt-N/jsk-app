@@ -98,6 +98,7 @@ async def _fill(say, *, until: str | None = None) -> str:
         ("ใจดี", "lastname"),
         ("081-000-0000", "phone_number"),
         ("ข้าม", "email"),
+        ("ข้าม", "photos"),
     ]
     reply = ""
     for text, field in steps:
@@ -255,5 +256,5 @@ async def test_long_description_is_paged_within_line_limit_and_long_digits_are_r
 
 
 async def _fill_rest(say) -> None:
-    for text in ("1", f"จังหวัดทดสอบ-{say.tag}", "อำเภอ00", "ตำบลหนึ่ง", "นาย", "สมชาย", "ใจดี", "0810000000", "ข้าม"):
+    for text in ("1", f"จังหวัดทดสอบ-{say.tag}", "อำเภอ00", "ตำบลหนึ่ง", "นาย", "สมชาย", "ใจดี", "0810000000", "ข้าม", "ข้าม"):
         assert await say(text), text

@@ -16,6 +16,7 @@ from app.services.chat_intake.contract import (
     is_email,
     normalize_phone,
 )
+from app.services.chat_intake.storage import photo_ids
 from app.services.chat_intake.transitions import DraftSnapshot
 
 # Question order. The review list numbers follow it.
@@ -32,12 +33,14 @@ FIELDS = (
     "lastname",
     "phone_number",
     "email",
+    "photos",
 )
 
 _SECTIONS = {
     "เรื่อง": FIELDS[:4],
     "พื้นที่": FIELDS[4:7],
-    "ผู้แจ้ง": FIELDS[7:],
+    "ผู้แจ้ง": FIELDS[7:12],
+    "หลักฐาน": FIELDS[12:],
 }
 _TITLES = {
     "topic_category_id": "ประเภทเรื่อง",
@@ -52,6 +55,7 @@ _TITLES = {
     "lastname": "นามสกุล",
     "phone_number": "เบอร์โทรศัพท์",
     "email": "อีเมล",
+    "photos": "รูปแนบ",
 }
 _PROMPTS = {
     "topic_category_id": "เลือกประเภทเรื่อง",
@@ -66,6 +70,7 @@ _PROMPTS = {
     "lastname": "กรุณาพิมพ์นามสกุล",
     "phone_number": "กรุณาพิมพ์เบอร์โทรศัพท์",
     "email": "กรุณาพิมพ์อีเมล หรือพิมพ์ “ข้าม”",
+    "photos": "ส่งรูปภาพได้ไม่เกิน 3 รูป หรือพิมพ์ “ข้าม”",
 }
 _MAX_LENGTHS = {
     field: next(rule.max_length for rule in ChatIntakeDraft.model_fields[field].metadata if hasattr(rule, "max_length"))
@@ -80,6 +85,7 @@ PAGE_SIZE = 6
 NEXT_PAGE = "ถัดไป"
 PREVIOUS_PAGE = "ก่อนหน้า"
 SKIP = "ข้าม"
+DONE = "เสร็จแล้ว"
 _REVIEW_DESCRIPTION_LIMIT = 300
 _CARD_DESCRIPTION_LIMIT = 40
 NO_CHOICES_TEXT = "ขณะนี้ไม่มีตัวเลือกให้เลือก พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้า หรือ “ยกเลิก”"
@@ -225,6 +231,10 @@ async def parse_answer(
     if field == "phone_number":
         phone = normalize_phone(text)
         return (phone, "") if phone else (None, "เบอร์โทรศัพท์ไม่ถูกต้อง กรุณาพิมพ์ใหม่")
+    if field == "photos":
+        if text in (SKIP, DONE):
+            return "done", ""
+        return None, "ส่งรูปภาพ หรือพิมพ์ “ข้าม”"
     if field == "email":
         if text == SKIP:
             return "", ""
@@ -248,7 +258,10 @@ async def review_rows(db: AsyncSession, answers: Mapping[str, str]) -> list[tupl
     rows = []
     for number, field in enumerate(FIELDS, 1):
         value = answers.get(field, "")
-        if is_choice(field):
+        if field == "photos":
+            count = len(photo_ids(answers))
+            value = f"✓ {count} รูป" if count else "ไม่มี"
+        elif is_choice(field):
             labels = dict(await load_choices(db, field, answers))
             value = labels.get(value, "ตัวเลือกนี้ปิดแล้ว กรุณาแก้ไข")
         elif not value:

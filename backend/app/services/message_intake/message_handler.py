@@ -11,7 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging_utils import mask_line_id
 from app.models.intent import IntentResponse
 from app.models.message import MessageDirection
-from app.services.chat_intake.routing import pause_intake_for_staff, route_intake_text
+from app.services.chat_intake.routing import (
+    pause_intake_for_staff,
+    route_intake_media,
+    route_intake_text,
+)
 from app.services.line_service import describe_line_message
 from app.services.outbox import (
     Outbox,
@@ -44,6 +48,7 @@ from .commands import (
 from .intake_reply import is_private_chat, send_intake_reply
 from .intent_matching import is_exact_keyword, resolve_reply_responses
 from .media_extraction import extract_non_text_message
+from .pre_intake_photo_buffer import extract_media_id_from_payload, pre_intake_photo_buffer
 
 logger = logging.getLogger(__name__)
 
@@ -314,11 +319,6 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             logger.info("Unsupported non-text message type: %s", getattr(event.message, "type", "unknown"))
             return
         if message_type == "image" and not (user.chat_mode and user.chat_mode.value == "HUMAN"):
-            from app.services.message_intake.pre_intake_photo_buffer import (
-                extract_media_id_from_payload,
-                pre_intake_photo_buffer,
-            )
-
             media_id = extract_media_id_from_payload(payload)
             if media_id:
                 await pre_intake_photo_buffer.add_photo(f"user:{user.id}", media_id)
@@ -337,3 +337,23 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
         await _enqueue_inbound_message_effects(
             db, event, line_user_id, user, saved_message, box
         )
+
+        answer = await route_intake_media(
+            db,
+            user=user,
+            message_type=message_type,
+            media_id=extract_media_id_from_payload(payload),
+            event_id=getattr(event, "webhook_event_id", None),
+        )
+        if answer:
+            await line_svc.save_message(
+                db=db,
+                line_user_id=line_user_id,
+                direction=MessageDirection.OUTGOING,
+                message_type="text",
+                content=answer,
+                sender_role="BOT",
+                commit=False,
+                user_id=user.id,
+            )
+            box.append(reply(partial(send_intake_reply, line_svc, event.reply_token, answer)))

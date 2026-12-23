@@ -279,3 +279,55 @@ async def test_cleanup_loop_purges_idle_drafts_even_with_switch_off(monkeypatch)
 
     assert purge.await_args.args == (db,)
     db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chat_mode", "answer", "routed", "replies"),
+    [("BOT", "รับรูปแล้ว", 1, 1), ("BOT", None, 1, 0), ("HUMAN", None, 1, 0)],
+    ids=["intake-takes-photo", "ordinary-chat-photo", "staff-chat"],
+)
+async def test_image_message_wiring(monkeypatch, chat_mode, answer, routed, replies):
+    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode))
+    line = SimpleNamespace(
+        get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
+        save_message=AsyncMock(),
+    )
+    friend = SimpleNamespace(
+        get_or_create_user=AsyncMock(return_value=user),
+        refresh_profile=AsyncMock(return_value=user),
+    )
+    media = "11111111-1111-1111-1111-111111111111"
+    route = AsyncMock(return_value=answer)
+    monkeypatch.setattr(message_handler, "get_line_service", lambda: line)
+    monkeypatch.setattr(message_handler, "get_friend_service", lambda: friend)
+    monkeypatch.setattr(message_handler, "get_handoff_service", lambda: SimpleNamespace())
+    monkeypatch.setattr(message_handler, "_enqueue_inbound_message_effects", AsyncMock())
+    monkeypatch.setattr(message_handler, "route_intake_media", route)
+    monkeypatch.setattr(message_handler, "pause_intake_for_staff", AsyncMock())
+    monkeypatch.setattr(message_handler.pre_intake_photo_buffer, "add_photo", AsyncMock())
+    monkeypatch.setattr(
+        message_handler,
+        "extract_non_text_message",
+        AsyncMock(return_value=("image", "[Image]", {"url": f"https://x.test/api/v1/media/{media}"})),
+    )
+    event = MessageEvent.from_dict(
+        {
+            "type": "message",
+            "mode": "active",
+            "timestamp": 0,
+            "webhookEventId": "event-1",
+            "deliveryContext": {"isRedelivery": False},
+            "replyToken": "synthetic-reply",
+            "source": {"type": "user", "userId": "U-synthetic"},
+            "message": {"type": "image", "id": "1", "quoteToken": "q", "contentProvider": {"type": "line"}},
+        }
+    )
+    box = new_outbox()
+
+    await message_handler.handle_message_event(event, object(), box)
+
+    assert route.await_count == routed
+    assert route.await_args.kwargs["media_id"] == media
+    assert line.save_message.await_count == 1 + replies
+    assert len(box) == replies

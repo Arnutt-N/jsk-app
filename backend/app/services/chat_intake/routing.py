@@ -19,10 +19,12 @@ from app.services.chat_intake.cards import (
     bubble,
     edit_row,
     paragraph,
+    photo_quick_reply,
     quick_reply,
     with_lead,
 )
 from app.services.chat_intake.questions import (
+    DONE,
     FIELDS,
     NEXT_PAGE,
     PAGE_SIZE,
@@ -43,7 +45,15 @@ from app.services.chat_intake.questions import (
     short_value,
     title_of,
 )
-from app.services.chat_intake.storage import create_draft, load_draft, pause_open_draft, transition_draft
+from app.services.chat_intake.storage import (
+    MAX_PHOTOS,
+    append_photo,
+    create_draft,
+    load_draft,
+    pause_open_draft,
+    photo_ids,
+    transition_draft,
+)
 from app.services.chat_intake.transitions import (
     CONFIRM_CANCEL,
     AcknowledgeNotice,
@@ -67,6 +77,7 @@ _SUBMIT_COMMAND = "ยืนยันส่งเรื่อง"
 _YES_COMMANDS = frozenset({"ใช่", "ยืนยันยกเลิก"})
 _NO_COMMANDS = frozenset({"ไม่", "ทำต่อ"})
 _EDIT_COMMAND = re.compile(r"แก้ไข\s*([0-9]{1,2})")
+_REMOVE_PHOTO = "ลบรูปล่าสุด"
 _POSTBACK_COMMANDS = {
     "start": _START_COMMAND,
     "cancel": _CANCEL_COMMAND,
@@ -77,7 +88,14 @@ _POSTBACK_COMMANDS = {
     "prev": PREVIOUS_PAGE,
     "skip": SKIP,
     "summary": "แก้ไข",
+    "done": DONE,
+    "remove": _REMOVE_PHOTO,
 }
+_USE_ONE = re.compile(r"ใช้รูปที่ ([1-3])")
+USE_PHOTOS_TEXT = "พบรูปที่ส่งก่อนเริ่ม พิมพ์ “ใช้ทั้งหมด” หรือ “ไม่ใช้”"
+ONLY_PHOTOS_TEXT = "รองรับเฉพาะรูปภาพ"
+PHOTO_FAILED_TEXT = "รับรูปไม่สำเร็จ กรุณาส่งใหม่"
+PHOTOS_FULL_TEXT = "แนบได้ไม่เกิน 3 รูป ลบรูปเดิมก่อนจึงเพิ่มใหม่ได้"
 EXPIRED_TEXT = "ปุ่มนี้หมดอายุแล้ว พิมพ์ “แจ้งเรื่อง” เพื่อเริ่มใหม่"
 STALE_TEXT = "ปุ่มนี้เป็นของข้อความก่อนหน้า นี่คือขั้นตอนปัจจุบัน"
 GONE_TEXT = "ตัวเลือกนี้ปิดแล้ว กรุณาเลือกใหม่"
@@ -184,6 +202,8 @@ async def route_intake_postback(
         text = said
     elif command == "edit" and len(arg) <= 2 and arg.isdecimal() and 1 <= int(arg) <= len(FIELDS):
         text, said = f"แก้ไข {arg}", f"แก้ไข {title_of(FIELDS[int(arg) - 1])}"
+    elif command == "use" and arg in {"all", "0", "1", "2", "3"}:
+        text = said = {"all": "ใช้ทั้งหมด", "0": "ไม่ใช้"}.get(arg, f"ใช้รูปที่ {arg}")
     elif command == "details" and arg.isdecimal():
         text = said = f"ดูรายละเอียด {arg[:2]}"
     elif command in _POSTBACK_COMMANDS:
@@ -191,7 +211,120 @@ async def route_intake_postback(
     else:
         return None
     reply = await _handle(db, user, draft, text, now=now, event_id=event_id, picked=picked)
+    if reply == "":
+        # A photo moved the draft on between reading it and writing the tap.
+        latest = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
+        reply = with_lead(STALE_TEXT, await _current(db, latest)) if latest else IntakeReply(EXPIRED_TEXT)
     return (said, reply) if reply else None
+
+
+async def route_intake_media(
+    db: AsyncSession,
+    *,
+    user: User,
+    message_type: str,
+    media_id: str | None,
+    event_id: str | None,
+) -> str | None:
+    """Handle a non-text message. None means no open draft wants it."""
+    if not _is_routable(user, event_id) or (user.chat_mode and user.chat_mode.value == "HUMAN"):
+        return None
+    now = _utcnow()
+    draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
+    if draft is None or draft.state not in {DraftState.COLLECTING, DraftState.REVIEW}:
+        return None
+    if message_type != "image":
+        return with_lead(ONLY_PHOTOS_TEXT, await _current(db, draft))
+    if not media_id:
+        return with_lead(PHOTO_FAILED_TEXT, await _current(db, draft))
+    updated, outcome = await append_photo(
+        db, owner_id=user.id, channel=_CHANNEL, media_id=media_id, now=now
+    )
+    if updated is None:
+        return None
+    # Attached here, so it must not be offered again to a later draft.
+    await _photo_buffer().clear(f"user:{user.id}")
+    reply = await _current(db, updated)
+    if outcome == "full":
+        return with_lead(PHOTOS_FULL_TEXT, reply)
+    on_photo_step = (
+        updated.pending_field != CONFIRM_CANCEL
+        and not _offer_pending(updated)
+        and current_question(updated)[0] == "photos"
+    )
+    if outcome == "duplicate" or on_photo_step:
+        return reply
+    return with_lead(_received(len(photo_ids(dict(updated.answers)))), reply)
+
+
+def _received(count: int) -> str:
+    return f"✓ รับรูปแล้ว {count} จาก {MAX_PHOTOS} รูป"
+
+
+def _photo_buffer():
+    # Imported late: the message_intake package imports this module.
+    from app.services.message_intake.pre_intake_photo_buffer import pre_intake_photo_buffer
+
+    return pre_intake_photo_buffer
+
+
+def _offer_pending(draft: DraftSnapshot) -> bool:
+    return "media_offer" in dict(draft.answers)
+
+
+def _offer_photos(draft: DraftSnapshot) -> IntakeReply:
+    offered = photo_ids(dict(draft.answers), "media_offer")
+    singles = [Button(f"ใช้รูปที่ {n}", "use", str(n)) for n in range(1, len(offered) + 1)]
+    card = bubble(
+        _token(draft),
+        "ใช้รูปที่เพิ่งส่งไหม",
+        f"พบ {len(offered)} รูปที่ส่งก่อนเริ่ม",
+        buttons=[
+            Button("ใช้ทั้งหมด", "use", "all", style="primary"),
+            *(singles if len(offered) > 1 else []),
+            Button("ไม่ใช้", "use", "0", style="link"),
+        ],
+    )
+    return IntakeReply(USE_PHOTOS_TEXT, bubble=card, alt="ใช้รูปที่เพิ่งส่งไหม")
+
+
+def _chosen_photos(draft: DraftSnapshot, text: str) -> list[str] | None:
+    """Attached plus chosen photos, uncapped, or None when text is no answer."""
+    answers = dict(draft.answers)
+    offered = photo_ids(answers, "media_offer")
+    single = _USE_ONE.fullmatch(text)
+    if text == "ใช้ทั้งหมด":
+        picked = offered
+    elif text == "ไม่ใช้":
+        picked = []
+    elif single and 1 <= int(single.group(1)) <= len(offered):
+        picked = [offered[int(single.group(1)) - 1]]
+    else:
+        return None
+    # Photos sent while the question was open are already attached.
+    return list(dict.fromkeys([*photo_ids(answers), *picked]))
+
+
+def _photo_step(token: Token, text: str, count: int) -> IntakeReply:
+    if not count:
+        skip = Button(SKIP, "skip")
+        return IntakeReply(text, quick=[*photo_quick_reply(), *quick_reply(token, skip, *_nav("photos"))])
+    quick = [] if count >= MAX_PHOTOS else photo_quick_reply()
+    card = bubble(
+        token,
+        "✓ รับรูปแล้ว",
+        f"{count} จาก {MAX_PHOTOS} รูป",
+        buttons=[
+            Button("ตรวจสอบข้อมูล", "done", style="primary"),
+            Button(_REMOVE_PHOTO, "remove", style="link"),
+        ],
+    )
+    return IntakeReply(
+        f"{_received(count)} พิมพ์ “{DONE}” เพื่อตรวจสอบข้อมูล",
+        bubble=card,
+        alt="รับรูปแล้ว",
+        quick=[*quick, *quick_reply(token, *_nav("photos"))],
+    )
 
 
 async def _handle(
@@ -223,6 +356,12 @@ async def _handle(
     if picked is not None:
         return await _answer(db, draft, text, apply, None, None, picked)
 
+    async def cancel() -> str:
+        if not await apply(CancelDraft(confirmed=True)):
+            return ""
+        await _photo_buffer().clear(f"user:{user.id}")
+        return IntakeReply(CANCELLED_TEXT)
+
     if text in _ENTRY_COMMANDS:
         if draft.state is DraftState.NOTICE:
             return _consent(draft, CONTINUE_TEXT)
@@ -232,7 +371,7 @@ async def _handle(
 
     if draft.pending_field == CONFIRM_CANCEL:
         if text in _YES_COMMANDS:
-            return IntakeReply(CANCELLED_TEXT) if await apply(CancelDraft(confirmed=True)) else ""
+            return await cancel()
         if text in _NO_COMMANDS:
             complete = first_unanswered(dict(draft.answers)) is None
             kept = await apply(AskField(None, complete=complete))
@@ -249,7 +388,7 @@ async def _handle(
 
     if text == _CANCEL_COMMAND:
         if draft.state is DraftState.NOTICE:
-            return IntakeReply(CANCELLED_TEXT) if await apply(CancelDraft(confirmed=True)) else ""
+            return await cancel()
         asked = await apply(AskField(CONFIRM_CANCEL))
         return _confirm_cancel(asked) if asked else ""
 
@@ -257,12 +396,15 @@ async def _handle(
         if text != _START_COMMAND:
             return None
         if draft.state is DraftState.NOTICE:
-            action, opening = AcknowledgeNotice(), STARTED_TEXT
+            offered = await _photo_buffer().list_photos(f"user:{user.id}")
+            action, opening = AcknowledgeNotice(",".join(offered[:MAX_PHOTOS])), STARTED_TEXT
         else:
             complete = first_unanswered(dict(draft.answers)) is None
             action = ResumeIntake(agent_released=True, confirmed=True, complete=complete)
             opening = RESUMED_TEXT
         started = await apply(action)
+        if started and _offer_pending(started):
+            await _photo_buffer().clear(f"user:{user.id}")
         return with_lead(opening, await _ask(db, started)) if started else ""
 
     if text in reserved:
@@ -345,6 +487,8 @@ def _choice_card(
 
 async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     """The question the draft is waiting on, or the review when none is left."""
+    if _offer_pending(draft):
+        return _offer_photos(draft)
     field, page = current_question(draft)
     answers = dict(draft.answers)
     token = _token(draft)
@@ -352,6 +496,8 @@ async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         return await _review(db, token, answers)
     choices = await load_choices(db, field, answers) if is_choice(field) else []
     text = await question_text(db, field, answers, page, choices)
+    if field == "photos":
+        return _photo_step(token, text, len(photo_ids(answers)))
     buttons = _nav(field)
     if field == "email":
         buttons.insert(0, Button(SKIP, "skip"))
@@ -410,6 +556,25 @@ async def _answer(
 
     async def bot_command() -> bool:
         return picked is None and is_command is not None and await is_command(text)
+
+    if _offer_pending(draft):
+        photos = _chosen_photos(draft, text)
+        if photos is None:
+            return None if _asks_for_staff(text, keywords) else _offer_photos(draft)
+        chosen = ",".join(photos[:MAX_PHOTOS])
+        next_field = first_unanswered({**answers, "media_ids": chosen})
+        used = await apply(
+            RecordAnswer("media_ids", chosen, next_field=next_field, complete=next_field is None)
+        )
+        if not used:
+            return ""
+        reply = await _ask(db, used)
+        return with_lead(PHOTOS_FULL_TEXT, reply) if len(photos) > MAX_PHOTOS else reply
+
+    if field == "photos" and text == _REMOVE_PHOTO:
+        remaining = ",".join(photo_ids(answers)[:-1])
+        removed = await apply(RecordAnswer("media_ids", remaining, next_field="photos"))
+        return await _ask(db, removed) if removed else ""
 
     if picked is None and text == _BACK_COMMAND:
         index = len(FIELDS) if field is None else FIELDS.index(field)
