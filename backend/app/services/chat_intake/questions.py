@@ -1,0 +1,237 @@
+"""Thai questions, choices and answer checks for text-mode intake."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.geography import District, Province, SubDistrict
+from app.models.taxonomy import TaxonomyCategory, TaxonomyTopic
+from app.services.chat_intake.contract import (
+    AGENCY_LABELS,
+    PREFIXES,
+    ChatIntakeDraft,
+    is_email,
+    normalize_phone,
+)
+from app.services.chat_intake.transitions import DraftSnapshot
+
+# Question order. The review list numbers follow it.
+FIELDS = (
+    "topic_category_id",
+    "topic_subcategory_id",
+    "description",
+    "agency",
+    "province_id",
+    "district_id",
+    "sub_district_id",
+    "prefix",
+    "firstname",
+    "lastname",
+    "phone_number",
+    "email",
+)
+
+_SECTIONS = {
+    "เรื่อง": FIELDS[:4],
+    "พื้นที่": FIELDS[4:7],
+    "ผู้แจ้ง": FIELDS[7:],
+}
+_TITLES = {
+    "topic_category_id": "ประเภทเรื่อง",
+    "topic_subcategory_id": "หัวข้อย่อย",
+    "description": "รายละเอียด",
+    "agency": "หน่วยงาน",
+    "province_id": "จังหวัด",
+    "district_id": "อำเภอ/เขต",
+    "sub_district_id": "ตำบล/แขวง",
+    "prefix": "คำนำหน้า",
+    "firstname": "ชื่อ",
+    "lastname": "นามสกุล",
+    "phone_number": "เบอร์โทรศัพท์",
+    "email": "อีเมล",
+}
+_PROMPTS = {
+    "topic_category_id": "เลือกประเภทเรื่อง",
+    "topic_subcategory_id": "เลือกหัวข้อย่อย",
+    "description": "กรุณาเล่ารายละเอียดในข้อความเดียว",
+    "agency": "เลือกหน่วยงาน",
+    "province_id": "เลือกจังหวัด",
+    "district_id": "เลือกอำเภอ/เขต",
+    "sub_district_id": "เลือกตำบล/แขวง",
+    "prefix": "เลือกคำนำหน้า",
+    "firstname": "กรุณาพิมพ์ชื่อ",
+    "lastname": "กรุณาพิมพ์นามสกุล",
+    "phone_number": "กรุณาพิมพ์เบอร์โทรศัพท์",
+    "email": "กรุณาพิมพ์อีเมล หรือพิมพ์ “ข้าม”",
+}
+_MAX_LENGTHS = {
+    field: next(rule.max_length for rule in ChatIntakeDraft.model_fields[field].metadata if hasattr(rule, "max_length"))
+    for field in ("description", "firstname", "lastname", "email")
+}
+_CHOICE_FIELDS = frozenset(
+    {"topic_category_id", "topic_subcategory_id", "agency", "province_id", "district_id", "sub_district_id", "prefix"}
+)
+_FREE_TEXT_FIELDS = frozenset({"description", "firstname", "lastname"})
+
+PAGE_SIZE = 10
+NEXT_PAGE = "ถัดไป"
+PREVIOUS_PAGE = "ก่อนหน้า"
+SKIP = "ข้าม"
+_REVIEW_DESCRIPTION_LIMIT = 300
+# LINE limits a text message to 5000 UTF-16 units; an emoji takes two.
+_DETAIL_PAGE_SIZE = 2400
+
+
+def is_free_text(field: str) -> bool:
+    return field in _FREE_TEXT_FIELDS
+
+
+def is_choice(field: str) -> bool:
+    return field in _CHOICE_FIELDS
+
+
+def first_unanswered(answers: Mapping[str, str]) -> str | None:
+    return next((field for field in FIELDS if field not in answers), None)
+
+
+def current_question(draft: DraftSnapshot) -> tuple[str | None, int]:
+    """Field being asked and its choice page. None means everything is answered."""
+    name, _, page = (draft.pending_field or "").partition("@")
+    if name in FIELDS:
+        return name, int(page or 0)
+    return first_unanswered(dict(draft.answers)), 0
+
+
+async def load_choices(db: AsyncSession, field: str, answers: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Current choices for a field as (stored value, shown label)."""
+    if field == "prefix":
+        return [(value, value) for value in PREFIXES]
+    if field == "agency":
+        return list(AGENCY_LABELS.items())
+    if field == "topic_category_id":
+        query = (
+            select(TaxonomyCategory.id, TaxonomyCategory.name)
+            .where(TaxonomyCategory.is_active.is_(True))
+            .order_by(TaxonomyCategory.sort_order, TaxonomyCategory.id)
+        )
+    elif field == "topic_subcategory_id":
+        query = (
+            select(TaxonomyTopic.id, TaxonomyTopic.name)
+            .where(
+                TaxonomyTopic.category_id == int(answers["topic_category_id"]),
+                TaxonomyTopic.is_active.is_(True),
+            )
+            .order_by(TaxonomyTopic.sort_order, TaxonomyTopic.id)
+        )
+    elif field == "province_id":
+        query = select(Province.id, Province.name_th).order_by(Province.name_th)
+    elif field == "district_id":
+        query = (
+            select(District.id, District.name_th)
+            .where(District.province_id == int(answers["province_id"]))
+            .order_by(District.name_th)
+        )
+    else:
+        query = (
+            select(SubDistrict.id, SubDistrict.name_th)
+            .where(SubDistrict.district_id == int(answers["district_id"]))
+            .order_by(SubDistrict.name_th)
+        )
+    return [(str(row_id), name.strip()) for row_id, name in (await db.execute(query)).all()]
+
+
+def _numbered(choices: list[tuple[str, str]], start: int) -> list[str]:
+    return [f"{number}. {label}" for number, (_, label) in enumerate(choices, start)]
+
+
+async def question_text(db: AsyncSession, field: str, answers: Mapping[str, str], page: int = 0) -> str:
+    section, fields = next(item for item in _SECTIONS.items() if field in item[1])
+    lines = [f"{section} ({fields.index(field) + 1}/{len(fields)})", _PROMPTS[field]]
+    if is_choice(field):
+        choices = await load_choices(db, field, answers)
+        if not choices:
+            return "ขณะนี้ไม่มีตัวเลือกให้เลือก กรุณาแจ้งเรื่องผ่านแบบฟอร์ม หรือพิมพ์ “ยกเลิก”"
+        pages = (len(choices) - 1) // PAGE_SIZE + 1
+        page %= pages
+        start = page * PAGE_SIZE
+        lines += _numbered(choices[start : start + PAGE_SIZE], start + 1)
+        if pages > 1:
+            lines.append(f"หน้า {page + 1}/{pages} พิมพ์ “{NEXT_PAGE}” หรือ “{PREVIOUS_PAGE}” หรือพิมพ์ชื่อเพื่อค้นหา")
+    if field != FIELDS[0]:
+        lines.append("พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้า")
+    return "\n".join(lines)
+
+
+async def parse_answer(
+    db: AsyncSession, field: str, text: str, answers: Mapping[str, str]
+) -> tuple[str | None, str]:
+    """Return (value, "") when accepted, else (None, explanation)."""
+    if is_choice(field):
+        choices = await load_choices(db, field, answers)
+        # Length first: int() raises on very long digit strings.
+        if len(text) <= 6 and text.isdecimal() and 1 <= int(text) <= len(choices):
+            return choices[int(text) - 1][0], ""
+        for value, label in choices:
+            if text == label or (field == "agency" and text == value):
+                return value, ""
+        matches = [
+            f"{number}. {label}"
+            for number, (_, label) in enumerate(choices, 1)
+            if len(text) >= 2 and text in label
+        ][:PAGE_SIZE]
+        if matches:
+            return None, "พบตัวเลือกที่ใกล้เคียง พิมพ์เลขข้อที่ต้องการ\n" + "\n".join(matches)
+        return None, "ไม่พบตัวเลือกนี้ กรุณาพิมพ์เลขข้อหรือชื่อตามรายการ"
+    if field == "phone_number":
+        phone = normalize_phone(text)
+        return (phone, "") if phone else (None, "เบอร์โทรศัพท์ไม่ถูกต้อง กรุณาพิมพ์ใหม่")
+    if field == "email":
+        if text == SKIP:
+            return "", ""
+        if len(text) > _MAX_LENGTHS[field] or not is_email(text):
+            return None, "อีเมลไม่ถูกต้อง กรุณาพิมพ์ใหม่ หรือพิมพ์ “ข้าม”"
+        return text, ""
+    if not text or len(text) > _MAX_LENGTHS[field]:
+        return None, f"กรุณาพิมพ์ 1 ถึง {_MAX_LENGTHS[field]} ตัวอักษร"
+    return text, ""
+
+
+def _masked(field: str, value: str) -> str:
+    if field == "phone_number":
+        return "•" * max(len(value) - 3, 0) + value[-3:]
+    local, _, domain = value.partition("@")
+    return f"{local[:1]}•••@{domain}"
+
+
+async def review_text(db: AsyncSession, answers: Mapping[str, str]) -> str:
+    lines = ["ตรวจสอบข้อมูลก่อนส่ง"]
+    for number, field in enumerate(FIELDS, 1):
+        value = answers.get(field, "")
+        if is_choice(field):
+            labels = dict(await load_choices(db, field, answers))
+            value = labels.get(value, "ตัวเลือกนี้ปิดแล้ว กรุณาแก้ไข")
+        elif not value:
+            value = "-"
+        elif field in {"phone_number", "email"}:
+            value = _masked(field, value)
+        elif len(value) > _REVIEW_DESCRIPTION_LIMIT:
+            value = value[:_REVIEW_DESCRIPTION_LIMIT] + "… (พิมพ์ “ดูรายละเอียด” เพื่ออ่านทั้งหมด)"
+        lines.append(f"{number}. {_TITLES[field]}: {value}")
+    lines.append("พิมพ์ “แก้ไข” ตามด้วยเลขข้อ เช่น “แก้ไข 11” หรือ “ยกเลิก”")
+    lines.append("ขณะนี้ยังส่งเรื่องผ่านแชทไม่ได้")
+    return "\n".join(lines)
+
+
+def full_description(answers: Mapping[str, str], page: int = 1) -> str:
+    description = answers.get("description", "-")
+    pages = (len(description) - 1) // _DETAIL_PAGE_SIZE + 1
+    page = min(max(page, 1), pages)
+    start = (page - 1) * _DETAIL_PAGE_SIZE
+    body = description[start : start + _DETAIL_PAGE_SIZE]
+    if pages == 1:
+        return body
+    hint = f"พิมพ์ “ดูรายละเอียด {page % pages + 1}” เพื่ออ่านต่อ"
+    return f"รายละเอียด หน้า {page}/{pages}\n{body}\n{hint}"

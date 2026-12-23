@@ -45,13 +45,13 @@ def _frontend_const_values(path: Path, name: str) -> frozenset[str]:
 
 @pytest.mark.skipif(not _FRONTEND_ROOT.exists(), reason="frontend sources not present in this checkout")
 def test_backend_choices_match_frontend_constants() -> None:
-    from app.services.chat_intake.contract import _AGENCIES, _PREFIXES
+    from app.services.chat_intake.contract import AGENCY_LABELS, PREFIXES
 
     agencies = _frontend_const_values(_FRONTEND_ROOT / "lib" / "constants" / "agencies.ts", "AGENCIES")
     prefixes = _frontend_const_values(_FRONTEND_ROOT / "lib" / "constants" / "prefixes.ts", "NAME_PREFIXES")
 
-    assert _AGENCIES == agencies
-    assert _PREFIXES == prefixes
+    assert frozenset(AGENCY_LABELS) == agencies
+    assert frozenset(PREFIXES) == prefixes
 
 
 @pytest.mark.asyncio

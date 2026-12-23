@@ -15,6 +15,7 @@ from app.models import ChatIntakeDraft, ChatIntakeProcessedEvent
 from app.models.user import User, UserRole
 from app.services.chat_intake.storage import (
     create_draft,
+    expire_idle_drafts,
     load_draft,
     pause_open_draft,
     transition_draft,
@@ -712,3 +713,40 @@ async def test_staff_pause_parks_only_an_open_draft_without_an_event(draft_sessi
         paused = await load_draft(db, owner_id=owner_id, channel="line", now=now)
         assert (paused.state, paused.version) == (DraftState.PAUSED, 3)
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_purge_clears_answers_of_abandoned_drafts_only(draft_sessions):
+    sessions, owner_id = draft_sessions
+    now = datetime(2026, 12, 22, 9, 0, tzinfo=timezone.utc)
+    async with sessions() as db:
+        for channel, timeout in (("idle", timedelta(minutes=1)), ("fresh", timedelta(minutes=30))):
+            await create_draft(
+                db, owner_id=owner_id, channel=channel, draft_id=f"{channel}-{owner_id}",
+                now=now, idle_timeout=timeout,
+            )
+            await transition_draft(
+                db, owner_id=owner_id, channel=channel, draft_id=f"{channel}-{owner_id}",
+                expected_version=1, action=AcknowledgeNotice(), now=now,
+                event_id=f"{channel}-ack-{owner_id}",
+            )
+            await transition_draft(
+                db, owner_id=owner_id, channel=channel, draft_id=f"{channel}-{owner_id}",
+                expected_version=2, action=RecordAnswer("description", "synthetic", next_field="agency"),
+                now=now, event_id=f"{channel}-answer-{owner_id}",
+            )
+        await db.commit()
+
+    async with sessions() as db:
+        assert await expire_idle_drafts(db, now=now + timedelta(minutes=1)) == 1
+        await db.commit()
+
+    async with sessions() as db:
+        rows = {
+            row.channel: (row.state, row.answers, row.pending_field, row.version)
+            for row in (await db.scalars(select(ChatIntakeDraft).where(ChatIntakeDraft.owner_id == owner_id)))
+        }
+    assert rows == {
+        "idle": ("expired", [], None, 4),
+        "fresh": ("collecting", [["description", "synthetic"]], "agency", 3),
+    }

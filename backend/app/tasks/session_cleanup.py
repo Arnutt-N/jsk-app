@@ -13,6 +13,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.chat_session import ChatSession, SessionStatus
 from app.models.user import ChatMode, User
 from app.services.analytics_service import analytics_service
+from app.services.chat_intake.storage import expire_idle_drafts
 from app.services.line_service import line_service
 from app.services.user_identity_service import decrypt_line_ids_for_users_tolerant
 
@@ -34,7 +35,20 @@ async def cleanup_inactive_sessions():
                 await _process_inactive_sessions(db)
         except Exception as e:
             logger.error(f"Session cleanup error: {e}")
+        try:
+            await _purge_idle_drafts()
+        except Exception as e:
+            logger.error(f"Chat intake purge error: {type(e).__name__}")
         await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+
+
+async def _purge_idle_drafts():
+    """Runs with intake switched off too: stored answers still have to expire."""
+    async with AsyncSessionLocal() as db:
+        purged = await expire_idle_drafts(db, now=datetime.now(timezone.utc))
+        await db.commit()
+    if purged:
+        logger.info(f"Expired {purged} abandoned chat intake drafts")
 
 
 async def _process_inactive_sessions(db: AsyncSession):
