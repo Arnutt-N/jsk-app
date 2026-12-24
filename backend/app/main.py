@@ -14,6 +14,7 @@ from app.core.redis_client import redis_client
 from app.core.websocket_manager import ws_manager
 from app.services.business_hours_service import business_hours_service
 from app.services.canned_response_service import canned_response_service
+from app.services.chat_intake.access import log_intake_access
 from app.services.credential_service import credential_service
 from app.tasks import (
     start_booking_reminder_scheduler,
@@ -145,6 +146,7 @@ async def lifespan(_: FastAPI):
     await start_rich_menu_display_scheduler()
     await start_webhook_recovery()
     logger.info("Background tasks started.")
+    log_intake_access()
 
     try:
         yield

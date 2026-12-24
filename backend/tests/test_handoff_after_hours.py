@@ -42,7 +42,7 @@ def _after_hours_text(outbox):
 async def test_after_hours_message_has_no_hardcoded_schedule():
     outbox = new_outbox()
     svc = lcs.live_chat_service
-    user = SimpleNamespace(id=9, line_user_id="U1", chat_mode=ChatMode.BOT)
+    user = SimpleNamespace(id=9, line_user_id="U1", line_user_id_hash=None, chat_mode=ChatMode.BOT)
 
     with (
         patch.object(handoff_mod, "decrypt_user_line_id", return_value="U1"),

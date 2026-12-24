@@ -20,7 +20,10 @@ LOOKUPS = [
 ]
 
 
-def _event(model, source: str, **body):
+def _event(model, source: str, *, user_id: str | None = None, **body):
+    sender = {"type": source, "userId": "U-synthetic", f"{source}Id": "synthetic"}
+    if user_id:  # set after, because a 1:1 source writes "userId" twice above
+        sender["userId"] = user_id
     return model.from_dict(
         {
             "mode": "active",
@@ -28,7 +31,7 @@ def _event(model, source: str, **body):
             "webhookEventId": "event-1",
             "deliveryContext": {"isRedelivery": False},
             "replyToken": "synthetic-reply",
-            "source": {"type": source, "userId": "U-synthetic", f"{source}Id": "synthetic"},
+            "source": sender,
             **body,
         }
     )
@@ -36,7 +39,7 @@ def _event(model, source: str, **body):
 
 @pytest.fixture
 def handlers(monkeypatch):
-    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value="BOT"))
+    user = SimpleNamespace(id=7, line_user_id_hash="synthetic-hash", chat_mode=SimpleNamespace(value="BOT"))
     line = SimpleNamespace(
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
         save_message=AsyncMock(),

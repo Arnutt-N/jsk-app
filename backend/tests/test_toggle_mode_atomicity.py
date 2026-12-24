@@ -11,7 +11,7 @@ from app.services.live_chat_service import LiveChatService
 @pytest.mark.asyncio
 async def test_set_chat_mode_sets_field_without_committing():
     svc = LiveChatService()
-    user = SimpleNamespace(chat_mode=ChatMode.BOT)
+    user = SimpleNamespace(chat_mode=ChatMode.BOT, line_user_id_hash=None)
     db = AsyncMock()
     with patch(
         "app.services.live_chat_service.messaging.resolve_by_line_id",

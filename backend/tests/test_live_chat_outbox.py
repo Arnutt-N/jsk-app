@@ -12,7 +12,7 @@ from app.api.v1.endpoints.admin_live_chat import CreateSessionRequest, create_co
 
 
 def _user():
-    return SimpleNamespace(id=5, chat_mode="BOT", display_name="Line User")
+    return SimpleNamespace(id=5, chat_mode="BOT", display_name="Line User", line_user_id_hash=None)
 
 
 def _operator():

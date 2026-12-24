@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging_utils import mask_line_id
 from app.models.intent import IntentResponse
 from app.models.message import MessageDirection
+from app.services.chat_intake.access import intake_open_for
 from app.services.chat_intake.routing import (
     pause_intake_for_staff,
     route_intake_media,
@@ -355,7 +356,9 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             box.append(reply(_reply_all))
 
     else:
-        message_type, content, payload = await extract_non_text_message(event.message, db)
+        message_type, content, payload = await extract_non_text_message(
+            event.message, db, intake_open=intake_open_for(user.line_user_id_hash)
+        )
         if not message_type:
             logger.info("Unsupported non-text message type: %s", getattr(event.message, "type", "unknown"))
             return

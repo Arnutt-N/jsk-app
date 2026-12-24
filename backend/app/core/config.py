@@ -131,6 +131,8 @@ class Settings(BaseSettings):
 
     # LINE chat intake (default off: traffic follows the original handler)
     LINE_CHAT_INTAKE_ENABLED: bool = False
+    # Comma-separated LINE user IDs that get the intake while the switch above is off.
+    LINE_CHAT_INTAKE_TEST_USER_IDS: str = ""
     
     # Server Base URL (for LINE media URLs - must be HTTPS)
     # Set this to your ngrok/public domain, e.g., "https://abc123.ngrok.io"
