@@ -47,6 +47,14 @@ class Button:
 
 
 @dataclass(frozen=True, slots=True)
+class LinkButton:
+    """Opens a web page. It is not bound to a draft, so it never goes stale."""
+
+    label: str
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
 class Token:
     """What a button is bound to. A newer draft version makes it stale."""
 
@@ -154,13 +162,23 @@ def _button(token: Token, button: Button) -> dict:
     return component
 
 
+def _link(button: LinkButton) -> dict:
+    return {
+        "type": "button",
+        "height": "sm",
+        "style": "link",
+        "color": BRAND_NAVY,
+        "action": {"type": "uri", "label": button.label[:_BUTTON_LABEL], "uri": button.url},
+    }
+
+
 def bubble(
     token: Token,
     title: str,
     subtitle: str,
     *,
     body: Sequence[dict] = (),
-    buttons: Sequence[Button] = (),
+    buttons: Sequence[Button | LinkButton] = (),
     rows: bool = False,
 ) -> dict:
     card: dict = {
@@ -194,7 +212,10 @@ def bubble(
             "paddingAll": "16px",
             "paddingTop": "8px" if body else "16px",
             "spacing": "8px",
-            "contents": [_button(token, button) for button in buttons],
+            "contents": [
+                _link(button) if isinstance(button, LinkButton) else _button(token, button)
+                for button in buttons
+            ],
         }
     return card
 
@@ -218,7 +239,7 @@ def edit_row(token: Token, number: int, title: str, value: str) -> dict:
             "displayText": f"แก้ไข {title}",
         },
         "contents": [
-            _text(title, color=TEXT_SECONDARY, flex=3, wrap=False),
+            _text(title, color=TEXT_SECONDARY, flex=3),
             _text(value or "-", flex=5),
             _text("แก้ไข", color=BRAND_NAVY, weight="bold", flex=0, wrap=False),
         ],

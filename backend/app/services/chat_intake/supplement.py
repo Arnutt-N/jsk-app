@@ -66,19 +66,19 @@ CONFIRM_COMMAND = "ยืนยันเพิ่มรูป"
 _ADD = re.compile(rf"{ADD_COMMAND}(?: #?([0-9]{{1,9}}))?")
 _LIST_LIMIT = 5
 
-_STAFF_HINT = "หากต้องการความช่วยเหลือ พิมพ์ “ติดต่อเจ้าหน้าที่”"
-NONE_TEXT = f"ไม่มีเรื่องที่เพิ่มรูปได้ในขณะนี้ {_STAFF_HINT}"
-NOT_FOUND_TEXT = f"ไม่พบเรื่องที่เพิ่มรูปได้ {_STAFF_HINT}"
-CLOSED_TEXT = f"เรื่องนี้ปิดแล้ว จึงเพิ่มรูปไม่ได้ {_STAFF_HINT}"
-NO_ROOM_TEXT = f"เรื่องนี้มีรูปแนบครบ {MAX_PHOTOS} รูปแล้ว {_STAFF_HINT}"
-EXCESS_TEXT = f"เรื่องหนึ่งแนบได้รวมไม่เกิน {MAX_PHOTOS} รูป รูปล่าสุดไม่ได้ถูกแนบ"
-LEFT_OUT_TEXT = f"เรื่องหนึ่งแนบได้รวมไม่เกิน {MAX_PHOTOS} รูป รูปที่ส่งก่อนหน้าบางรูปไม่ได้ถูกแนบ"
-OVER_TEXT = "รูปรวมเกินจำนวนที่แนบได้ พิมพ์ “ลบรูปล่าสุด” แล้วยืนยันอีกครั้ง"
-EMPTY_TEXT = "ยังไม่มีรูป กรุณาส่งรูปก่อนยืนยัน"
-GONE_TEXT = "รูปบางรูปใช้ไม่ได้แล้ว ระบบเอาออกให้ กรุณาตรวจสอบอีกครั้ง"
-ACTIVE_TEXT = "มีการเพิ่มรูปที่ค้างอยู่ พิมพ์ “ยกเลิก” หากต้องการทำรายการอื่น"
-RESUMED_TEXT = "กลับมาที่การเพิ่มรูปแล้ว"
-CANCELLED_TEXT = "ยกเลิกการเพิ่มรูปแล้ว"
+_STAFF_HINT = "หากต้องการความช่วยเหลือ พิมพ์ “ติดต่อเจ้าหน้าที่” ค่ะ"
+NONE_TEXT = f"ไม่มีเรื่องที่เพิ่มรูปได้ในขณะนี้ค่ะ {_STAFF_HINT}"
+NOT_FOUND_TEXT = f"ไม่พบเรื่องที่เพิ่มรูปได้ค่ะ {_STAFF_HINT}"
+CLOSED_TEXT = f"เรื่องนี้ปิดแล้ว จึงเพิ่มรูปไม่ได้ค่ะ {_STAFF_HINT}"
+NO_ROOM_TEXT = f"เรื่องนี้มีรูปแนบครบ {MAX_PHOTOS} รูปแล้วค่ะ {_STAFF_HINT}"
+EXCESS_TEXT = f"เรื่องหนึ่งแนบได้รวมไม่เกิน {MAX_PHOTOS} รูป รูปล่าสุดไม่ได้ถูกแนบค่ะ"
+LEFT_OUT_TEXT = f"เรื่องหนึ่งแนบได้รวมไม่เกิน {MAX_PHOTOS} รูป รูปที่ส่งก่อนหน้าบางรูปไม่ได้ถูกแนบค่ะ"
+OVER_TEXT = "รูปรวมเกินจำนวนที่แนบได้ค่ะ พิมพ์ “ลบรูปล่าสุด” แล้วยืนยันอีกครั้งค่ะ"
+EMPTY_TEXT = "ยังไม่มีรูป กรุณาส่งรูปก่อนยืนยันค่ะ"
+GONE_TEXT = "รูปบางรูปใช้ไม่ได้แล้ว ระบบเอาออกให้ กรุณาตรวจสอบอีกครั้งค่ะ"
+ACTIVE_TEXT = "มีการเพิ่มรูปที่ค้างอยู่ค่ะ พิมพ์ “ยกเลิก” หากต้องการทำรายการอื่นค่ะ"
+RESUMED_TEXT = "กลับมาที่การเพิ่มรูปแล้วค่ะ"
+CANCELLED_TEXT = "ยกเลิกการเพิ่มรูปแล้วค่ะ"
 NOT_ATTACHED_TEXT = "รูปนี้ยังไม่ได้แนบ"
 
 
@@ -185,7 +185,7 @@ async def _offer_targets(db: AsyncSession, owner_id: int) -> IntakeReply:
         return IntakeReply(NONE_TEXT)
     labels = [(f"#{row.id} {row.topic_category or ''}".strip(), f"{ADD_COMMAND} {row.id}") for row in rows]
     return IntakeReply(
-        "\n".join(["เลือกเรื่องที่ต้องการเพิ่มรูป", *(label for label, _ in labels)]),
+        "\n".join(["เลือกเรื่องที่ต้องการเพิ่มรูปค่ะ", *(label for label, _ in labels)]),
         quick=message_quick_reply(*((label[:20], command) for label, command in labels)),
     )
 
@@ -241,10 +241,10 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         card = bubble(
             token,
             title,
-            "มีรายการที่ทำค้างไว้",
+            "มีรายการที่ทำค้างไว้ค่ะ",
             buttons=[Button("ทำต่อ", "start", style="primary"), cancel],
         )
-        text = f"{title} ค้างอยู่ พิมพ์ “{RESUME_COMMAND}” เพื่อทำต่อ หรือ “{CANCEL_COMMAND}”"
+        text = f"{title} ค้างอยู่ค่ะ พิมพ์ “{RESUME_COMMAND}” เพื่อทำต่อ หรือ “{CANCEL_COMMAND}” ค่ะ"
         return IntakeReply(text, bubble=card, alt=title)
 
     free = await room(db, draft)
@@ -255,11 +255,11 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
             Button(REMOVE_PHOTO_COMMAND, "remove", style="link"),
             cancel,
         ]
-    summary = f"รูปใหม่ {count} รูป เพิ่มได้สูงสุด {free} รูป"
+    summary = f"รูปใหม่ {count} รูป เพิ่มได้สูงสุด {free} รูปค่ะ"
     ask = (
-        f"พิมพ์ “{CONFIRM_COMMAND}” เพื่อบันทึก หรือ “{CANCEL_COMMAND}”"
+        f"พิมพ์ “{CONFIRM_COMMAND}” เพื่อบันทึก หรือ “{CANCEL_COMMAND}” ค่ะ"
         if count
-        else f"ส่งรูปได้เลย หรือพิมพ์ “{CANCEL_COMMAND}”"
+        else f"ส่งรูปได้เลย หรือพิมพ์ “{CANCEL_COMMAND}” ค่ะ"
     )
     return IntakeReply(
         "\n".join([title, summary, *consent, ask]),
@@ -291,17 +291,17 @@ async def after_confirm(db: AsyncSession, *, owner_id: int, draft_id: str) -> In
     if request_id is None:
         return None
     if refusal := _refusal(await _owned(db, owner_id, request_id)):
-        return IntakeReply(f"{NOT_ATTACHED_TEXT}\n{refusal}")
+        return IntakeReply(f"{NOT_ATTACHED_TEXT}ค่ะ\n{refusal}")
     command = f"{ADD_COMMAND} {request_id}"
     return IntakeReply(
-        f"{NOT_ATTACHED_TEXT}กับเรื่อง #{request_id} พิมพ์ “{command}” เพื่อแนบ",
+        f"{NOT_ATTACHED_TEXT}กับเรื่อง #{request_id} ค่ะ พิมพ์ “{command}” เพื่อแนบค่ะ",
         quick=message_quick_reply((ADD_COMMAND, command)),
     )
 
 
 def _receipt(request_id: int, after_commit: Callable[[], Awaitable[None]] | None = None) -> IntakeReply:
     return IntakeReply(
-        f"เพิ่มรูปในเรื่อง #{request_id} แล้ว\nพิมพ์ “ติดตาม” เพื่อดูสถานะ",
+        f"เพิ่มรูปในเรื่อง #{request_id} แล้วค่ะ\nพิมพ์ “ติดตาม” เพื่อดูสถานะค่ะ",
         quick=message_quick_reply(("ติดตามสถานะ", "ติดตาม")),
         after_commit=after_commit,
     )

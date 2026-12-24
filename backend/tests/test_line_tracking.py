@@ -302,7 +302,7 @@ async def test_a_rejected_case_never_shows_completion(line_chat):
 
     sent = await line_chat.send(f"ติดตาม {case}")
 
-    assert "ยกเลิกหรือปฏิเสธ" in sent.text
+    assert "ยกเลิก/ปฏิเสธ" in sent.text
     assert "เสร็จสิ้น" not in sent.visible()
     assert "เพิ่มรูป" not in sent.actions()
 
@@ -325,8 +325,8 @@ async def test_a_case_completed_without_approval_shows_only_real_dates(line_chat
 @pytest.mark.parametrize(
     ("status", "label", "current"),
     [
-        (RequestStatus.PENDING, "รับเรื่องแล้ว รอดำเนินการ", "รับเรื่อง"),
-        (RequestStatus.ACKNOWLEDGED, "รับเรื่องแล้ว รอดำเนินการ", "รับเรื่อง"),
+        (RequestStatus.PENDING, "รอดำเนินการ", "รับเรื่อง"),
+        (RequestStatus.ACKNOWLEDGED, "รอดำเนินการ", "รับเรื่อง"),
         (RequestStatus.IN_PROGRESS, "กำลังดำเนินงาน", "กำลังดำเนินงาน"),
         (RequestStatus.AWAITING_APPROVAL, "รออนุมัติ", "รออนุมัติ"),
         (RequestStatus.COMPLETED, "เสร็จสิ้น", "เสร็จสิ้น"),
@@ -368,7 +368,7 @@ async def test_an_old_button_reads_the_latest_state(line_chat):
     listed = await line_chat.send("สถานะ")
     button = listed.actions()[f"ดูความคืบหน้า #{case}"]
     opened = await line_chat.tap(button)
-    assert "สถานะ: รับเรื่องแล้ว รอดำเนินการ" in opened.text
+    assert "สถานะ: รอดำเนินการ" in opened.text
 
     await line_chat.change(case, status=RequestStatus.COMPLETED)
     again = await line_chat.tap(opened.actions()["รีเฟรช"])

@@ -22,6 +22,7 @@ from app.services.chat_intake.cards import (
     STAFF_BUTTON,
     Button,
     IntakeReply,
+    LinkButton,
     Token,
     bubble,
     edit_row,
@@ -113,39 +114,39 @@ _POSTBACK_COMMANDS = {
     "attach": supplement.CONFIRM_COMMAND,
 }
 _USE_ONE = re.compile(r"ใช้รูปที่ ([1-3])")
-USE_PHOTOS_TEXT = "พบรูปที่ส่งก่อนเริ่ม พิมพ์ “ใช้ทั้งหมด” หรือ “ไม่ใช้”"
-ONLY_PHOTOS_TEXT = "รองรับเฉพาะรูปภาพ"
-PHOTO_FAILED_TEXT = "รับรูปไม่สำเร็จ กรุณาส่งใหม่"
-PHOTOS_FULL_TEXT = "แนบได้ไม่เกิน 3 รูป พิมพ์ “ลบรูปล่าสุด” ก่อนจึงเพิ่มใหม่ได้"
+USE_PHOTOS_TEXT = "พบรูปที่ส่งก่อนเริ่มค่ะ พิมพ์ “ใช้ทั้งหมด” หรือ “ไม่ใช้” ค่ะ"
+ONLY_PHOTOS_TEXT = "รองรับเฉพาะรูปภาพค่ะ"
+PHOTO_FAILED_TEXT = "รับรูปไม่สำเร็จ กรุณาส่งใหม่ค่ะ"
+PHOTOS_FULL_TEXT = "แนบได้ไม่เกิน 3 รูปค่ะ พิมพ์ “ลบรูปล่าสุด” ก่อนจึงเพิ่มใหม่ได้ค่ะ"
 PHOTO_TOO_LARGE_TEXT = (
-    f"รูปมีขนาดใหญ่เกินไป (สูงสุด {MAX_LINE_MEDIA_BYTES // (1024 * 1024)} MB) กรุณาส่งรูปที่เล็กลง"
+    f"รูปมีขนาดใหญ่เกินไป (สูงสุด {MAX_LINE_MEDIA_BYTES // (1024 * 1024)} MB) กรุณาส่งรูปที่เล็กลงค่ะ"
 )
-PAUSED_PHOTO_TEXT = "รูปนี้ยังไม่ได้แนบ กรุณากด “ทำต่อ” ก่อน แล้วส่งรูปอีกครั้ง"
+PAUSED_PHOTO_TEXT = "รูปนี้ยังไม่ได้แนบ กรุณากด “ทำต่อ” ก่อน แล้วส่งรูปอีกครั้งค่ะ"
 EXPIRED_PHOTO_TEXT = (
     "รายการที่ทำค้างไว้หมดอายุแล้ว รูปนี้ไม่ได้ถูกแนบ "
-    "พิมพ์ “แจ้งเรื่อง” หรือ “เพิ่มรูป” เพื่อเริ่มใหม่ แล้วส่งรูปอีกครั้ง"
+    "พิมพ์ “แจ้งเรื่อง” หรือ “เพิ่มรูป” เพื่อเริ่มใหม่ แล้วส่งรูปอีกครั้งค่ะ"
 )
-EARLY_DROPPED_TEXT = "ท่านส่งรูปมาเกิน 3 รูป ระบบเก็บไว้เฉพาะ 3 รูปล่าสุด"
-EXPIRED_TEXT = "ปุ่มนี้หมดอายุแล้ว พิมพ์ “แจ้งเรื่อง” เพื่อเริ่มใหม่"
-STALE_TEXT = "ปุ่มนี้เป็นของข้อความก่อนหน้า นี่คือขั้นตอนปัจจุบัน"
-GONE_TEXT = "ตัวเลือกนี้ปิดแล้ว กรุณาเลือกใหม่"
+EARLY_DROPPED_TEXT = "ท่านส่งรูปมาเกิน 3 รูป ระบบเก็บไว้เฉพาะ 3 รูปล่าสุดค่ะ"
+EXPIRED_TEXT = "ปุ่มนี้หมดอายุแล้วค่ะ พิมพ์ “แจ้งเรื่อง” เพื่อเริ่มใหม่ค่ะ"
+STALE_TEXT = "ปุ่มนี้เป็นของข้อความก่อนหน้า นี่คือขั้นตอนปัจจุบันค่ะ"
+GONE_TEXT = "ตัวเลือกนี้ปิดแล้ว กรุณาเลือกใหม่ค่ะ"
 _DETAILS_COMMAND = re.compile(r"ดูรายละเอียด(?:\s*([0-9]{1,2}))?")
 
-# Provisional copy: the service owner still has to approve the privacy wording
-# before LINE_CHAT_INTAKE_ENABLED is switched on anywhere citizens can reach.
+PRIVACY_NOTICE_URL = "https://www.moj.go.th/th/view/qjyfq3tjg63cq4y3niwbxe17"
 NOTICE_TEXT = (
-    "ก่อนเริ่มแจ้งเรื่อง ระบบจะใช้บัญชี LINE ของท่านเพื่อบันทึกคำตอบ "
-    "พิมพ์ “เริ่มแจ้งเรื่อง” เพื่อดำเนินการต่อ หรือ “ยกเลิก”"
+    "ก่อนเริ่มแจ้งเรื่อง/คำขอรับบริการ ระบบจะใช้บัญชี LINE ของท่านเพื่อบันทึกคำตอบค่ะ "
+    f"อ่านประกาศความเป็นส่วนตัวได้ที่ {PRIVACY_NOTICE_URL} "
+    "พิมพ์ “เริ่มแจ้งเรื่อง” เพื่อดำเนินการต่อ หรือ “ยกเลิก” ค่ะ"
 )
-STARTED_TEXT = "เริ่มบันทึกเรื่องแล้ว พิมพ์ “ยกเลิก” ได้ทุกเมื่อ"
-CONFIRM_CANCEL_TEXT = "ยืนยันยกเลิกเรื่องนี้และลบคำตอบทั้งหมดหรือไม่ พิมพ์ “ใช่” หรือ “ไม่”"
-UNAVAILABLE_TEXT = "ข้อนี้ใช้ไม่ได้แล้ว กรุณาเลือกใหม่"
-PHOTOS_GONE_TEXT = "รูปบางรูปใช้ไม่ได้แล้ว ระบบเอาออกให้ กรุณาตรวจสอบอีกครั้ง"
-RESUMED_TEXT = "กลับมาที่เรื่องเดิมแล้ว"
-PHOTOS_TO_DRAFT_TEXT = "รูปที่ส่งตอนนี้จะแนบกับเรื่องที่กำลังกรอกอยู่"
-CANCELLED_TEXT = "ยกเลิกเรื่องที่กรอกค้างไว้แล้ว"
-ACTIVE_TEXT = "มีเรื่องที่กรอกค้างอยู่ พิมพ์ “ยกเลิก” หากต้องการเริ่มใหม่"
-CONTINUE_TEXT = "มีเรื่องที่กรอกค้างอยู่ พิมพ์ “เริ่มแจ้งเรื่อง” เพื่อทำต่อ หรือ “ยกเลิก” เพื่อเริ่มใหม่"
+STARTED_TEXT = "เริ่มบันทึกเรื่องแล้วค่ะ พิมพ์ “ยกเลิก” ได้ทุกเมื่อค่ะ"
+CONFIRM_CANCEL_TEXT = "ยืนยันยกเลิกเรื่องนี้และลบคำตอบทั้งหมดหรือไม่คะ พิมพ์ “ใช่” หรือ “ไม่” ค่ะ"
+UNAVAILABLE_TEXT = "ข้อนี้ใช้ไม่ได้แล้ว กรุณาเลือกใหม่ค่ะ"
+PHOTOS_GONE_TEXT = "รูปบางรูปใช้ไม่ได้แล้ว ระบบเอาออกให้ กรุณาตรวจสอบอีกครั้งค่ะ"
+RESUMED_TEXT = "กลับมาที่เรื่องเดิมแล้วค่ะ"
+PHOTOS_TO_DRAFT_TEXT = "รูปที่ส่งตอนนี้จะแนบกับเรื่องที่กำลังกรอกอยู่ค่ะ"
+CANCELLED_TEXT = "ยกเลิกเรื่องที่กรอกค้างไว้แล้วค่ะ"
+ACTIVE_TEXT = "มีเรื่องที่กรอกค้างอยู่ค่ะ พิมพ์ “ยกเลิก” หากต้องการเริ่มใหม่ค่ะ"
+CONTINUE_TEXT = "มีเรื่องที่กรอกค้างอยู่ค่ะ พิมพ์ “เริ่มแจ้งเรื่อง” เพื่อทำต่อ หรือ “ยกเลิก” เพื่อเริ่มใหม่ค่ะ"
 
 
 def _utcnow() -> datetime:
@@ -367,7 +368,7 @@ async def _stray_photo(db: AsyncSession, user: User, now: datetime, skipped: str
 
 
 def _received(count: int) -> str:
-    return f"✓ รับรูปแล้ว {count} จาก {MAX_PHOTOS} รูป"
+    return f"✓ รับรูปแล้ว {count} จาก {MAX_PHOTOS} รูปค่ะ"
 
 
 def _offer_pending(draft: DraftSnapshot) -> bool:
@@ -379,15 +380,15 @@ def _offer_photos(draft: DraftSnapshot) -> IntakeReply:
     singles = [Button(f"ใช้รูปที่ {n}", "use", str(n)) for n in range(1, len(offered) + 1)]
     card = bubble(
         _token(draft),
-        "ใช้รูปที่เพิ่งส่งไหม",
-        f"พบ {len(offered)} รูปที่ส่งก่อนเริ่ม",
+        "ใช้รูปที่เพิ่งส่งไหมคะ",
+        f"พบ {len(offered)} รูปที่ส่งก่อนเริ่มค่ะ",
         buttons=[
             Button("ใช้ทั้งหมด", "use", "all", style="primary"),
             *(singles if len(offered) > 1 else []),
             Button("ไม่ใช้", "use", "0", style="link"),
         ],
     )
-    return IntakeReply(USE_PHOTOS_TEXT, bubble=card, alt="ใช้รูปที่เพิ่งส่งไหม")
+    return IntakeReply(USE_PHOTOS_TEXT, bubble=card, alt="ใช้รูปที่เพิ่งส่งไหมคะ")
 
 
 def _chosen_photos(draft: DraftSnapshot, text: str) -> list[str] | None:
@@ -422,7 +423,7 @@ def _photo_step(token: Token, text: str, count: int) -> IntakeReply:
         ],
     )
     return IntakeReply(
-        f"{_received(count)} พิมพ์ “{DONE}” เพื่อตรวจสอบข้อมูล",
+        f"{_received(count)} พิมพ์ “{DONE}” เพื่อตรวจสอบข้อมูลค่ะ",
         bubble=card,
         alt="รับรูปแล้ว",
         quick=[*quick, *quick_reply(token, *_nav("photos"))],
@@ -538,8 +539,12 @@ def _consent(draft: DraftSnapshot, text: str | None = None) -> IntakeReply:
         token,
         "แจ้งเรื่อง",
         "ก่อนเริ่ม",
-        body=[paragraph("ระบบจะใช้บัญชี LINE ของท่านเพื่อบันทึกคำตอบ")],
-        buttons=[Button("เริ่มแจ้งเรื่อง", "start", style="primary"), Button("ยกเลิก", "cancel")],
+        body=[paragraph("ระบบจะใช้บัญชี LINE ของท่านเพื่อบันทึกคำตอบค่ะ")],
+        buttons=[
+            LinkButton("ประกาศความเป็นส่วนตัว", PRIVACY_NOTICE_URL),
+            Button("เริ่มแจ้งเรื่อง", "start", style="primary"),
+            Button("ยกเลิก", "cancel"),
+        ],
     )
     return IntakeReply(text or NOTICE_TEXT, bubble=card, alt="แจ้งเรื่อง")
 
@@ -548,7 +553,7 @@ def _resume_offer(draft: DraftSnapshot) -> IntakeReply:
     card = bubble(
         _token(draft),
         "มีเรื่องที่ทำค้างไว้",
-        "ต้องการทำต่อหรือไม่",
+        "ต้องการทำต่อหรือไม่คะ",
         buttons=[Button("ทำต่อ", "start", style="primary"), Button("ยกเลิกเรื่อง", "cancel")],
     )
     return IntakeReply(CONTINUE_TEXT, bubble=card, alt="มีเรื่องที่ทำค้างไว้")
@@ -558,7 +563,7 @@ def _confirm_cancel(draft: DraftSnapshot) -> IntakeReply:
     card = bubble(
         _token(draft),
         "ยกเลิกเรื่องนี้?",
-        "คำตอบจะถูกลบ",
+        "คำตอบจะถูกลบค่ะ",
         buttons=[Button("ทำต่อ", "no", style="primary"), Button("ใช่ ยกเลิก", "yes", style="danger")],
     )
     return IntakeReply(CONFIRM_CANCEL_TEXT, bubble=card, alt="ยืนยันยกเลิกเรื่อง")
@@ -646,7 +651,7 @@ async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         buttons = [Button(PREVIOUS_PAGE, "prev"), Button(NEXT_PAGE, "next"), *buttons]
     title, position = heading(field)
     if pages > 1:
-        position = f"{position} · หน้า {page % pages + 1}/{pages} · พิมพ์ชื่อเพื่อค้นหา"
+        position = f"{position} · หน้า {page % pages + 1}/{pages} · พิมพ์ชื่อเพื่อค้นหาค่ะ"
     card = _choice_card(token, field, choices[start : start + PAGE_SIZE], position)
     return IntakeReply(text, bubble=card, alt=title, quick=quick_reply(token, *buttons))
 
@@ -670,7 +675,7 @@ async def _review(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         ],
         rows=True,
     )
-    text = f"{review_text(rows)}\n\n{consent}\nพิมพ์ “{SUBMIT_COMMAND}” เพื่อส่ง"
+    text = f"{review_text(rows)}\n\n{consent}\nพิมพ์ “{SUBMIT_COMMAND}” เพื่อส่งค่ะ"
     return IntakeReply(text, bubble=card, alt="ตรวจสอบข้อมูล")
 
 
@@ -682,7 +687,7 @@ async def _saved_receipt(db: AsyncSession, user: User, draft_id: str) -> IntakeR
 def _receipt(request_id: int) -> IntakeReply:
     # Message actions, not postbacks: these start other flows after the draft is closed.
     return IntakeReply(
-        f"รับเรื่องแล้ว เลขติดตาม #{request_id}\nพิมพ์ “{_TRACK_COMMAND}” เพื่อดูสถานะ",
+        f"รับเรื่องแล้วค่ะ เลขติดตาม #{request_id}\nพิมพ์ “{_TRACK_COMMAND}” เพื่อดูสถานะค่ะ",
         quick=message_quick_reply(
             ("ติดตามสถานะ", _TRACK_COMMAND),
             (supplement.ADD_COMMAND, f"{supplement.ADD_COMMAND} {request_id}"),

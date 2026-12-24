@@ -99,8 +99,12 @@ def build_booking_confirmation(booking, *, title="✅ จองคิวสำ�
     }
 
 
-def build_booking_list(bookings):
-    """Bubble listing a citizen's upcoming bookings, for the 'คิว' query."""
+def build_booking_list(bookings, *, intake_voice: bool = False):
+    """Bubble listing a citizen's upcoming bookings, for the 'คิว' query.
+
+    ``intake_voice`` addresses the citizen the way chat intake does.
+    """
+    you, ending, closing = ("ท่าน", "ค่ะ", "ค่ะ") if intake_voice else ("คุณ", "", "ครับ")
     if not bookings:
         return {
             "type": "bubble",
@@ -110,7 +114,7 @@ def build_booking_list(bookings):
                 "contents": [
                     {
                         "type": "text",
-                        "text": "ไม่พบคิวนัดหมายของคุณ",
+                        "text": f"ไม่พบคิวนัดหมายของ{you}{ending}",
                         "weight": "bold",
                         "size": "md",
                         "align": "center",
@@ -118,7 +122,7 @@ def build_booking_list(bookings):
                     },
                     {
                         "type": "text",
-                        "text": "ท่านสามารถจองคิวนัดหมายได้จากเมนูด้านล่างครับ",
+                        "text": f"ท่านสามารถจองคิวนัดหมายได้จากเมนูด้านล่าง{closing}",
                         "size": "xs",
                         "align": "center",
                         "color": TEXT_SECONDARY,
@@ -187,7 +191,7 @@ def build_booking_list(bookings):
             "type": "box",
             "layout": "vertical",
             "contents": [
-                {"type": "text", "text": "📅 คิวนัดหมายของคุณ", "weight": "bold", "size": "xl", "color": BRAND_PRIMARY},
+                {"type": "text", "text": f"📅 คิวนัดหมายของ{you}", "weight": "bold", "size": "xl", "color": BRAND_PRIMARY},
                 {"type": "text", "text": f"{len(bookings)} รายการ", "size": "xs", "color": TEXT_SECONDARY},
             ],
         },

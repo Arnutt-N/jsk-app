@@ -17,19 +17,19 @@ from app.services.chat_intake.contract import (
 )
 from app.services.chat_intake.storage import note_answer, photo_ids, transition_draft
 from app.services.chat_intake.transitions import DraftSnapshot, SubmitDraft
-from app.services.consent_text import DEFAULT_VERSION, load_consent
+from app.services.consent_text import FIRST_VERSION, load_consent
 from app.services.service_request_intake import build_service_request, media_attachment
 
 # The draft answer naming the consent version on the citizen's screen.
 CONSENT_FIELD = "consent_version"
-CONSENT_CHANGED_TEXT = "ข้อความยินยอมมีการปรับปรุง กรุณาอ่านและยืนยันอีกครั้ง"
+CONSENT_CHANGED_TEXT = "ข้อความยินยอมมีการปรับปรุง กรุณาอ่านและยืนยันอีกครั้งค่ะ"
 SUBMIT_COMMAND = "ยืนยันส่งเรื่อง"
 _ID_FIELDS = ("topic_category_id", "topic_subcategory_id", "province_id", "district_id", "sub_district_id")
 
 
 def shown_version(draft: DraftSnapshot) -> str:
-    """A draft with none noted was shown the default sentence."""
-    return dict(draft.answers).get(CONSENT_FIELD, DEFAULT_VERSION)
+    """A draft with none noted was shown the first default sentence."""
+    return dict(draft.answers).get(CONSENT_FIELD, FIRST_VERSION)
 
 
 async def consent_to_show(db: AsyncSession, draft: DraftSnapshot) -> tuple[str, DraftSnapshot]:

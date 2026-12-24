@@ -9,8 +9,8 @@ export interface Consent {
 
 /** Mirrors the backend default, shown when the current text cannot be loaded. */
 export const DEFAULT_CONSENT: Consent = {
-    text: 'ข้อมูลของท่านจะถูกใช้เพื่อการวิเคราะห์และดำเนินการให้ความช่วยเหลือโดยบุคลากรของรัฐที่เกี่ยวข้องเท่านั้น ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล (PDPA)',
-    version: 'liff-pdpa-1',
+    text: 'ข้อมูลของท่านจะถูกนำไปใช้เพื่อการให้ความช่วยเหลือเท่านั้น ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล (PDPA)',
+    version: 'liff-pdpa-2',
 };
 
 /** The sentence on screen and its version, always as one pair. */
