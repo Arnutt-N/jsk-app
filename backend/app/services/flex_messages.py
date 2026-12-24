@@ -259,13 +259,18 @@ def build_request_status_list(requests):
         # Determine status color and text
         status_map = {
             "PENDING": {"text": "รอดำเนินการ", "color": "#F59E0B"}, # Amber
+            "ACKNOWLEDGED": {"text": "รอดำเนินการ", "color": "#F59E0B"}, # not started yet
             "IN_PROGRESS": {"text": "กำลังดำเนินงาน", "color": "#3B82F6"}, # Blue
             "AWAITING_APPROVAL": {"text": "รออนุมัติ", "color": "#6366F1"}, # Indigo
             "COMPLETED": {"text": "เสร็จสิ้น", "color": "#10B981"}, # Emerald
             "REJECTED": {"text": "ยกเลิก/ปฏิเสธ", "color": "#EF4444"} # Rose
         }
         
-        status_info = status_map.get(str(req.status), {"text": str(req.status), "color": "#999999"})
+        # str() of a (str, Enum) member is "RequestStatus.PENDING", so key on the value.
+        status_info = status_map.get(
+            getattr(req.status, "value", req.status),
+            {"text": "ตรวจสอบสถานะอีกครั้ง", "color": "#999999"},
+        )
         
         # Format Date (Simple Thai Date)
         # Assuming req.created_at is a datetime object
