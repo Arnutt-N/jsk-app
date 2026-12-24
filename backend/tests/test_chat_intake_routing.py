@@ -168,7 +168,7 @@ async def test_intake_never_reads_text_outside_a_private_chat(monkeypatch, sourc
 async def _text_message(
     monkeypatch, chat_mode, intake_reply, replies, intent_calls, pauses, source
 ):
-    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode))
+    user = SimpleNamespace(id=7, line_user_id_hash="synthetic-hash", chat_mode=SimpleNamespace(value=chat_mode))
     line = SimpleNamespace(
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
         save_message=AsyncMock(),
@@ -247,7 +247,7 @@ async def test_entry_with_active_draft_tells_how_to_continue(store, state, hint)
 async def test_every_switch_to_staff_pauses_intake(monkeypatch, path):
     from app.services.live_chat_service import handoff, messaging
 
-    user = SimpleNamespace(id=7, chat_mode=ChatMode.BOT)
+    user = SimpleNamespace(id=7, line_user_id_hash="synthetic-hash", chat_mode=ChatMode.BOT)
     pause = AsyncMock()
     db = AsyncMock()
     if path == "existing-session":
@@ -289,7 +289,7 @@ async def test_cleanup_loop_purges_idle_drafts_even_with_switch_off(monkeypatch)
     ids=["intake-takes-photo", "ordinary-chat-photo", "staff-chat"],
 )
 async def test_image_message_wiring(monkeypatch, chat_mode, answer, routed, replies):
-    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode))
+    user = SimpleNamespace(id=7, line_user_id_hash="synthetic-hash", chat_mode=SimpleNamespace(value=chat_mode))
     line = SimpleNamespace(
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
         save_message=AsyncMock(),
@@ -341,7 +341,7 @@ async def test_photos_outside_a_private_chat_never_reach_a_draft(monkeypatch, so
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
         save_message=AsyncMock(),
     )
-    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value="BOT"))
+    user = SimpleNamespace(id=7, line_user_id_hash="synthetic-hash", chat_mode=SimpleNamespace(value="BOT"))
     friend = SimpleNamespace(
         get_or_create_user=AsyncMock(return_value=user),
         refresh_profile=AsyncMock(return_value=user),

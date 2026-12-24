@@ -20,6 +20,7 @@ from app.services.chat_intake.storage import expire_idle_drafts, pause_open_draf
 from app.services.message_intake import message_handler
 from app.services.message_intake.pre_intake_photo_buffer import pre_intake_photo_buffer
 from app.services.outbox import new_outbox
+from app.services.user_identity_service import line_id_hash
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
 from tests.test_chat_intake_photos import _empty_buffer, _photo, _photos, _send  # noqa: F401
 from tests.test_chat_intake_storage import draft_sessions  # noqa: F401
@@ -277,8 +278,8 @@ async def test_entry_word_during_a_cancel_question_asks_it_again(chat):  # noqa:
     assert reply.startswith(routing.ACTIVE_TEXT) and routing.CONFIRM_CANCEL_TEXT in reply
 
 
-def _handler(monkeypatch, *, chat_mode: str = "BOT"):
-    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode))
+def _handler(monkeypatch, *, chat_mode: str = "BOT", line_user_id_hash: str = "synthetic-hash"):
+    user = SimpleNamespace(id=7, chat_mode=SimpleNamespace(value=chat_mode), line_user_id_hash=line_user_id_hash)
     line = SimpleNamespace(
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),
         save_message=AsyncMock(),
@@ -327,10 +328,12 @@ async def test_only_a_private_message_in_staff_mode_touches_the_draft(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("enabled", "saved"), [(True, 2), (False, 0)])
-async def test_a_location_is_answered_only_while_intake_is_on(monkeypatch, enabled, saved):
+@pytest.mark.parametrize(("enabled", "listed", "saved"), [(True, False, 2), (False, False, 0), (False, True, 2)])
+async def test_a_location_is_answered_only_while_intake_is_on_for_the_sender(monkeypatch, enabled, listed, saved):
+    line_id = "U" + "0" * 32
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", enabled)
-    line = _handler(monkeypatch)
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_TEST_USER_IDS", line_id if listed else "")
+    line = _handler(monkeypatch, line_user_id_hash=line_id_hash(line_id))
     route = AsyncMock(return_value=routing.ONLY_PHOTOS_TEXT)
     monkeypatch.setattr(message_handler, "route_intake_media", route)
     event = _event({"type": "location", "id": "1", "latitude": 17.1, "longitude": 104.1})
@@ -338,6 +341,6 @@ async def test_a_location_is_answered_only_while_intake_is_on(monkeypatch, enabl
 
     await message_handler.handle_message_event(event, object(), box)
 
-    assert line.save_message.await_count == saved and len(box) == (1 if enabled else 0)
-    if enabled:
+    assert line.save_message.await_count == saved and len(box) == (1 if saved else 0)
+    if saved:
         assert route.await_args.kwargs["message_type"] == "location"

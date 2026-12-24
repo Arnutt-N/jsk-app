@@ -87,7 +87,7 @@ class Sent:
 @pytest_asyncio.fixture
 async def line_chat(chat, monkeypatch):  # noqa: F811
     """Drive the real message and postback handlers, with LINE itself faked."""
-    state = SimpleNamespace(source="user", line=None)
+    state = SimpleNamespace(source="user", line=None, line_user_id=None)
     # A real handoff replies through the LINE API; only its keyword matching runs.
     state.handoff = AsyncMock(return_value=True)
     monkeypatch.setattr(handoff_service, "_do_handoff", state.handoff)
@@ -129,6 +129,7 @@ async def line_chat(chat, monkeypatch):  # noqa: F811
         event = _event(
             MessageEvent,
             source,
+            user_id=state.line_user_id,
             type="message",
             message={"type": "text", "id": uuid.uuid4().hex, "quoteToken": "q", "text": text},
             webhookEventId=uuid.uuid4().hex,
@@ -139,6 +140,7 @@ async def line_chat(chat, monkeypatch):  # noqa: F811
         event = _event(
             PostbackEvent,
             source,
+            user_id=state.line_user_id,
             type="postback",
             postback={"data": data},
             webhookEventId=uuid.uuid4().hex,
@@ -487,11 +489,13 @@ async def test_a_lookup_that_closes_the_draft_does_not_say_it_can_continue(line_
     assert (await line_chat.say.row()).state == "cancelled"
 
 
-# Switched off, nothing changes.
+# Switched off, nothing changes for anyone who is not a listed test account.
 @pytest.mark.asyncio
-async def test_switched_off_the_old_commands_behave_as_before(line_chat, monkeypatch):
+@pytest.mark.parametrize("testers", ["", "U" + "f" * 32], ids=["no-test-accounts", "someone-else-listed"])
+async def test_switched_off_the_old_commands_behave_as_before(line_chat, monkeypatch, testers):
     newest = await _seven(line_chat)
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", False)
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_TEST_USER_IDS", testers)
 
     sent = await line_chat.send("สถานะ")
 

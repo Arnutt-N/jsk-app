@@ -32,7 +32,7 @@ async def handle_postback_event(event, db: AsyncSession, outbox: Outbox | None =
     box = outbox if outbox is not None else new_outbox()
     if data.startswith(POSTBACK_PREFIX):
         await handle_intake_postback(event, db, box, route_intake_postback)
-    elif handles_postback(data):
+    elif handles_postback(data, line_user_id):
         await handle_intake_postback(event, db, box, route_service_postback)
     elif data == "action=track_requests":
         if is_private_chat(event):

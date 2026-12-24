@@ -13,13 +13,13 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.date_windows import BANGKOK
 from app.models.service_request import RequestStatus, ServiceRequest
 from app.models.user import User
 from app.services import booking_settings
 from app.services.booking_service import list_user_bookings
 from app.services.chat_intake import supplement
+from app.services.chat_intake.access import intake_open_for
 from app.services.chat_intake.cards import (
     FAQ_BUTTON,
     STAFF_BUTTON,
@@ -37,6 +37,7 @@ from app.services.flex_messages import (
     postback_action,
 )
 from app.services.message_intake.intent_matching import is_exact_keyword
+from app.services.user_identity_service import line_id_hash
 
 POSTBACK_PREFIX = "svc|"
 _OLD_TRACK_DATA = "action=track_requests"
@@ -197,7 +198,7 @@ async def _with_pending(db: AsyncSession, user: User, answer: IntakeReply, *, ev
 def _is_open_to(user: User, event_id: str | None) -> bool:
     """Staff own the chat in HUMAN mode."""
     human = user.chat_mode is not None and user.chat_mode.value == "HUMAN"
-    return bool(settings.LINE_CHAT_INTAKE_ENABLED and event_id and not human)
+    return bool(event_id and not human and intake_open_for(user.line_user_id_hash))
 
 
 async def route_service_text(
@@ -222,8 +223,11 @@ async def route_service_text(
     return await _with_pending(db, user, answer, event_id=event_id)
 
 
-def handles_postback(data: str) -> bool:
-    return settings.LINE_CHAT_INTAKE_ENABLED and (data.startswith(POSTBACK_PREFIX) or data == _OLD_TRACK_DATA)
+def handles_postback(data: str, line_user_id: str | None) -> bool:
+    """Senders the intake is closed to keep the original handlers, old status button included."""
+    if not (data.startswith(POSTBACK_PREFIX) or data == _OLD_TRACK_DATA):
+        return False
+    return intake_open_for(line_id_hash(line_user_id) if line_user_id else None)
 
 
 async def route_service_postback(

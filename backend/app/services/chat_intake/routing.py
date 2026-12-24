@@ -9,9 +9,9 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.models.user import User
 from app.services.chat_intake import supplement
+from app.services.chat_intake.access import intake_open_for
 from app.services.chat_intake.cards import (
     CANCEL_COMMAND,
     ENTRY_COMMANDS,
@@ -154,7 +154,7 @@ def _utcnow() -> datetime:
 
 
 def _is_routable(user: User, event_id: str | None) -> bool:
-    return bool(settings.LINE_CHAT_INTAKE_ENABLED and event_id and user.line_user_id_hash)
+    return bool(event_id and user.line_user_id_hash and intake_open_for(user.line_user_id_hash))
 
 
 async def route_intake_text(
@@ -831,5 +831,5 @@ async def _answer(
 
 async def pause_intake_for_staff(db: AsyncSession, *, user: User) -> None:
     """Park an open draft when staff take over the chat. Caller owns commit."""
-    if settings.LINE_CHAT_INTAKE_ENABLED:
+    if intake_open_for(user.line_user_id_hash):
         await pause_open_draft(db, owner_id=user.id, channel=_CHANNEL, now=_utcnow())
