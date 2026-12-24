@@ -316,6 +316,9 @@ async def test_only_a_private_message_in_staff_mode_touches_the_draft(monkeypatc
     _handler(monkeypatch, chat_mode="HUMAN")
     pause = AsyncMock()
     monkeypatch.setattr(message_handler, "pause_intake_for_staff", pause)
+    monkeypatch.setattr(
+        message_handler, "resolve_reply_responses", AsyncMock(return_value=([], None, None))
+    )
     event = _event({"type": "text", "id": "1", "quoteToken": "q", "text": "สวัสดี"}, source)
 
     await message_handler.handle_message_event(event, object(), new_outbox())

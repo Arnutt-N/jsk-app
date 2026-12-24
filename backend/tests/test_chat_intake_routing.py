@@ -221,7 +221,8 @@ async def _text_message(
             "user": user, "text": "แจ้งเรื่อง", "event_id": "event-1",
         }
     # One ephemeral loading animation is queued for bot-mode text; the rest are replies.
-    assert len(box) == replies + (0 if pauses else 1)
+    # A group or room has no animation.
+    assert len(box) == (replies + (0 if pauses else 1) if source == "user" else 0)
     recorded = [call.kwargs for call in line.save_message.await_args_list[1:]]
     assert [(item["content"], item["sender_role"]) for item in recorded] == [(intake_reply, "BOT")] * replies
 
@@ -375,5 +376,5 @@ async def test_photos_outside_a_private_chat_never_reach_a_draft(monkeypatch, so
     await message_handler.handle_message_event(event, object(), box)
 
     assert route.await_count == 0 and buffer.await_count == 0 and len(box) == 0
-    # The photo stays in the chat history as before.
-    assert line.save_message.await_count == 1
+    # A group photo is not filed into the sender's 1:1 history either.
+    assert line.save_message.await_count == 0
