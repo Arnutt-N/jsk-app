@@ -44,7 +44,7 @@ _SECTIONS = {
 }
 _TITLES = {
     "topic_category_id": "ประเภทเรื่อง",
-    "topic_subcategory_id": "หัวข้อย่อย",
+    "topic_subcategory_id": "รายละเอียดเรื่อง",
     "description": "รายละเอียด",
     "agency": "หน่วยงาน",
     "province_id": "จังหวัด",
@@ -59,8 +59,8 @@ _TITLES = {
 }
 _PROMPTS = {
     "topic_category_id": "เลือกประเภทเรื่อง",
-    "topic_subcategory_id": "เลือกหัวข้อย่อย",
-    "description": "กรุณาเล่ารายละเอียดในข้อความเดียว",
+    "topic_subcategory_id": "เลือกรายละเอียดเรื่อง",
+    "description": "กรุณาเล่ารายละเอียดเพิ่มเติม (สั้นๆ)",
     "agency": "เลือกหน่วยงาน",
     "province_id": "เลือกจังหวัด",
     "district_id": "เลือกอำเภอ/เขต",
@@ -88,7 +88,7 @@ SKIP = "ข้าม"
 DONE = "เสร็จแล้ว"
 _REVIEW_DESCRIPTION_LIMIT = 300
 _CARD_DESCRIPTION_LIMIT = 40
-NO_CHOICES_TEXT = "ขณะนี้ไม่มีตัวเลือกให้เลือก พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้า หรือ “ยกเลิก”"
+NO_CHOICES_TEXT = "ขณะนี้ไม่มีตัวเลือกให้เลือกค่ะ พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้า หรือ “ยกเลิก” ค่ะ"
 # LINE limits a text message to 5000 UTF-16 units; an emoji takes two.
 _DETAIL_PAGE_SIZE = 2400
 
@@ -153,6 +153,12 @@ async def load_choices(db: AsyncSession, field: str, answers: Mapping[str, str])
     return [(str(row_id), name.strip()) for row_id, name in rows if name.strip()]
 
 
+def _polite(prompt: str) -> str:
+    """The question as a message. Card headers use the bare prompt."""
+    # Thai puts a space before the particle after a closing quote or bracket.
+    return f"{prompt} ค่ะ" if prompt.endswith(("”", ")")) else f"{prompt}ค่ะ"
+
+
 def heading(field: str) -> tuple[str, str]:
     """Card title and its one-line subtitle."""
     section, fields = next(item for item in _SECTIONS.items() if field in item[1])
@@ -186,7 +192,7 @@ async def question_text(
     choices: list[tuple[str, str]] | None = None,
 ) -> str:
     section, fields = next(item for item in _SECTIONS.items() if field in item[1])
-    lines = [f"{section} ({fields.index(field) + 1}/{len(fields)})", _PROMPTS[field]]
+    lines = [f"{section} ({fields.index(field) + 1}/{len(fields)})", _polite(_PROMPTS[field])]
     if is_choice(field):
         if choices is None:
             choices = await load_choices(db, field, answers)
@@ -199,9 +205,9 @@ async def question_text(
         start = page * size
         lines += _numbered(choices[start : start + size], start + 1)
         if pages > 1:
-            lines.append(f"หน้า {page + 1}/{pages} พิมพ์ “{NEXT_PAGE}” หรือ “{PREVIOUS_PAGE}” หรือพิมพ์ชื่อเพื่อค้นหา")
+            lines.append(f"หน้า {page + 1}/{pages} พิมพ์ “{NEXT_PAGE}” หรือ “{PREVIOUS_PAGE}” หรือพิมพ์ชื่อเพื่อค้นหาค่ะ")
     if field != FIELDS[0]:
-        lines.append("พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้า")
+        lines.append("พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้าค่ะ")
     return "\n".join(lines)
 
 
@@ -226,23 +232,23 @@ async def parse_answer(
             return None, NO_CHOICES_TEXT
         matches = [f"{number}. {label}" for number, _, label in search_choices(choices, text)]
         if matches:
-            return None, "พบตัวเลือกที่ใกล้เคียง พิมพ์เลขข้อที่ต้องการ\n" + "\n".join(matches)
-        return None, "ไม่พบตัวเลือกนี้ กรุณาพิมพ์เลขข้อหรือชื่อตามรายการ"
+            return None, "พบตัวเลือกที่ใกล้เคียง พิมพ์เลขข้อที่ต้องการค่ะ\n" + "\n".join(matches)
+        return None, "ไม่พบตัวเลือกนี้ กรุณาพิมพ์เลขข้อหรือชื่อตามรายการค่ะ"
     if field == "phone_number":
         phone = normalize_phone(text)
-        return (phone, "") if phone else (None, "เบอร์โทรศัพท์ไม่ถูกต้อง กรุณาพิมพ์ใหม่")
+        return (phone, "") if phone else (None, "เบอร์โทรศัพท์ไม่ถูกต้อง กรุณาพิมพ์ใหม่ค่ะ")
     if field == "photos":
         if text in (SKIP, DONE):
             return "done", ""
-        return None, "ส่งรูปภาพ หรือพิมพ์ “ข้าม”"
+        return None, "ส่งรูปภาพ หรือพิมพ์ “ข้าม” ค่ะ"
     if field == "email":
         if text == SKIP:
             return "", ""
         if len(text) > _MAX_LENGTHS[field] or not is_email(text):
-            return None, "อีเมลไม่ถูกต้อง กรุณาพิมพ์ใหม่ หรือพิมพ์ “ข้าม”"
+            return None, "อีเมลไม่ถูกต้อง กรุณาพิมพ์ใหม่ หรือพิมพ์ “ข้าม” ค่ะ"
         return text, ""
     if not text or len(text) > _MAX_LENGTHS[field]:
-        return None, f"กรุณาพิมพ์ 1 ถึง {_MAX_LENGTHS[field]} ตัวอักษร"
+        return None, f"กรุณาพิมพ์ 1 ถึง {_MAX_LENGTHS[field]} ตัวอักษรค่ะ"
     return text, ""
 
 
@@ -263,13 +269,13 @@ async def review_rows(db: AsyncSession, answers: Mapping[str, str]) -> list[tupl
             value = f"✓ {count} รูป" if count else "ไม่มี"
         elif is_choice(field):
             labels = dict(await load_choices(db, field, answers))
-            value = labels.get(value, "ตัวเลือกนี้ปิดแล้ว กรุณาแก้ไข")
+            value = labels.get(value, "ตัวเลือกนี้ปิดแล้ว กรุณาแก้ไขค่ะ")
         elif not value:
             value = "-"
         elif field in {"phone_number", "email"}:
             value = _masked(field, value)
         elif len(value) > _REVIEW_DESCRIPTION_LIMIT:
-            value = value[:_REVIEW_DESCRIPTION_LIMIT] + "… (พิมพ์ “ดูรายละเอียด” เพื่ออ่านทั้งหมด)"
+            value = value[:_REVIEW_DESCRIPTION_LIMIT] + "… (พิมพ์ “ดูรายละเอียด” เพื่ออ่านทั้งหมดค่ะ)"
         rows.append((number, _TITLES[field], value))
     return rows
 
@@ -281,9 +287,9 @@ def short_value(value: str) -> str:
 
 
 def review_text(rows: list[tuple[int, str, str]]) -> str:
-    lines = ["ตรวจสอบข้อมูลก่อนส่ง"]
+    lines = ["ตรวจสอบข้อมูลก่อนส่งค่ะ"]
     lines += [f"{number}. {title}: {value}" for number, title, value in rows]
-    lines.append("พิมพ์ “แก้ไข” ตามด้วยเลขข้อ เช่น “แก้ไข 11” หรือ “ยกเลิก”")
+    lines.append("พิมพ์ “แก้ไข” ตามด้วยเลขข้อ เช่น “แก้ไข 11” หรือ “ยกเลิก” ค่ะ")
     return "\n".join(lines)
 
 
@@ -295,5 +301,5 @@ def full_description(answers: Mapping[str, str], page: int = 1) -> str:
     body = description[start : start + _DETAIL_PAGE_SIZE]
     if pages == 1:
         return body
-    hint = f"พิมพ์ “ดูรายละเอียด {page % pages + 1}” เพื่ออ่านต่อ"
+    hint = f"พิมพ์ “ดูรายละเอียด {page % pages + 1}” เพื่ออ่านต่อค่ะ"
     return f"รายละเอียด หน้า {page}/{pages}\n{body}\n{hint}"

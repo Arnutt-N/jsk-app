@@ -14,12 +14,14 @@ from app.api.deps import get_current_user
 from app.api.v1.endpoints import liff
 from app.db.session import get_db
 from app.main import app
+from app.models import ChatIntakeDraft
 from app.models.audit_log import AuditLog
 from app.models.debt_mediation import DebtMediationRequest
 from app.models.service_request import ServiceRequest
 from app.models.system_setting import SystemSetting
 from app.models.user import UserRole
 from app.services import consent_text
+from app.services.chat_intake.submission import CONSENT_FIELD
 from tests.test_chat_intake_cards import _buttons, _tap
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
 from tests.test_chat_intake_photos import _empty_buffer, _send  # noqa: F401
@@ -55,10 +57,10 @@ async def _requests(say) -> list[ServiceRequest]:
         return list((await db.execute(query)).scalars().all())
 
 
-def test_default_keeps_the_original_version_and_edits_get_their_own():
+def test_the_default_and_each_edit_have_their_own_version():
     default = consent_text.consent_for(consent_text.DEFAULT_TEXT)
 
-    assert default.version == "liff-pdpa-1"
+    assert default.version == consent_text.DEFAULT_VERSION != consent_text.FIRST_VERSION
     assert EDITED_VERSION.startswith("pdpa-") and len(EDITED_VERSION) == 17
     assert consent_text.consent_for(EDITED + " อีก").version != EDITED_VERSION
 
@@ -104,7 +106,23 @@ async def test_reverting_to_the_default_also_shows_the_review_again(chat):  # no
 
     await chat(SUBMIT)
     [saved] = await _requests(chat)
-    assert saved.details["consent"]["version"] == "liff-pdpa-1"
+    assert saved.details["consent"]["version"] == consent_text.DEFAULT_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_draft_that_saw_the_earlier_default_is_asked_again(chat):  # noqa: F811
+    await _fill(chat)
+    async with chat.sessions() as db:
+        row = await db.get(ChatIntakeDraft, (await chat.row()).id)
+        row.answers = [pair for pair in row.answers if pair[0] != CONSENT_FIELD]
+        await db.commit()
+
+    again = await chat(SUBMIT)
+
+    assert consent_text.DEFAULT_TEXT in again and await _requests(chat) == []
+    await chat(SUBMIT)
+    [saved] = await _requests(chat)
+    assert saved.details["consent"]["version"] == consent_text.DEFAULT_VERSION
 
 
 @pytest.mark.asyncio
@@ -158,7 +176,7 @@ async def api(chat, monkeypatch):  # noqa: F811
 async def test_liff_reads_the_current_text(api, chat):  # noqa: F811
     assert (await api.get("/liff/consent")).json() == {
         "text": consent_text.DEFAULT_TEXT,
-        "version": "liff-pdpa-1",
+        "version": consent_text.DEFAULT_VERSION,
     }
     await _edit(chat, EDITED)
 
@@ -195,6 +213,19 @@ async def test_old_liff_clients_still_submit_and_bad_versions_are_refused(api, c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", consent_text.BUILTIN_VERSIONS)
+async def test_liff_takes_every_shipped_default_version(api, chat, version):  # noqa: F811
+    body = {"description": api.tag, "consent_version": version}
+
+    response = await api.post("/liff/service-requests", json=body)
+
+    assert response.status_code == 201
+    async with chat.sessions() as db:
+        saved = await db.get(ServiceRequest, response.json()["id"])
+    assert saved.details["consent"]["version"] == version
+
+
+@pytest.mark.asyncio
 async def test_liff_debt_mediation_records_the_version_sent(api, chat):  # noqa: F811
     response = await api.post("/liff/debt-mediation", json={
         "submitter_type": "CREDITOR",
@@ -226,7 +257,7 @@ async def test_editing_keeps_old_and_new_text_in_the_audit_log(api, chat):  # no
     assert audit.action == "update_pdpa_consent"
     assert audit.details == {
         "old_text": consent_text.DEFAULT_TEXT,
-        "old_version": "liff-pdpa-1",
+        "old_version": consent_text.DEFAULT_VERSION,
         "new_text": EDITED,
         "new_version": EDITED_VERSION,
     }
@@ -253,7 +284,7 @@ async def test_the_generic_settings_endpoint_cannot_bypass_the_audit(api):
     )
 
     assert response.status_code == 400
-    assert (await api.get("/liff/consent")).json()["version"] == "liff-pdpa-1"
+    assert (await api.get("/liff/consent")).json()["version"] == consent_text.DEFAULT_VERSION
 
 
 @pytest.mark.asyncio
@@ -316,7 +347,7 @@ async def test_a_redrawn_photo_card_with_new_text_expires_the_old_card(chat, del
 )
 async def test_text_that_cannot_be_stored_or_seen_is_refused(api, text):
     assert (await api.put("/admin/settings/pdpa-consent", json={"text": text})).status_code == 422
-    assert (await api.get("/liff/consent")).json()["version"] == "liff-pdpa-1"
+    assert (await api.get("/liff/consent")).json()["version"] == consent_text.DEFAULT_VERSION
 
 
 @pytest.mark.asyncio

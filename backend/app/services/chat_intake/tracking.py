@@ -50,12 +50,12 @@ _NUMBER = re.compile(r"[1-9][0-9]{0,8}")
 
 _TRACK = "ติดตามเรื่อง"
 _NEW = "แจ้งเรื่องใหม่"
-NOT_FOUND_TEXT = f"ไม่พบเรื่องตามเลขติดตามนี้ในบัญชี LINE ของท่าน หากต้องการความช่วยเหลือ พิมพ์ “{STAFF_BUTTON}”"
+NOT_FOUND_TEXT = f"ไม่พบเรื่องตามเลขติดตามนี้ในบัญชี LINE ของท่านค่ะ หากต้องการความช่วยเหลือ พิมพ์ “{STAFF_BUTTON}” ค่ะ"
 EMPTY_TEXT = (
-    f"ยังไม่พบเรื่องที่ผูกกับบัญชี LINE นี้ หากเคยยื่นเรื่องผ่านช่องทางอื่น พิมพ์ “{STAFF_BUTTON}” "
-    f"หรือพิมพ์ “{_NEW}” เพื่อแจ้งเรื่อง"
+    f"ยังไม่พบเรื่องที่ผูกกับบัญชี LINE นี้ค่ะ หากเคยยื่นเรื่องผ่านช่องทางอื่น พิมพ์ “{STAFF_BUTTON}” "
+    f"หรือพิมพ์ “{_NEW}” เพื่อแจ้งเรื่องค่ะ"
 )
-PENDING_LEAD = "รายการที่ทำค้างไว้ยังอยู่ ทำต่อได้ด้านล่าง"
+PENDING_LEAD = "รายการที่ทำค้างไว้ยังอยู่ค่ะ ทำต่อได้ด้านล่างค่ะ"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,17 +65,17 @@ class Stage:
     next_action: str
 
 
-_RECEIVED = Stage("รับเรื่องแล้ว รอดำเนินการ", "รับเรื่อง", "ได้รับเรื่องแล้ว กรุณารอเจ้าหน้าที่ตรวจสอบ")
+_RECEIVED = Stage("รอดำเนินการ", "รับเรื่อง", "ได้รับเรื่องแล้ว กรุณารอเจ้าหน้าที่ตรวจสอบค่ะ")
 _STAGES = {
     RequestStatus.PENDING: _RECEIVED,
     # Acknowledged by the assignee but not started: still waiting, to a citizen.
     RequestStatus.ACKNOWLEDGED: _RECEIVED,
-    RequestStatus.IN_PROGRESS: Stage("กำลังดำเนินงาน", "กำลังดำเนินงาน", "เจ้าหน้าที่กำลังดำเนินการ"),
-    RequestStatus.AWAITING_APPROVAL: Stage("รออนุมัติ", "รออนุมัติ", "อยู่ระหว่างรออนุมัติ"),
-    RequestStatus.COMPLETED: Stage("เสร็จสิ้น", "เสร็จสิ้น", "เรื่องนี้ดำเนินการเสร็จสิ้นแล้ว"),
-    RequestStatus.REJECTED: Stage("ยกเลิกหรือปฏิเสธ", None, f"หากต้องการสอบถามเพิ่มเติม พิมพ์ “{STAFF_BUTTON}”"),
+    RequestStatus.IN_PROGRESS: Stage("กำลังดำเนินงาน", "กำลังดำเนินงาน", "เจ้าหน้าที่กำลังดำเนินการค่ะ"),
+    RequestStatus.AWAITING_APPROVAL: Stage("รออนุมัติ", "รออนุมัติ", "อยู่ระหว่างรออนุมัติค่ะ"),
+    RequestStatus.COMPLETED: Stage("เสร็จสิ้น", "เสร็จสิ้น", "เรื่องนี้ดำเนินการเสร็จสิ้นแล้วค่ะ"),
+    RequestStatus.REJECTED: Stage("ยกเลิก/ปฏิเสธ", None, f"หากต้องการสอบถามเพิ่มเติม พิมพ์ “{STAFF_BUTTON}” ค่ะ"),
 }
-_UNKNOWN = Stage("ตรวจสอบสถานะอีกครั้ง", None, f"กรุณาลองใหม่ภายหลัง หรือพิมพ์ “{STAFF_BUTTON}”")
+_UNKNOWN = Stage("ตรวจสอบสถานะอีกครั้ง", None, f"กรุณาลองใหม่ภายหลัง หรือพิมพ์ “{STAFF_BUTTON}” ค่ะ")
 
 
 def _strip(status: RequestStatus | None) -> list[str]:
@@ -111,9 +111,9 @@ async def _menu(db: AsyncSession) -> IntakeReply:
         labels.append((FAQ_BUTTON, FAQ_BUTTON))
     labels.append((STAFF_BUTTON, STAFF_BUTTON))
     card = build_service_card(
-        "บริการ", "เลือกบริการที่ต้องการ", actions=[(message_action(label, text), "secondary") for label, text in labels]
+        "บริการ", "เลือกบริการที่ต้องการค่ะ", actions=[(message_action(label, text), "secondary") for label, text in labels]
     )
-    text = "\n".join(["บริการ พิมพ์ชื่อบริการที่ต้องการ", *(f"• {label}" for label, _ in labels)])
+    text = "\n".join(["บริการ พิมพ์ชื่อบริการที่ต้องการค่ะ", *(f"• {label}" for label, _ in labels)])
     return IntakeReply(text, bubble=card, alt="เมนูบริการ")
 
 
@@ -138,11 +138,11 @@ async def _case_list(db: AsyncSession, owner_id: int, page: int) -> IntakeReply:
         lines.append(f"{heading}\n{detail}")
         action = postback_action(f"ดูความคืบหน้า #{request.id}", f"{POSTBACK_PREFIX}case|{request.id}")
         body.extend(build_case_row(heading, detail, action))
-    lines.append(f"พิมพ์ “ติดตาม {rows[0].id}” (เลขติดตามของเรื่อง) เพื่อดูความคืบหน้า")
+    lines.append(f"พิมพ์ “ติดตาม {rows[0].id}” (เลขติดตามของเรื่อง) เพื่อดูความคืบหน้าค่ะ")
 
     actions = []
     if len(rows) > PAGE_SIZE:
-        lines.append(f"พิมพ์ “ติดตาม หน้า {page + 1}” เพื่อดูเรื่องเก่ากว่า")
+        lines.append(f"พิมพ์ “ติดตาม หน้า {page + 1}” เพื่อดูเรื่องเก่ากว่าค่ะ")
         actions.append((postback_action("ดูเรื่องเก่ากว่า", f"{POSTBACK_PREFIX}list|{page + 1}"), "secondary"))
     if page > 1:
         actions.append((postback_action("เรื่องใหม่กว่า", f"{POSTBACK_PREFIX}list|{page - 1}"), "secondary"))
@@ -169,7 +169,7 @@ async def _case(db: AsyncSession, owner_id: int, request_id: int) -> IntakeReply
     if supplement.accepts_photos(request):
         command = f"{supplement.ADD_COMMAND} {request.id}"
         actions.append((message_action(supplement.ADD_COMMAND, command), "secondary"))
-        hints.append(f"พิมพ์ “{command}” เพื่อเพิ่มรูป")
+        hints.append(f"พิมพ์ “{command}” เพื่อเพิ่มรูปค่ะ")
     actions.append((message_action(STAFF_BUTTON), "secondary"))
     actions.append((postback_action("กลับไปรายการ", f"{POSTBACK_PREFIX}list|1"), "link"))
     card = build_service_card(
@@ -183,8 +183,9 @@ async def _case(db: AsyncSession, owner_id: int, request_id: int) -> IntakeReply
 
 async def _bookings(db: AsyncSession, owner_id: int) -> IntakeReply:
     bookings = await list_user_bookings(db, owner_id)
-    text = f"คิวนัดหมายของคุณ {len(bookings)} รายการ" if bookings else "ไม่พบคิวนัดหมายของคุณ"
-    return IntakeReply(text, bubble=build_booking_list(bookings), alt="คิวนัดหมายของคุณ")
+    text = f"คิวนัดหมายของท่าน {len(bookings)} รายการค่ะ" if bookings else "ไม่พบคิวนัดหมายของท่านค่ะ"
+    card = build_booking_list(bookings, intake_voice=True)
+    return IntakeReply(text, bubble=card, alt="คิวนัดหมายของท่าน")
 
 
 async def _with_pending(db: AsyncSession, user: User, answer: IntakeReply, *, event_id: str) -> IntakeReply:

@@ -11,11 +11,13 @@ from app.services.settings_service import SettingsService
 
 SETTING_KEY = "PDPA_CONSENT_TEXT"
 DEFAULT_TEXT = (
-    "ข้อมูลของท่านจะถูกใช้เพื่อการวิเคราะห์และดำเนินการให้ความช่วยเหลือโดยบุคลากรของรัฐ"
-    "ที่เกี่ยวข้องเท่านั้น ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล (PDPA)"
+    "ข้อมูลของท่านจะถูกนำไปใช้เพื่อการให้ความช่วยเหลือเท่านั้น "
+    "ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล (PDPA)"
 )
-DEFAULT_VERSION = "liff-pdpa-1"
-VERSION_PATTERN = r"^(liff-pdpa-1|pdpa-[0-9a-f]{12})$"
+# Every default sentence shipped, oldest first. Append, never remove: open LIFF pages still send old ones.
+BUILTIN_VERSIONS = ("liff-pdpa-1", "liff-pdpa-2")
+FIRST_VERSION, DEFAULT_VERSION = BUILTIN_VERSIONS[0], BUILTIN_VERSIONS[-1]
+VERSION_PATTERN = rf"^({'|'.join(BUILTIN_VERSIONS)}|pdpa-[0-9a-f]{{12}})$"
 MAX_LENGTH = 1000
 
 

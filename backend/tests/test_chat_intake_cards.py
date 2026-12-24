@@ -64,6 +64,15 @@ def _assert_valid_card(reply: IntakeReply) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_the_first_screen_links_the_privacy_notice(chat):  # noqa: F811
+    notice = await chat("แจ้งเรื่อง")
+
+    assert routing.PRIVACY_NOTICE_URL in notice
+    first = _assert_valid_card(notice)["footer"]["contents"][0]["action"]
+    assert first == {"type": "uri", "label": "ประกาศความเป็นส่วนตัว", "uri": routing.PRIVACY_NOTICE_URL}
+
+
+@pytest.mark.asyncio
 async def test_a_whole_draft_can_be_filled_by_tapping(chat):  # noqa: F811
     consent = await chat("แจ้งเรื่อง")
     _assert_valid_card(consent)
