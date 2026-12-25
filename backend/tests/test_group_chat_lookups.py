@@ -38,7 +38,7 @@ def _event(model, source: str, *, user_id: str | None = None, **body):
 
 
 @pytest.fixture
-def handlers(monkeypatch):
+def handlers(monkeypatch, server_switch_only):
     user = SimpleNamespace(id=7, line_user_id_hash="synthetic-hash", chat_mode=SimpleNamespace(value="BOT"))
     line = SimpleNamespace(
         get_incoming_message_by_line_message_id=AsyncMock(return_value=None),

@@ -11,6 +11,7 @@ from app.api.v1.endpoints import (
     admin_broadcast,
     admin_business_hours,
     admin_canned_responses,
+    admin_chat_intake,
     admin_consent,
     admin_credentials,
     admin_export,
@@ -68,6 +69,7 @@ api_router.include_router(admin_friends.router, prefix="/admin/friends", tags=["
 api_router.include_router(admin_integrations.router, prefix="/admin/settings", tags=["admin-settings"])
 api_router.include_router(admin_staff_alerts.router, prefix="/admin/settings", tags=["admin-settings"])
 api_router.include_router(admin_consent.router, prefix="/admin/settings", tags=["admin-settings"])
+api_router.include_router(admin_chat_intake.router, prefix="/admin/settings", tags=["admin-settings"])
 api_router.include_router(admin_broadcast.router, prefix="/admin/broadcasts", tags=["admin-broadcast"])
 api_router.include_router(admin_reports.router, prefix="/admin/reports", tags=["admin-reports"])
 api_router.include_router(admin_taxonomy.router, prefix="/admin/taxonomy", tags=["admin"])

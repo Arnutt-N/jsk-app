@@ -21,6 +21,7 @@ from app.services.message_intake import message_handler
 from app.services.outbox import new_outbox
 
 USER = SimpleNamespace(id=7, line_user_id_hash="synthetic-hash")
+pytestmark = pytest.mark.usefixtures("server_switch_only")
 
 
 def _draft(state: DraftState, version: int = 3) -> DraftSnapshot:
@@ -63,9 +64,6 @@ def test_switch_is_off_by_default():
 async def test_disabled_switch_never_touches_storage(store, monkeypatch):
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", False)
     assert await _route("แจ้งเรื่อง") is None
-    db = AsyncMock()
-    await routing.pause_intake_for_staff(db, user=USER)
-    db.execute.assert_not_awaited()
     store.load.assert_not_awaited()
 
 

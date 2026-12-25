@@ -329,7 +329,9 @@ async def test_only_a_private_message_in_staff_mode_touches_the_draft(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("enabled", "listed", "saved"), [(True, False, 2), (False, False, 0), (False, True, 2)])
-async def test_a_location_is_answered_only_while_intake_is_on_for_the_sender(monkeypatch, enabled, listed, saved):
+async def test_a_location_is_answered_only_while_intake_is_on_for_the_sender(
+    monkeypatch, server_switch_only, enabled, listed, saved
+):
     line_id = "U" + "0" * 32
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", enabled)
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_TEST_USER_IDS", line_id if listed else "")

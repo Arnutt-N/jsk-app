@@ -1,4 +1,4 @@
-"""LINE_CHAT_INTAKE_TEST_USER_IDS opens the chat intake to named accounts while the switch stays off."""
+"""Who gets the chat intake: everyone once switched on, otherwise only the listed test accounts."""
 
 from __future__ import annotations
 
@@ -7,16 +7,21 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import update
+from sqlalchemy import delete, select, update
 
 from app.core.config import Settings, settings
-from app.models.user import User
+from app.models.audit_log import AuditLog
+from app.models.system_setting import SystemSetting
+from app.models.user import User, UserRole
 from app.services.chat_intake import access, routing
 from app.services.user_identity_service import line_id_hash
 from tests.identity_helpers import make_line_user_fields
 from tests.test_chat_intake_flow import chat  # noqa: F401
 from tests.test_chat_intake_storage import draft_sessions  # noqa: F401
 from tests.test_line_tracking import line_chat  # noqa: F401
+from tests.test_pdpa_consent import api  # noqa: F401
+
+URL = "/admin/settings/chat-intake"
 
 
 def _line_id() -> str:
@@ -25,6 +30,26 @@ def _line_id() -> str:
 
 def _start_button(sent) -> str:
     return next(data for data in sent.actions().values() if data.startswith("ci|"))
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _switch_never_used(draft_sessions):  # noqa: F811
+    sessions, _ = draft_sessions
+
+    async def wipe() -> None:
+        async with sessions() as db:
+            await db.execute(delete(SystemSetting).where(SystemSetting.key == access.SWITCH_KEY))
+            await db.commit()
+
+    await wipe()
+    yield
+    await wipe()
+
+
+@pytest_asyncio.fixture
+async def db(draft_sessions):  # noqa: F811
+    async with draft_sessions[0]() as session:
+        yield session
 
 
 @pytest.fixture
@@ -53,28 +78,53 @@ def test_no_account_is_listed_by_default():
     assert Settings.model_fields["LINE_CHAT_INTAKE_TEST_USER_IDS"].default == ""
 
 
-def test_only_listed_accounts_are_answered_while_the_switch_is_off(switched_off):
+@pytest.mark.asyncio
+async def test_only_listed_accounts_are_answered_while_the_switch_is_off(switched_off, db):
     tester, second, citizen = _line_id(), _line_id(), _line_id()
     switched_off(f" {tester} ,\n{second},")
 
-    assert access.intake_open_for(line_id_hash(tester))
-    assert access.intake_open_for(line_id_hash(second))
-    assert not access.intake_open_for(line_id_hash(citizen))
-    assert not access.intake_open_for(None)
+    assert await access.intake_open_for(db, line_id_hash(tester))
+    assert await access.intake_open_for(db, line_id_hash(second))
+    assert not await access.intake_open_for(db, line_id_hash(citizen))
+    assert not await access.intake_open_for(db, None)
 
 
-def test_the_switch_opens_it_to_everyone(monkeypatch):
+@pytest.mark.asyncio
+async def test_the_server_setting_opens_it_to_everyone(db, monkeypatch):
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", True)
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_TEST_USER_IDS", _line_id())
 
-    assert access.intake_open_for(line_id_hash(_line_id()))
+    assert await access.intake_open_for(db, line_id_hash(_line_id()))
 
 
-def test_the_startup_log_counts_accounts_without_naming_them(switched_off, caplog):
+@pytest.mark.asyncio
+async def test_the_admin_switch_wins_over_the_server_setting(db, monkeypatch):
+    citizen = line_id_hash(_line_id())
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", False)
+    await access.save_switch(db, True)
+    assert await access.intake_open_for(db, citizen)
+
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", True)
+    await access.save_switch(db, False)
+    assert not await access.intake_open_for(db, citizen)
+
+
+@pytest.mark.asyncio
+async def test_the_startup_log_follows_the_admin_switch(db, switched_off, caplog):
+    switched_off("")
+    await access.save_switch(db, True)
+
+    await access.log_intake_access(db)
+
+    assert "open to everyone" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_startup_log_counts_accounts_without_naming_them(db, switched_off, caplog):
     tester = _line_id()
     switched_off(f"{tester},U123")
 
-    access.log_intake_access()
+    await access.log_intake_access(db)
 
     assert {record.levelno for record in caplog.records} == {logging.WARNING}  # lower is dropped in production
     assert "1 test account" in caplog.text
@@ -95,14 +145,65 @@ async def test_a_test_account_gets_the_new_chat_while_the_switch_is_off(sender, 
 
 
 @pytest.mark.asyncio
-async def test_staff_taking_over_pauses_a_test_accounts_draft(sender, switched_off):
+async def test_staff_taking_over_pauses_a_draft_even_after_the_intake_is_closed(sender, switched_off):
     switched_off(sender.line_user_id)
     notice = await sender.send("แจ้งเรื่อง")
     await sender.tap(_start_button(notice))
     assert (await sender.say.row()).state == "collecting"
+    switched_off("")
 
     async with sender.say.sessions() as db:
         await routing.pause_intake_for_staff(db, user=await db.get(User, sender.say.owner_id))
         await db.commit()
 
     assert (await sender.say.row()).state == "paused"
+
+
+@pytest.mark.asyncio
+async def test_flipping_the_admin_switch_changes_what_a_citizen_gets(api, sender, switched_off):  # noqa: F811
+    switched_off("")
+    assert (await sender.send("เมนู")).nothing
+
+    assert (await api.put(URL, json={"enabled": True})).json() == {"enabled": True, "test_accounts": 0}
+    assert (await sender.send("เมนู")).cards
+
+    assert (await api.put(URL, json={"enabled": False})).json() == {"enabled": False, "test_accounts": 0}
+    assert (await sender.send("เมนู")).nothing
+
+
+@pytest.mark.asyncio
+async def test_the_page_shows_the_server_setting_until_the_switch_is_used(api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", True)
+    monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_TEST_USER_IDS", f"{_line_id()},{_line_id()},junk")
+
+    assert (await api.get(URL)).json() == {"enabled": True, "test_accounts": 2}
+
+
+@pytest.mark.asyncio
+async def test_each_flip_is_audited(api, chat, switched_off):  # noqa: F811
+    switched_off("")
+
+    await api.put(URL, json={"enabled": True})
+
+    async with chat.sessions() as session:
+        [audit] = (await session.execute(select(AuditLog).where(AuditLog.admin_id == chat.owner_id))).scalars().all()
+    assert audit.action == "update_line_chat_intake"
+    assert audit.details == {"old_enabled": False, "new_enabled": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", [UserRole.AGENT, UserRole.VIEWER])
+async def test_only_settings_editors_may_flip_the_switch(api, role):  # noqa: F811
+    api.actor.role = role
+
+    assert (await api.put(URL, json={"enabled": True})).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_the_generic_settings_endpoint_cannot_flip_it(api, db, switched_off):  # noqa: F811
+    switched_off("")
+
+    response = await api.post("/admin/settings", json={"key": access.SWITCH_KEY, "value": "true"})
+
+    assert response.status_code == 400
+    assert not await access.is_switched_on(db)
