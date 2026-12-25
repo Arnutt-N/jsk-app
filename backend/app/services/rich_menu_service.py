@@ -16,10 +16,13 @@ from app.models.user import User
 from app.models.user_rich_menu_link import UserRichMenuLink
 from app.services.settings_service import SettingsService
 from app.services.user_identity_service import child_column, decrypt_user_line_id
+from app.utils.url_utils import get_base_url
 
 logger = logging.getLogger(__name__)
 
 INSIGHT_CACHE_TTL = 1800
+# Someone is waiting for a chat reply, and it is still complete without the picture.
+CHAT_REPLY_TIMEOUT = httpx.Timeout(3.0)
 
 # LINE caps rich-menu image content at 1 MB — POST api-data.line.me/v2/bot/
 # richmenu/{id}/content answers 413 above it. This is the Messaging API's
@@ -132,6 +135,37 @@ class RichMenuService:
         )
 
     @staticmethod
+    async def current_image_url(db: AsyncSession, user_id: int) -> Optional[str]:
+        """Public picture of the menu this user sees: their own link, else LINE's default.
+
+        LINE is asked because several local rows can be PUBLISHED at once. None when there is
+        no such menu or picture, no https address, or LINE does not answer.
+        """
+        base = get_base_url()
+        if not base.startswith("https://"):
+            return None
+        linked = select(UserRichMenuLink.rich_menu_id).where(UserRichMenuLink.user_id == user_id)
+        menu_id = (await db.execute(linked)).scalar_one_or_none()
+        if menu_id is not None:
+            shown = RichMenu.id == menu_id
+        else:
+            try:
+                default = await RichMenuService.get_default_on_line(db, CHAT_REPLY_TIMEOUT)
+            except (httpx.HTTPError, RuntimeError) as exc:
+                logger.warning("Could not read the default rich menu from LINE: %s", type(exc).__name__)
+                return None
+            if not default or not default.get("richMenuId"):
+                return None
+            shown = RichMenu.line_rich_menu_id == default["richMenuId"]
+        picture = (
+            select(MediaFile.id)
+            .join(RichMenu, RichMenu.image_media_id == MediaFile.id)
+            .where(shown, MediaFile.is_public.is_(True))
+        )
+        media_id = (await db.execute(picture)).scalar_one_or_none()
+        return f"{base}/api/v1/media/{media_id}" if media_id else None
+
+    @staticmethod
     async def get_current_links_for_users(
         db: AsyncSession, user_ids: List[int]
     ) -> Dict[int, Dict[str, Any]]:
@@ -227,12 +261,14 @@ class RichMenuService:
             return response.json()
 
     @staticmethod
-    async def get_default_on_line(db: AsyncSession) -> Optional[Dict[str, Any]]:
+    async def get_default_on_line(
+        db: AsyncSession, timeout: httpx.Timeout = DEFAULT_TIMEOUT
+    ) -> Optional[Dict[str, Any]]:
         """The current default rich menu on LINE ({"richMenuId": ...}), or None
         when no default is set (404). Used by the display scheduler so an
         expiring menu only cancels a default that still belongs to it."""
         headers = await RichMenuService.get_client_headers(db)
-        async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.get(
                 f"{RichMenuService.API_BASE}/user/all/richmenu",
                 headers=headers

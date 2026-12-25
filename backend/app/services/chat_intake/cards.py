@@ -14,6 +14,7 @@ from linebot.v3.messaging import (
     CameraRollAction,
     FlexContainer,
     FlexMessage,
+    ImageMessage,
     MessageAction,
     PostbackAction,
     QuickReply,
@@ -72,6 +73,8 @@ class IntakeReply(str):
     bubble: dict | None = None
     quick: tuple[QuickReplyItem, ...] = ()
     lead: str = ""
+    # https picture sent above the card.
+    image_url: str | None = None
     # Replies sent together on one token, in place of this one's own card.
     parts: tuple[IntakeReply, ...] = ()
     # Run once the caller's transaction has committed.
@@ -85,11 +88,12 @@ class IntakeReply(str):
         alt: str = "",
         quick: Sequence[QuickReplyItem] = (),
         lead: str = "",
+        image_url: str | None = None,
         after_commit: Callable[[], Awaitable[None]] | None = None,
     ) -> "IntakeReply":
         reply = super().__new__(cls, f"{lead}\n\n{text}" if lead else text)
         reply.bubble, reply.alt, reply.quick, reply.lead = bubble, alt, tuple(quick), lead
-        reply.after_commit = after_commit
+        reply.image_url, reply.after_commit = image_url, after_commit
         return reply
 
     def messages(self) -> list:
@@ -101,13 +105,18 @@ class IntakeReply(str):
         card = FlexMessage(
             altText=self.alt, contents=FlexContainer.from_dict(self.bubble), quickReply=quick
         )
-        return [TextMessage(text=self.lead), card] if self.lead else [card]
+        above: list = [TextMessage(text=self.lead)] if self.lead else []
+        if self.image_url:
+            above.append(ImageMessage(originalContentUrl=self.image_url, previewImageUrl=self.image_url))
+        return [*above, card]
 
 
 def with_lead(lead: str, reply: str) -> IntakeReply:
     if not isinstance(reply, IntakeReply):
         return IntakeReply(reply, lead=lead)
-    return IntakeReply(str(reply), bubble=reply.bubble, alt=reply.alt, quick=reply.quick, lead=lead)
+    return IntakeReply(
+        str(reply), bubble=reply.bubble, alt=reply.alt, quick=reply.quick, lead=lead, image_url=reply.image_url
+    )
 
 
 def joined(*replies: IntakeReply) -> IntakeReply:
