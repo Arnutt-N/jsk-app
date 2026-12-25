@@ -37,6 +37,7 @@ from app.services.flex_messages import (
     postback_action,
 )
 from app.services.message_intake.intent_matching import is_exact_keyword
+from app.services.rich_menu_service import RichMenuService
 from app.services.user_identity_service import line_id_hash
 
 POSTBACK_PREFIX = "svc|"
@@ -102,7 +103,7 @@ def _topic(request: ServiceRequest) -> str:
     return request.topic_category or request.category or "ไม่ระบุหมวดหมู่"
 
 
-async def _menu(db: AsyncSession) -> IntakeReply:
+async def _menu(db: AsyncSession, owner_id: int) -> IntakeReply:
     labels = [("แจ้งเรื่อง", "แจ้งเรื่อง"), (_TRACK, _TRACK)]
     booking = await booking_settings.load_booking_config(db)
     if booking.enabled and booking.service_types:
@@ -115,7 +116,8 @@ async def _menu(db: AsyncSession) -> IntakeReply:
         "บริการ", "เลือกบริการที่ต้องการค่ะ", actions=[(message_action(label, text), "secondary") for label, text in labels]
     )
     text = "\n".join(["บริการ พิมพ์ชื่อบริการที่ต้องการค่ะ", *(f"• {label}" for label, _ in labels)])
-    return IntakeReply(text, bubble=card, alt="เมนูบริการ")
+    picture = await RichMenuService.current_image_url(db, owner_id)
+    return IntakeReply(text, bubble=card, alt="เมนูบริการ", image_url=picture)
 
 
 async def _case_list(db: AsyncSession, owner_id: int, page: int) -> IntakeReply:
@@ -209,7 +211,7 @@ async def route_service_text(
         return None
     command = " ".join(text.split())
     if command in _MENU_COMMANDS:
-        answer = await _menu(db)
+        answer = await _menu(db, user.id)
     elif command in _LIST_COMMANDS:
         answer = await _case_list(db, user.id, 1)
     elif page := _PAGE_COMMAND.fullmatch(command):
