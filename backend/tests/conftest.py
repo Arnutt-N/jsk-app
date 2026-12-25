@@ -133,6 +133,17 @@ def _flush_redis_rate_limit_keys() -> None:
         pass
 
 
+@pytest.fixture
+def server_switch_only(monkeypatch):
+    """For fake databases: nobody has used the admin switch, so the server setting decides."""
+    from app.core.config import settings
+
+    async def server_setting(db) -> bool:
+        return settings.LINE_CHAT_INTAKE_ENABLED
+
+    monkeypatch.setattr("app.services.chat_intake.access.is_switched_on", server_setting)
+
+
 @pytest.fixture(autouse=True)
 def _reset_http_rate_limits():
     """Clear HTTP rate-limit buckets between tests (in-process + Redis).

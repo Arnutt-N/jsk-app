@@ -356,8 +356,10 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             box.append(reply(_reply_all))
 
     else:
+        # Only a location needs the switch. Reading it flushes, and locks, the user row during a media download.
+        is_location = getattr(event.message, "type", None) == "location"
         message_type, content, payload = await extract_non_text_message(
-            event.message, db, intake_open=intake_open_for(user.line_user_id_hash)
+            event.message, db, intake_open=is_location and await intake_open_for(db, user.line_user_id_hash)
         )
         if not message_type:
             logger.info("Unsupported non-text message type: %s", getattr(event.message, "type", "unknown"))

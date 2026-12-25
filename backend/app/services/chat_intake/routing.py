@@ -153,8 +153,8 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _is_routable(user: User, event_id: str | None) -> bool:
-    return bool(event_id and user.line_user_id_hash and intake_open_for(user.line_user_id_hash))
+async def _is_routable(db: AsyncSession, user: User, event_id: str | None) -> bool:
+    return bool(event_id) and await intake_open_for(db, user.line_user_id_hash)
 
 
 async def route_intake_text(
@@ -173,7 +173,7 @@ async def route_intake_text(
     without a reply (redelivery or lost race), otherwise the reply.
     ``reserved``, ``handoff_keywords`` and ``is_command`` stay with their own handlers.
     """
-    if not _is_routable(user, event_id):
+    if not await _is_routable(db, user, event_id):
         return None
     now = _utcnow()
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
@@ -226,7 +226,7 @@ async def route_intake_postback(
     db: AsyncSession, *, user: User, data: str, event_id: str | None
 ) -> tuple[str, str] | None:
     """Handle one button tap. Returns (what the citizen chose, reply), or None to ignore."""
-    if not _is_routable(user, event_id) or (user.chat_mode and user.chat_mode.value == "HUMAN"):
+    if (user.chat_mode and user.chat_mode.value == "HUMAN") or not await _is_routable(db, user, event_id):
         return None
     parts = data.removeprefix(POSTBACK_PREFIX).split("|", 3)
     if len(parts) != 4:
@@ -297,7 +297,7 @@ async def route_intake_media(
     skipped: str | None = None,
 ) -> str | None:
     """Handle a non-text message. None means intake has nothing to say about it."""
-    if not _is_routable(user, event_id) or (user.chat_mode and user.chat_mode.value == "HUMAN"):
+    if (user.chat_mode and user.chat_mode.value == "HUMAN") or not await _is_routable(db, user, event_id):
         return None
     now = _utcnow()
     draft = await load_draft(db, owner_id=user.id, channel=_CHANNEL, now=now)
@@ -830,6 +830,9 @@ async def _answer(
 
 
 async def pause_intake_for_staff(db: AsyncSession, *, user: User) -> None:
-    """Park an open draft when staff take over the chat. Caller owns commit."""
-    if intake_open_for(user.line_user_id_hash):
+    """Park an open draft when staff take over the chat. Caller owns commit.
+
+    Also while the intake is closed: a draft left open would take the citizen's text once reopened.
+    """
+    if user.line_user_id_hash:
         await pause_open_draft(db, owner_id=user.id, channel=_CHANNEL, now=_utcnow())

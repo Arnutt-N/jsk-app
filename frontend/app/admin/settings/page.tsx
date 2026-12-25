@@ -19,6 +19,7 @@ import {
     Clock,
     BellRing,
     FileCheck,
+    MessageSquarePlus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { logger } from '@/lib/logger';
@@ -254,6 +255,28 @@ export default function SettingsOverviewPage() {
                                                 <CardTitle>ข้อความยินยอม PDPA</CardTitle>
                                                 <CardDescription>
                                                     แก้ข้อความที่ประชาชนเห็นก่อนส่งเรื่อง
+                                                </CardDescription>
+                                            </div>
+                                        </div>
+                                        <ChevronRight className="w-5 h-5 text-text-tertiary" />
+                                    </div>
+                                </CardHeader>
+                            </Card>
+                        </Link>
+                    </StaggerItem>
+                    <StaggerItem>
+                        <Link href="/admin/settings/chat-intake">
+                            <Card hover="border" className="h-full">
+                                <CardHeader>
+                                    <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-3">
+                                            <div className="w-10 h-10 rounded-xl bg-brand-50 dark:bg-brand-900/30 flex items-center justify-center">
+                                                <MessageSquarePlus className="w-5 h-5 text-brand-500" />
+                                            </div>
+                                            <div>
+                                                <CardTitle>แชทแจ้งเรื่อง</CardTitle>
+                                                <CardDescription>
+                                                    เปิดหรือปิดการแจ้งเรื่องในแชท LINE
                                                 </CardDescription>
                                             </div>
                                         </div>

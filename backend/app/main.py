@@ -79,6 +79,17 @@ async def _initialize_canned_responses() -> None:
         logger.warning("Could not seed default canned responses at startup: %s", exc)
 
 
+async def _log_intake_access() -> None:
+    """Non-critical: a startup notice must never block startup."""
+    from app.db.session import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await log_intake_access(db)
+    except Exception as exc:  # noqa: BLE001 -- intentional graceful degrade
+        logger.warning("Could not read the LINE chat intake switch at startup: %s", exc)
+
+
 async def _initialize_permission_policy() -> None:
     """Warm the permission_settings cache on startup.
 
@@ -146,7 +157,7 @@ async def lifespan(_: FastAPI):
     await start_rich_menu_display_scheduler()
     await start_webhook_recovery()
     logger.info("Background tasks started.")
-    log_intake_access()
+    await _log_intake_access()
 
     try:
         yield

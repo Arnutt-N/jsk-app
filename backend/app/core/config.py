@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     DISCORD_WEBHOOK_URL: str = ""
 
     # LINE chat intake (default off: traffic follows the original handler)
-    LINE_CHAT_INTAKE_ENABLED: bool = False
+    LINE_CHAT_INTAKE_ENABLED: bool = False  # default until the admin settings switch is used
     # Comma-separated LINE user IDs that get the intake while the switch above is off.
     LINE_CHAT_INTAKE_TEST_USER_IDS: str = ""
     

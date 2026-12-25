@@ -195,17 +195,17 @@ async def _with_pending(db: AsyncSession, user: User, answer: IntakeReply, *, ev
     return answer if pending is None else joined(answer, pending)
 
 
-def _is_open_to(user: User, event_id: str | None) -> bool:
+async def _is_open_to(db: AsyncSession, user: User, event_id: str | None) -> bool:
     """Staff own the chat in HUMAN mode."""
     human = user.chat_mode is not None and user.chat_mode.value == "HUMAN"
-    return bool(event_id and not human and intake_open_for(user.line_user_id_hash))
+    return bool(event_id and not human) and await intake_open_for(db, user.line_user_id_hash)
 
 
 async def route_service_text(
     db: AsyncSession, *, user: User, text: str, event_id: str | None, booking_commands: frozenset[str]
 ) -> IntakeReply | None:
     """One 1:1 text. None means it is not a service command. Caller owns commit."""
-    if not _is_open_to(user, event_id):
+    if not await _is_open_to(db, user, event_id):
         return None
     command = " ".join(text.split())
     if command in _MENU_COMMANDS:
@@ -223,18 +223,18 @@ async def route_service_text(
     return await _with_pending(db, user, answer, event_id=event_id)
 
 
-def handles_postback(data: str, line_user_id: str | None) -> bool:
+async def handles_postback(db: AsyncSession, data: str, line_user_id: str | None) -> bool:
     """Senders the intake is closed to keep the original handlers, old status button included."""
     if not (data.startswith(POSTBACK_PREFIX) or data == _OLD_TRACK_DATA):
         return False
-    return intake_open_for(line_id_hash(line_user_id) if line_user_id else None)
+    return await intake_open_for(db, line_id_hash(line_user_id) if line_user_id else None)
 
 
 async def route_service_postback(
     db: AsyncSession, *, user: User, data: str, event_id: str | None
 ) -> tuple[str, IntakeReply] | None:
     """One button tap in a 1:1 chat. Returns (what was chosen, reply), or None to ignore."""
-    if not _is_open_to(user, event_id):
+    if not await _is_open_to(db, user, event_id):
         return None
     kind, _, arg = ("list|1" if data == _OLD_TRACK_DATA else data.removeprefix(POSTBACK_PREFIX)).partition("|")
     if not _NUMBER.fullmatch(arg):

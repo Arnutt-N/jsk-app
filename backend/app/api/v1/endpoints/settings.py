@@ -29,6 +29,7 @@ from app.models.system_setting import SystemSetting
 from app.models.user import User, UserRole
 from app.schemas.rich_menu import SystemSettingBase, SystemSettingResponse
 from app.services import consent_text
+from app.services.chat_intake import access
 from app.services.settings_service import SECRET_DENY_LIST, SettingsService
 
 router = APIRouter()
@@ -352,14 +353,21 @@ def _is_secret_setting_key(key: str) -> bool:
     return key not in _NON_SECRET_SETTING_KEYS
 
 
+# Keys that only their own page may write, with the message that says where to go.
+_KEYS_WITH_OWN_PAGE = {
+    consent_text.SETTING_KEY: "แก้ข้อความยินยอมได้ที่หน้าข้อความยินยอม PDPA เท่านั้น",
+    access.SWITCH_KEY: "เปิดปิดแชทแจ้งเรื่องได้ที่หน้าแชทแจ้งเรื่องเท่านั้น",
+}
+
+
 @router.post("", response_model=SystemSettingResponse)
 async def update_setting(
     setting_data: SystemSettingBase,
     db: AsyncSession = Depends(get_db),
     current_admin: User = Depends(require_permission(KEY_EDIT_SYSTEM_SETTINGS))
 ):
-    if setting_data.key == consent_text.SETTING_KEY:
-        raise HTTPException(status_code=400, detail="แก้ข้อความยินยอมได้ที่หน้าข้อความยินยอม PDPA เท่านั้น")
+    if detail := _KEYS_WITH_OWN_PAGE.get(setting_data.key):
+        raise HTTPException(status_code=400, detail=detail)
     try:
         setting = await SettingsService.set_setting(
             db,
