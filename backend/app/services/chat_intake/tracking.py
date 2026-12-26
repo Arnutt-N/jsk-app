@@ -49,6 +49,8 @@ _LIST_COMMANDS = frozenset({"ติดตาม", "สถานะ", "ติด�
 _PAGE_COMMAND = re.compile(r"(?:ติดตาม|สถานะ) ?หน้า ?([1-9][0-9]{0,2})")
 _CASE_COMMAND = re.compile(r"(?:ติดตามเรื่อง|ติดตามงาน|ติดตาม) ?#?([0-9]{1,9})")
 _NUMBER = re.compile(r"[1-9][0-9]{0,8}")
+COMMANDS = _MENU_COMMANDS | _LIST_COMMANDS
+NUMBERED_COMMANDS = (_PAGE_COMMAND, _CASE_COMMAND)
 
 _TRACK = "ติดตามเรื่อง"
 _NEW = "แจ้งเรื่องใหม่"
