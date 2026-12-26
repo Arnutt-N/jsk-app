@@ -1,12 +1,14 @@
 "use client"
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import CalendarPickerTH from '@/components/ui/CalendarPickerTH'
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Plus, Save, X } from 'lucide-react'
+import { useTaxonomy } from '@/hooks/useTaxonomy'
 import { isoToYMD } from '@/lib/utils'
 import { logger } from '@/lib/logger'
 import {
@@ -29,7 +31,7 @@ export default function BookingSettingsPage() {
   const [saved, setSaved] = useState(false)
   const [quota, setQuota] = useState<LineQuota | null>(null)
 
-  const [newService, setNewService] = useState('')
+  const taxonomy = useTaxonomy()
   const [newBlackout, setNewBlackout] = useState('')
 
   useEffect(() => {
@@ -61,11 +63,10 @@ export default function BookingSettingsPage() {
     setSaved(false)
   }
 
-  const addService = () => {
-    const name = newService.trim()
-    if (!settings || !name || settings.service_types.includes(name)) return
-    update('service_types', [...settings.service_types, name])
-    setNewService('')
+  const toggleService = (name: string, open: boolean) => {
+    if (!settings) return
+    const others = settings.service_types.filter((service) => service !== name)
+    update('service_types', open ? [...others, name] : others)
   }
 
   const addBlackout = () => {
@@ -268,49 +269,39 @@ export default function BookingSettingsPage() {
 
       {/* Services */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
-        <h2 className="mb-3 font-medium text-slate-900 dark:text-slate-100">บริการที่เปิดให้จอง</h2>
+        <h2 className="mb-3 font-medium text-slate-900 dark:text-slate-100">เรื่องที่เปิดให้จอง</h2>
         <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
-          รายชื่อนี้คือต้นทางของช่องเลือกบริการในหน้า LIFF — หมวดหมู่กลาง (taxonomy) มีหน้าที่จัดกลุ่มเท่านั้น
+          ใช้ประเภทเรื่องชุดเดียวกับแบบฟอร์มยื่นคำขอ เพิ่มหรือแก้ชื่อได้ที่{' '}
+          <Link href="/admin/taxonomy" className="font-medium text-brand-text underline dark:text-brand-300">
+            หมวดหมู่กลาง
+          </Link>{' '}
+          เรื่องที่เพิ่มใหม่เปิดให้จองทันทีจนกว่าจะเอาเครื่องหมายออกที่นี่ แต่ละเรื่องนับที่นั่งแยกกัน
         </p>
-        <ul className="mb-3 space-y-2">
-          {settings.service_types.map((service) => (
-            <li
-              key={service}
-              className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm dark:bg-slate-800"
-            >
-              <span>{service}</span>
-              <button
-                type="button"
-                aria-label={`ลบบริการ ${service}`}
-                onClick={() =>
-                  update('service_types', settings.service_types.filter((s) => s !== service))
-                }
-                className="text-slate-400 hover:text-rose-600"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
+        <ul className="space-y-1">
+          {Object.keys(taxonomy).map((name) => (
+            <li key={name}>
+              <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg px-3 py-2 text-sm hover:bg-slate-50 dark:hover:bg-slate-800">
+                <span>{name}</span>
+                <input
+                  type="checkbox"
+                  checked={settings.service_types.includes(name)}
+                  onChange={(e) => toggleService(name, e.target.checked)}
+                  className="h-5 w-5 accent-emerald-600"
+                />
+              </label>
             </li>
           ))}
-          {settings.service_types.length === 0 && (
-            <li className="text-sm text-slate-400">ยังไม่มีบริการ — เพิ่มอย่างน้อย 1 รายการก่อนเปิดใช้งาน</li>
-          )}
-          {settings.service_types.length === 1 && (
-            <li className="text-sm text-amber-600 dark:text-amber-400">มีเพียง 1 รายการ — ชาวบ้านจะเห็นตัวเลือกเดียวในหน้า LIFF</li>
-          )}
         </ul>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={newService}
-            onChange={(e) => setNewService(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), addService())}
-            placeholder="เช่น ปรึกษากฎหมาย"
-            className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-          />
-          <Button variant="secondary" onClick={addService} aria-label="เพิ่มบริการ">
-            <Plus className="h-4 w-4" aria-hidden="true" />
-          </Button>
-        </div>
+        {settings.service_types.length === 0 && (
+          <p className="mt-2 px-3 text-sm text-amber-600 dark:text-amber-400">
+            ยังไม่ได้เปิดเรื่องใด ประชาชนจะจองคิวไม่ได้
+          </p>
+        )}
+        {settings.service_types.length === 1 && (
+          <p className="mt-2 px-3 text-sm text-amber-600 dark:text-amber-400">
+            เปิดไว้เรื่องเดียว ประชาชนจะเห็นตัวเลือกเดียวในหน้าจองคิว
+          </p>
+        )}
       </section>
 
       {/* Slots */}

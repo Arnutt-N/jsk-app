@@ -48,7 +48,7 @@ def _fresh_engine():
 def _settings_payload(**overrides) -> dict:
     payload = {
         "enabled": True,
-        "service_types": ["ปรึกษากฎหมาย"],
+        "service_types": ["ให้คำปรึกษากฎหมาย"],
         "slot_minutes": 30,
         "slot_capacity": 3,
         "advance_days": 14,
@@ -70,7 +70,7 @@ def _settings_payload(**overrides) -> dict:
 def _full_config(**overrides) -> BookingConfig:
     defaults = dict(
         enabled=True,
-        service_types=("ปรึกษากฎหมาย",),
+        service_types=("ให้คำปรึกษากฎหมาย",),
         slot_minutes=30,
         slot_capacity=3,
         advance_days=14,
@@ -110,7 +110,7 @@ async def _seed_booking_fixture(Session, *, email="citizen@example.com", with_ad
             await session.flush()
         booking = Booking(
             user_id=citizen.id,
-            service_type="ปรึกษากฎหมาย",
+            service_type="ให้คำปรึกษากฎหมาย",
             booking_date=target,
             booking_time=time(10, 0),
             contact_name="สมชาย ใจดี",
@@ -277,7 +277,7 @@ async def test_06_precommit_barrier_omitted_toggles_and_redis_cluster_invalidati
         async with Session() as w_db:
             omitted_payload = BookingSettingsIn(
                 enabled=False,
-                service_types=["ปรึกษากฎหมาย"],
+                service_types=["ให้คำปรึกษากฎหมาย"],
                 slot_minutes=30,
                 slot_capacity=3,
                 advance_days=14,

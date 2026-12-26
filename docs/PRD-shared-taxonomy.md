@@ -23,3 +23,10 @@ PATCH on public route, envelope wire format, FK from service_request, drag-DND o
 ## Acceptance
 - Migration applies cleanly on fresh + existing DB; downgrade drops both tables.
 - Admin UI round-trips rename/reorder/deactivate; LIFF fallback chain intact.
+
+## Booking follow-up (user request 2026-12-26)
+Booking still kept its own free-text service list and only grouped it under the shared categories, so the two LIFF pages offered different topics. Booking now reads the shared list:
+- What can be booked = active shared categories minus the ones staff close at /admin/settings/booking. Only the closed names are stored (`booking_closed_service_types`), so a category added at /admin/taxonomy is bookable at once. The old `booking_service_types` row is no longer read.
+- `bookings.service_type` holds the category, and seats are still counted per category. `bookings.service_topic` holds the detail and does not affect seats.
+- Seats and closed categories are matched by name. Renaming a category therefore renames upcoming bookings and the closed list in the same commit. Past bookings keep the old name, as in item 4.
+- Frontend forms share `components/forms/TopicFields.tsx`. Request forms and staff pages read the list with `hooks/useTaxonomy.ts`; LIFF booking gets the open types with their details from `/liff/bookings/options` (`service_topics`). The staff edit form at /admin/requests/[id] still uses its own `CATEGORIES` list.

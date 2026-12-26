@@ -53,6 +53,8 @@ export interface AvailabilityRange {
 export interface Booking {
   id: number
   service_type: string
+  /** Detail under the type; empty on bookings made before it was asked. */
+  service_topic?: string | null
   booking_date: string
   booking_time: string
   queue_number: string | null
@@ -378,6 +380,7 @@ export async function submitBooking(
   idToken: string,
   payload: {
     service_type: string
+    service_topic?: string | null
     booking_date: string
     booking_time: string
     contact_name?: string | null
@@ -391,7 +394,7 @@ export async function submitBooking(
     headers: liffHeaders(idToken),
     body: JSON.stringify(payload),
   })
-  if (!res.ok) throw new Error(await readError(res, 'จองคิวไม่สำเร็จ'))
+  if (!res.ok) throw new BookingApiError(await readError(res, 'จองคิวไม่สำเร็จ'), res.status)
   return res.json()
 }
 
@@ -510,6 +513,7 @@ export async function resendBookingReminder(
 
 export async function createWalkinBooking(payload: {
   service_type: string
+  service_topic?: string | null
   booking_date: string
   booking_time: string
   contact_name?: string | null

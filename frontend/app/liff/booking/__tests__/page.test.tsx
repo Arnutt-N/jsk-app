@@ -18,11 +18,12 @@ function renderPage() {
   )
 }
 
+const typeSelect = () => screen.findByRole('combobox', { name: 'เรื่องที่ขอรับความช่วยเหลือ' })
+const detailSelect = () => screen.findByRole('combobox', { name: 'รายละเอียดเรื่อง' })
+
 async function chooseService() {
-  await userEvent.selectOptions(
-    await screen.findByRole('combobox', { name: 'เลือกบริการ' }),
-    'ปรึกษากฎหมาย',
-  )
+  await userEvent.selectOptions(await typeSelect(), 'ปรึกษากฎหมาย')
+  await userEvent.selectOptions(await detailSelect(), 'แพ่ง')
 }
 
 async function goNext() {
@@ -103,6 +104,8 @@ function stubFetch(
     /** Make the range request fail with this status (fail-open scenarios). */
     rangeStatus?: number
     submitStatus?: number
+    /** The open types with their details, asked on every /options request. */
+    serviceTopics?: () => Record<string, string[]>
   } = {},
 ) {
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -110,8 +113,10 @@ function stubFetch(
     if (u.includes('/options')) {
       if (overrides.optionsStatus)
         return jsonResponse({ detail: 'options failed' }, overrides.optionsStatus)
+      const topics = overrides.serviceTopics?.() ?? { 'ปรึกษากฎหมาย': ['แพ่ง', 'อาญา'] }
       return jsonResponse({
-        service_types: ['ปรึกษากฎหมาย'],
+        service_types: Object.keys(topics),
+        service_topics: topics,
         advance_days: overrides.advanceDays ?? 14,
         blackout_dates: overrides.blackouts ?? [],
         ...(overrides.maxRangeDays !== undefined && {
@@ -406,7 +411,7 @@ describe('shared form chrome', () => {
 
   it('keeps the helper sentence under the header bar', async () => {
     renderPage()
-    await screen.findByRole('combobox', { name: 'เลือกบริการ' })
+    await typeSelect()
 
     expect(screen.getByText('เลือกบริการ วันที่ และช่วงเวลาที่สะดวก')).toBeInTheDocument()
   })
@@ -436,8 +441,7 @@ describe('design-system consistency', () => {
     renderPage()
     await chooseService()
 
-    const select = await screen.findByRole('combobox', { name: 'เลือกบริการ' })
-    expect(select).toHaveValue('ปรึกษากฎหมาย')
+    expect(await typeSelect()).toHaveValue('ปรึกษากฎหมาย')
     await goNext()
 
     const today = screen.getByRole('button', { name: /วันนี้/ })
@@ -829,14 +833,83 @@ describe('post-booking actions', () => {
   })
 })
 
-describe('service dropdown', () => {
-  it('groups the unknown backend string under the Others optgroup', async () => {
-    renderPage()
-    const select = await screen.findByRole('combobox', { name: 'เลือกบริการ' })
+describe('shared topic list', () => {
+  const postedBooking = () => {
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    return JSON.parse(String(post?.[1]?.body))
+  }
 
-    const option = within(select).getByRole('option', { name: 'ปรึกษากฎหมาย' })
-    expect(option.parentElement?.tagName).toBe('OPTGROUP')
-    expect(option.parentElement?.getAttribute('label')).toBe('อื่นๆ')
+  /** From the contact step to the confirm button, with a draft restored as given. */
+  async function confirmRestoredDraft(topic: string) {
+    window.sessionStorage.setItem(
+      'liff-booking-draft',
+      JSON.stringify({
+        version: 4,
+        draft: {
+          service: 'ปรึกษากฎหมาย',
+          topic,
+          date: isoFromToday(1),
+          slotId: '09:30:00',
+          prefix: '',
+          firstname: '',
+          lastname: '',
+          phoneNumber: '',
+          note: '',
+          email: '',
+          savedAt: Date.now(),
+        },
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByRole('heading', { name: 'ข้อมูลผู้จอง' })
+    await goNext()
+    await user.click(await screen.findByRole('button', { name: 'ยืนยันการจอง' }))
+  }
+
+  it('offers the shared types that are open for booking', async () => {
+    renderPage()
+    const names = within(await typeSelect())
+      .getAllByRole('option')
+      .map((option) => option.textContent)
+    expect(names).toEqual(['-- เลือกหัวข้อ --', 'ปรึกษากฎหมาย'])
+  })
+
+  it('asks for the detail before moving on', async () => {
+    renderPage()
+    await userEvent.selectOptions(await typeSelect(), 'ปรึกษากฎหมาย')
+    await detailSelect()
+    await goNext()
+    expect(screen.getByText('กรุณาเลือกรายละเอียด')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'เลือกบริการ' })).toBeInTheDocument()
+  })
+
+  it('books the type together with its detail', async () => {
+    await bookToDone()
+    expect(postedBooking()).toMatchObject({ service_type: 'ปรึกษากฎหมาย', service_topic: 'แพ่ง' })
+  })
+
+  it('returns to the refreshed list when the chosen type closed before submitting', async () => {
+    let topics: Record<string, string[]> = { 'ปรึกษากฎหมาย': ['แพ่ง', 'อาญา'] }
+    stubFetch({ submitStatus: 404, serviceTopics: () => topics })
+    renderPage()
+    await chooseService()
+    await goNext()
+    await userEvent.click(await screen.findByRole('button', { name: /09:30/ }))
+    await goNext()
+    await goNext()
+    topics = { 'ไกล่เกลี่ย': ['หนี้สิน'], 'กองทุนยุติธรรม': ['อื่นๆ'] }
+    await userEvent.click(screen.getByRole('button', { name: 'ยืนยันการจอง' }))
+
+    expect(await screen.findByRole('option', { name: 'ไกล่เกลี่ย' })).toBeInTheDocument()
+    expect(await typeSelect()).toHaveValue('')
+    expect(screen.getByText('กรุณาเลือกหัวข้อ')).toBeInTheDocument()
+  })
+
+  it('asks again when the restored detail has left the list', async () => {
+    await confirmRestoredDraft('ชื่อเก่า')
+    expect(await screen.findByText('กรุณาเลือกรายละเอียด')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 })
 
@@ -865,9 +938,10 @@ describe('draft restore', () => {
     window.sessionStorage.setItem(
       'liff-booking-draft',
       JSON.stringify({
-        version: 3,
+        version: 4,
         draft: {
           service: 'ปรึกษากฎหมาย',
+          topic: 'แพ่ง',
           date: target,
           slotId: '09:30:00',
           prefix: '',
@@ -911,7 +985,7 @@ describe('wizard navigation', () => {
 
     await user.click(await screen.findByRole('button', { name: 'ถัดไป' }))
     expect(screen.getByRole('heading', { name: 'ตรวจสอบและยืนยันการจอง' })).toBeInTheDocument()
-    expect(screen.getByText('ปรึกษากฎหมาย')).toBeInTheDocument()
+    expect(screen.getByText('ปรึกษากฎหมาย · แพ่ง')).toBeInTheDocument()
 
     await user.click(await screen.findByRole('button', { name: 'กลับ' }))
     expect(screen.getByRole('heading', { name: 'ข้อมูลผู้จอง' })).toBeInTheDocument()
@@ -939,7 +1013,7 @@ describe('wizard navigation', () => {
     await chooseService()
     await user.click(screen.getByRole('button', { name: 'ล้างค่า' }))
     await user.click(screen.getByRole('button', { name: 'ถัดไป' }))
-    expect(screen.getByText('กรุณาเลือกบริการ')).toBeInTheDocument()
+    expect(screen.getByText('กรุณาเลือกหัวข้อ')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'เลือกบริการ' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'เลือกวันที่' })).not.toBeInTheDocument()
   })
@@ -973,7 +1047,8 @@ describe('wizard navigation', () => {
 
     await user.click(edits[0])
     expect(screen.getByRole('heading', { name: 'เลือกบริการ' })).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'เลือกบริการ' })).toHaveValue('ปรึกษากฎหมาย')
+    expect(await typeSelect()).toHaveValue('ปรึกษากฎหมาย')
+    expect(await detailSelect()).toHaveValue('แพ่ง')
 
     await user.click(await screen.findByRole('button', { name: 'ถัดไป' }))
     await user.click(await screen.findByRole('button', { name: 'ถัดไป' }))
@@ -1082,9 +1157,10 @@ describe('contact validation', () => {
     window.sessionStorage.setItem(
       'liff-booking-draft',
       JSON.stringify({
-        version: 3,
+        version: 4,
         draft: {
           service: 'ปรึกษากฎหมาย',
+          topic: 'แพ่ง',
           date: isoFromToday(1),
           slotId: '09:30:00',
           prefix: 'นาย',

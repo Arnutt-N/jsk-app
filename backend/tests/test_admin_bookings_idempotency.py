@@ -28,25 +28,25 @@ def _fresh_engine():
 async def test_walkin_replay_with_seen_key_returns_the_first_booking():
     marker = f"px{uuid.uuid4().hex[:8]}"
     key = f"key-{marker}"
-    service = f"svc-{marker}"
+    service = "ให้คำปรึกษากฎหมาย"
     engine = _fresh_engine()
     Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     target = None
     hours_before = None
-    service_types_before = ""
+    closed_before = ""
     walkin_before = ""
     admin_id = None
     async with Session() as session:
         target = local_now().date() + timedelta(days=7)
-        service_types_before = await SettingsService.get_setting(
-            session, "booking_service_types", ""
+        closed_before = await SettingsService.get_setting(
+            session, "booking_closed_service_types", ""
         )
         walkin_before = await SettingsService.get_setting(
             session, "booking_walkin_enabled", ""
         )
         await SettingsService.set_setting(
-            session, "booking_service_types", f'["{service}"]'
+            session, "booking_closed_service_types", "[]"
         )
         await SettingsService.set_setting(session, "booking_walkin_enabled", "true")
         admin = User(
@@ -100,6 +100,7 @@ async def test_walkin_replay_with_seen_key_returns_the_first_booking():
                 "/api/v1/admin/bookings",
                 json={
                     "service_type": service,
+                    "service_topic": "แพ่ง",
                     "booking_date": target.isoformat(),
                     "booking_time": "09:30:00",
                     "contact_name": "Test Citizen",
@@ -110,6 +111,18 @@ async def test_walkin_replay_with_seen_key_returns_the_first_booking():
                 "/api/v1/admin/bookings",
                 json={
                     "service_type": service,
+                    "service_topic": "แพ่ง",
+                    "booking_date": target.isoformat(),
+                    "booking_time": "09:30:00",
+                    "contact_name": "Test Citizen",
+                    "idempotency_key": key,
+                },
+            )
+            other_topic = client.post(
+                "/api/v1/admin/bookings",
+                json={
+                    "service_type": service,
+                    "service_topic": "อาญา",
                     "booking_date": target.isoformat(),
                     "booking_time": "09:30:00",
                     "contact_name": "Test Citizen",
@@ -125,6 +138,8 @@ async def test_walkin_replay_with_seen_key_returns_the_first_booking():
         assert first.status_code == 201, first.text
         assert second.status_code == 201, second.text
         assert first.json()["id"] == second.json()["id"]
+        assert other_topic.status_code == 422, other_topic.text
+        assert first.json()["service_topic"] == "แพ่ง"
         assert first.json()["queue_number"] == second.json()["queue_number"]
         async with Session() as session:
             booking_ids = (
@@ -155,7 +170,7 @@ async def test_walkin_replay_with_seen_key_returns_the_first_booking():
             )
             await session.execute(delete(User).where(User.id.in_(user_ids + [admin_id])))
             await SettingsService.set_setting(
-                session, "booking_service_types", service_types_before
+                session, "booking_closed_service_types", closed_before
             )
             await SettingsService.set_setting(
                 session, "booking_walkin_enabled", walkin_before

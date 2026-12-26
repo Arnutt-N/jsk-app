@@ -15,6 +15,7 @@ def _booking(status=BookingStatus.CONFIRMED):
     return SimpleNamespace(
         id=7,
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         contact_name="สมชาย ใจดี",
         booking_date=(datetime.now(timezone.utc) + timedelta(days=2)).date(),
         booking_time=time(10, 0),

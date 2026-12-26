@@ -8,6 +8,7 @@ import smtplib
 from email.message import EmailMessage
 
 from app.core.config import settings
+from app.models.booking import service_label
 from app.services.delivery_outcome import DeliveryOutcome
 
 logger = logging.getLogger(__name__)
@@ -23,7 +24,7 @@ def _thai_numeric_date(booking) -> str:
 def _booking_line(booking) -> str:
     return (
         f"คิว: {booking.queue_number or '-'}\n"
-        f"บริการ: {booking.service_type or '-'}\n"
+        f"บริการ: {service_label(booking)}\n"
         f"วันนัด: {_thai_numeric_date(booking)} เวลา {str(booking.booking_time)[:5]} น.\n"
         f"ผู้จอง: {booking.contact_name or '-'}"
     )

@@ -6,7 +6,10 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Select, type SelectOption } from '@/components/ui/Select'
+import { TopicFields } from '@/components/forms/TopicFields'
+import { useTaxonomy } from '@/hooks/useTaxonomy'
 import { logger } from '@/lib/logger'
+import { pickCategories } from '@/lib/taxonomy'
 import { isoToYMD } from '@/lib/utils'
 import {
   createWalkinBooking,
@@ -33,7 +36,10 @@ interface WalkinDialogProps {
 }
 
 export function WalkinBookingDialog({ open, serviceTypes, initialDate, emailEnabled, onClose, onCreated }: WalkinDialogProps) {
+  const taxonomy = useTaxonomy()
+  const offered = pickCategories(taxonomy, serviceTypes)
   const [service, setService] = useState('')
+  const [topic, setTopic] = useState('')
   const [date, setDate] = useState(initialDate)
   const [slots, setSlots] = useState<Slot[]>([])
   const [slotTime, setSlotTime] = useState('')
@@ -54,6 +60,7 @@ export function WalkinBookingDialog({ open, serviceTypes, initialDate, emailEnab
     setPrevInitialDate(initialDate)
     if (open) {
       setService('')
+      setTopic('')
       setDate(initialDate)
       setSlots([])
       setSlotTime('')
@@ -114,6 +121,7 @@ export function WalkinBookingDialog({ open, serviceTypes, initialDate, emailEnab
     try {
       const booking = await createWalkinBooking({
         service_type: service,
+        service_topic: topic || null,
         booking_date: date,
         booking_time: slotTime,
         contact_name: name.trim() || null,
@@ -141,15 +149,21 @@ export function WalkinBookingDialog({ open, serviceTypes, initialDate, emailEnab
       maxWidth="lg"
     >
       <div className="space-y-4">
-        <label className="block">
-          <span className="mb-1 block text-sm font-medium text-text-primary">บริการ</span>
-          <Select
-            value={service}
-            onChange={(e) => setService(e.target.value)}
-            options={serviceTypes.map((type) => ({ value: type, label: type }))}
-            placeholder={serviceTypes.length > 0 ? 'เลือกบริการ' : 'ยังไม่มีบริการ — เพิ่มในหน้าตั้งค่าก่อน'}
+        {serviceTypes.length > 0 ? (
+          <TopicFields
+            taxonomy={offered}
+            value={{ category: service, topic }}
+            onChange={(next) => {
+              setService(next.category)
+              setTopic(next.topic)
+            }}
+            categoryLabel="บริการ"
+            topicRequired={false}
+            labelClassName="mb-1 block text-sm font-medium text-text-primary"
           />
-        </label>
+        ) : (
+          <p className="text-sm text-text-secondary">ยังไม่มีบริการที่เปิดให้จอง เปิดได้ในหน้าตั้งค่าการจองคิว</p>
+        )}
 
         <div>
           <span className="mb-1 block text-sm font-medium text-text-primary">วันที่</span>

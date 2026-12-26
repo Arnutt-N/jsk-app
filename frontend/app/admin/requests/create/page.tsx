@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
@@ -13,8 +13,8 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import PageHeader from '@/app/admin/components/PageHeader';
-import { TOPIC_OPTIONS, TOPIC_CATEGORY_OPTIONS } from '@/lib/constants/categories';
-import { loadTaxonomy, type TaxonomyTable } from '@/lib/booking/service-mapping';
+import { TopicFields } from '@/components/forms/TopicFields';
+import { useTaxonomy } from '@/hooks/useTaxonomy';
 import { AGENCIES } from '@/lib/constants/agencies';
 import { ThaiAddressCascade } from '@/components/forms/ThaiAddressCascade';
 import {
@@ -136,30 +136,9 @@ export default function CreateRequestPage() {
 
     const { register, handleSubmit, trigger, watch, setValue, formState: { errors } } = form;
 
-    const selectedCategory = watch('topic_category');
-
-    const [taxonomy, setTaxonomy] = useState<TaxonomyTable | null>(null);
-    useEffect(() => {
-        let cancelled = false;
-        void loadTaxonomy().then((table) => {
-            if (!cancelled) setTaxonomy(table);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, []);
-    const categoryOptions = taxonomy
-        ? Object.keys(taxonomy).map((v) => ({ value: v, label: v }))
-        : TOPIC_CATEGORY_OPTIONS;
-    const topicOptions = (taxonomy ?? TOPIC_OPTIONS)[selectedCategory];
+    const taxonomy = useTaxonomy();
     const selectedSource = watch('source');
     const createdAtValue = watch('created_at');
-
-    // Subcategory options depend on the selected category, so clear a stale
-    // selection whenever the category changes (mirrors the LIFF cascade).
-    useEffect(() => {
-        setValue('topic_subcategory', '');
-    }, [selectedCategory, setValue]);
 
     const API_BASE = '/api/v1';
 
@@ -400,33 +379,23 @@ export default function CreateRequestPage() {
                             <div className="space-y-5">
                                 <h2 className="text-lg font-bold text-text-primary">รายละเอียดคำร้อง</h2>
 
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-xs font-medium text-text-secondary mb-1.5">หมวดหมู่</label>
-                                        <Select
-                                            {...register('topic_category')}
-                                            options={categoryOptions}
-                                            state={errors.topic_category ? 'error' : 'default'}
-                                            errorMessage={errors.topic_category?.message}
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-medium text-text-secondary mb-1.5">หมวดหมู่ย่อย</label>
-                                        {topicOptions?.length ? (
-                                            <Select
-                                                options={topicOptions.map((s) => ({ value: s, label: s }))}
-                                                value={watch('topic_subcategory') || ''}
-                                                onChange={(e) => setValue('topic_subcategory', e.target.value)}
-                                                placeholder="-- เลือกรายละเอียด --"
-                                            />
-                                        ) : (
-                                            <Input
-                                                {...register('topic_subcategory')}
-                                                placeholder="ระบุหมวดหมู่ย่อย (ถ้ามี)"
-                                            />
-                                        )}
-                                    </div>
-                                </div>
+                                <TopicFields
+                                    taxonomy={taxonomy}
+                                    value={{
+                                        category: watch('topic_category'),
+                                        topic: watch('topic_subcategory') ?? '',
+                                    }}
+                                    onChange={({ category, topic }) => {
+                                        setValue('topic_category', category, { shouldValidate: true });
+                                        setValue('topic_subcategory', topic);
+                                    }}
+                                    errors={{ category: errors.topic_category?.message }}
+                                    categoryLabel="หมวดหมู่"
+                                    topicLabel="หมวดหมู่ย่อย"
+                                    topicRequired={false}
+                                    labelClassName="block text-xs font-medium text-text-secondary mb-1.5"
+                                    className="grid grid-cols-1 gap-4 space-y-0 sm:grid-cols-2"
+                                />
 
                                 <div>
                                     <label className="block text-xs font-medium text-text-secondary mb-1.5">

@@ -160,17 +160,20 @@ def _reset_http_rate_limits():
 
 @pytest.fixture(autouse=True)
 def _reset_booking_config_cache():
-    """Start every test with a cold booking-config cache.
+    """Start every test with a cold booking-config cache and shared topic list.
 
     The 60s production cache would otherwise leak one test's settings into
     the next whenever a test stubs SettingsService per-test and calls the
     real loader (e.g. endpoint guard tests).
     """
     from app.services import booking_settings
+    from app.services.taxonomy_service import taxonomy_service
 
     booking_settings._invalidate_booking_config_cache()
+    taxonomy_service.invalidate()
     yield
     booking_settings._invalidate_booking_config_cache()
+    taxonomy_service.invalidate()
 
 
 def drain_auth_responses(websocket):
