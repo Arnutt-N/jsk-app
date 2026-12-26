@@ -113,6 +113,10 @@ _POSTBACK_COMMANDS = {
     "submit": SUBMIT_COMMAND,
     "attach": supplement.CONFIRM_COMMAND,
 }
+# Read however they are spelled. Answers to one step ("ข้าม", "ใช่", "เสร็จแล้ว") stay out:
+# the reader runs before the draft is known, so it could rewrite what a citizen answers.
+COMMANDS = ENTRY_COMMANDS | {RESUME_COMMAND, CANCEL_COMMAND, SUBMIT_COMMAND, STAFF_BUTTON, supplement.CONFIRM_COMMAND}
+NUMBERED_COMMANDS = (supplement.ADD_PATTERN, _EDIT_COMMAND)
 _USE_ONE = re.compile(r"ใช้รูปที่ ([1-3])")
 USE_PHOTOS_TEXT = "พบรูปที่ส่งก่อนเริ่มค่ะ พิมพ์ “ใช้ทั้งหมด” หรือ “ไม่ใช้” ค่ะ"
 ONLY_PHOTOS_TEXT = "รองรับเฉพาะรูปภาพค่ะ"

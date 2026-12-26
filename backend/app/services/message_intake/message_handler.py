@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging_utils import mask_line_id
 from app.models.intent import IntentResponse
 from app.models.message import MessageDirection
+from app.services.chat_intake import routing, tracking
 from app.services.chat_intake.access import intake_open_for
 from app.services.chat_intake.routing import (
     pause_intake_for_staff,
@@ -18,6 +19,7 @@ from app.services.chat_intake.routing import (
     route_intake_text,
 )
 from app.services.chat_intake.tracking import route_service_text
+from app.services.chat_intake.typed_command import command_reader
 from app.services.line_service import describe_line_message
 from app.services.outbox import (
     Outbox,
@@ -57,8 +59,12 @@ logger = logging.getLogger(__name__)
 _STATUS_COMMANDS = frozenset({"ติดตาม", "สถานะ"})
 _PHONE_PATTERN = r"^0\d{9}$"
 _RECOVERY_WARNING = "เพื่อความปลอดภัย กรุณาใช้รหัสกู้คืนผ่านหน้าเว็บตั้งรหัสผ่านใหม่โดยตรง ระบบจะไม่บันทึกข้อความนี้"
-# Read by the service menu router only, so nothing changes while it is off.
+# Read by the chat intake routers only, so nothing changes while it is off.
 _SERVICE_BOOKING_COMMANDS = BOOKING_QUERY_KEYWORDS | {"เช็กคิว", "เช็คคิว"}
+_read_command = command_reader(
+    tracking.COMMANDS | routing.COMMANDS | _SERVICE_BOOKING_COMMANDS,
+    (*tracking.NUMBERED_COMMANDS, *routing.NUMBERED_COMMANDS),
+)
 
 
 def _utcnow() -> datetime:
@@ -280,10 +286,11 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
 
         # Ahead of the substring handoff keywords and the phone branch: an open
         # draft owns its answers, which can contain either.
+        routed_text = _read_command(text)
         intake_reply = await route_service_text(
             db,
             user=user,
-            text=text,
+            text=routed_text,
             event_id=getattr(event, "webhook_event_id", None),
             booking_commands=_SERVICE_BOOKING_COMMANDS,
         )
@@ -291,7 +298,7 @@ async def _handle_message_event_inner(event: MessageEvent, db: AsyncSession, box
             intake_reply = await route_intake_text(
                 db,
                 user=user,
-                text=text,
+                text=routed_text,
                 event_id=getattr(event, "webhook_event_id", None),
                 reserved=_STATUS_COMMANDS | BOOKING_QUERY_KEYWORDS,
                 handoff_keywords=partial(handoff_svc.get_configurable_keywords, db),
