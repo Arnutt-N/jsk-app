@@ -107,6 +107,25 @@ class TaxonomyService:
         ).scalar_one()
         return reloaded
 
+    async def _is_shown_elsewhere(
+        self, db: AsyncSession, category_id: int, *names: str
+    ) -> bool:
+        """Whether another visible category goes by one of these names.
+
+        A hidden category may share its name with a visible one, and bookings under
+        that name belong to the visible one.
+        """
+        found = await db.scalar(
+            select(TaxonomyCategory.id)
+            .where(
+                TaxonomyCategory.id != category_id,
+                TaxonomyCategory.is_active.is_(True),
+                TaxonomyCategory.name.in_(names),
+            )
+            .limit(1)
+        )
+        return found is not None
+
     async def update_category(
         self,
         db: AsyncSession,
@@ -119,9 +138,18 @@ class TaxonomyService:
         if category is None:
             raise LookupError("Category not found")
 
+        # Imported here because booking settings read this service.
+        from app.services import booking_settings
+
         attempted_name: str | None = None
+        renamed = False
         if name is not None:
             cleaned = _clean_name(name, "Category name")
+            renamed = cleaned != category.name
+            if renamed and not await self._is_shown_elsewhere(
+                db, category_id, category.name, cleaned
+            ):
+                await booking_settings.rename_service_type(db, category.name, cleaned)
             category.name = cleaned
             attempted_name = cleaned
         if sort_order is not None:
@@ -136,6 +164,8 @@ class TaxonomyService:
             raise ValueError(f"Category '{attempted_name}' already exists") from None
         await db.refresh(category)
         self.invalidate()
+        if renamed:
+            await booking_settings.invalidate_booking_config_cluster()
         # Reload with topics: the instance above never loaded the collection,
         # so serializing it would lazy-load on AsyncSession (MissingGreenlet).
         reloaded = (

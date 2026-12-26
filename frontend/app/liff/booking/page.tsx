@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/Input'
 import { Textarea } from '@/components/ui/Textarea'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Select } from '@/components/ui/Select'
+import { TopicFields } from '@/components/forms/TopicFields'
 import { CalendarDays, CheckCircle2, Clock, Loader2, Phone, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { logger } from '@/lib/logger'
@@ -21,7 +22,7 @@ import LiffStepper from '@/components/liff/LiffStepper'
 import { useBookingStore } from '@/lib/booking/store'
 import { composeContactName, splitContactName, validateBookingContact } from '@/lib/liff/validation'
 import { PREFIX_OPTIONS } from '@/lib/constants/prefixes'
-import { buildServiceGroups, loadTaxonomy, type TaxonomyTable } from '@/lib/booking/service-mapping'
+import { topicErrors, topicLabel, topicsOf, type TopicChoice } from '@/lib/taxonomy'
 import { LiffClearButton } from '@/components/liff/LiffClearButton'
 import { LiffWizardNav } from '@/components/liff/LiffWizardNav'
 import { LiffStepCard } from '@/components/liff/LiffStepCard'
@@ -33,9 +34,9 @@ import {
   groupSlotsByPeriod,
   submitBooking,
   updateBookingContact,
+  BookingApiError,
   type Booking,
 } from '@/lib/booking'
-import { TOPIC_OPTIONS } from '@/lib/constants/categories'
 
 type WizardStep = (typeof STEP)[keyof typeof STEP]
 
@@ -245,6 +246,7 @@ export default function LiffBookingPage() {
     draft,
     dispatch,
     options,
+    reloadOptions,
     dateOptions,
     availability,
     loadingSlots,
@@ -254,7 +256,13 @@ export default function LiffBookingPage() {
     loadSlots,
   } = useBookingStore({ idToken, confirmed: confirmed !== null })
 
+  const offered = options?.service_topics ?? {}
   const serviceType = draft.service
+  // A restored detail that staff have since renamed or hidden has to be chosen again.
+  const serviceTopic = topicsOf(offered, serviceType ?? '').includes(draft.topic) ? draft.topic : ''
+  const serviceChoice: TopicChoice = { category: serviceType ?? '', topic: serviceTopic }
+  const serviceErrors = topicErrors(offered, serviceChoice)
+  const isServiceComplete = !serviceErrors.category && !serviceErrors.topic
   const selectedDate = draft.date
   const prefix = draft.prefix
   const firstname = draft.firstname
@@ -289,7 +297,7 @@ export default function LiffBookingPage() {
   const [notice, setNotice] = useState<string | null>(null)
   const { toast } = useToast()
   const [showContactErrors, setShowContactErrors] = useState(false)
-  const [serviceError, setServiceError] = useState<string | null>(null)
+  const [showServiceErrors, setShowServiceErrors] = useState(false)
   const [datetimeError, setDatetimeError] = useState<string | null>(null)
 
   const contactErrors = validateBookingContact({ prefix, firstname, lastname, phoneNumber, email: effectiveEmail })
@@ -322,8 +330,8 @@ export default function LiffBookingPage() {
 
   const tryNext = useCallback(() => {
     if (wizardStep === STEP.SERVICE) {
-      if (!serviceType) {
-        setServiceError('กรุณาเลือกบริการ')
+      if (!isServiceComplete) {
+        setShowServiceErrors(true)
         return
       }
       goNext()
@@ -343,7 +351,7 @@ export default function LiffBookingPage() {
     }
     setShowContactErrors(false)
     goNext()
-  }, [wizardStep, serviceType, selectedDate, selectedSlot, contactNameError, contactErrors.phoneNumber, contactErrors.email, goNext])
+  }, [wizardStep, isServiceComplete, selectedDate, selectedSlot, contactNameError, contactErrors.phoneNumber, contactErrors.email, goNext])
 
   const goBack = useCallback(() => {
     setWizardStep((current) => {
@@ -353,23 +361,6 @@ export default function LiffBookingPage() {
       return current
     })
   }, [])
-
-
-  const [taxonomy, setTaxonomy] = useState<TaxonomyTable | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    void loadTaxonomy().then((table) => {
-      if (!cancelled) setTaxonomy(table)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  const serviceGroups = useMemo(
-    () => buildServiceGroups(options?.service_types ?? [], taxonomy ?? TOPIC_OPTIONS),
-    [options, taxonomy],
-  )
 
   // One pass over the range data answers both "tappable?" and "how does it
   // look?" so the strip chip and the picker can never disagree. Days outside
@@ -396,10 +387,10 @@ export default function LiffBookingPage() {
     [dispatch, loadSlots, serviceType],
   )
 
-  const chooseService = (service: string) => {
-    if (service === serviceType) return
-    setServiceError(null)
-    dispatch({ type: 'service/set', service })
+  const chooseTopic = ({ category, topic }: TopicChoice) => {
+    setShowServiceErrors(false)
+    if (category !== serviceType) dispatch({ type: 'service/set', service: category })
+    else dispatch({ type: 'topic/set', topic })
   }
 
   const clearService = () => {
@@ -424,6 +415,11 @@ export default function LiffBookingPage() {
 
   const handleSubmit = async () => {
     if (!idToken || !serviceType || !selectedDate || !selectedSlot) return
+    if (!isServiceComplete) {
+      setShowServiceErrors(true)
+      setWizardStep(STEP.SERVICE)
+      return
+    }
     if (contactNameError || contactErrors.phoneNumber || contactErrors.email) {
       setShowContactErrors(true)
       setWizardStep(2)
@@ -435,6 +431,7 @@ export default function LiffBookingPage() {
     try {
       const booking = await submitBooking(idToken, {
         service_type: serviceType,
+        service_topic: serviceTopic || null,
         booking_date: selectedDate,
         booking_time: selectedSlot.time,
         ...contactPayload(prefix, firstname, lastname, phoneNumber, note, effectiveEmail),
@@ -442,6 +439,14 @@ export default function LiffBookingPage() {
       setConfirmed(booking)
     } catch (err) {
       logger.error('Booking submit failed:', err)
+      if (err instanceof BookingApiError && err.status === 404) {
+        // Staff closed or renamed the chosen topic after this page was opened.
+        toast({ variant: 'error', title: 'เรื่องที่เลือกมีการเปลี่ยนแปลง กรุณาเลือกใหม่' })
+        reloadOptions()
+        setShowServiceErrors(true)
+        setWizardStep(STEP.SERVICE)
+        return
+      }
       setError(err instanceof Error ? err.message : 'จองคิวไม่สำเร็จ')
       // The slot may have filled while the form was open — refresh it so the
       // citizen sees the real state instead of a stale "available" button.
@@ -602,7 +607,10 @@ export default function LiffBookingPage() {
                   <div className="mt-5">
                     <SummaryRows
                       rows={[
-                        { label: 'บริการ', value: confirmed.service_type },
+                        {
+                          label: 'บริการ',
+                          value: topicLabel(confirmed.service_type, confirmed.service_topic),
+                        },
                         { label: 'วันที่', value: formatThaiDate(confirmed.booking_date) },
                         { label: 'เวลา', value: `${formatTime(confirmed.booking_time)} น.` },
                         { label: 'ผู้จอง', value: confirmed.contact_name },
@@ -666,29 +674,14 @@ export default function LiffBookingPage() {
                 title="เลือกบริการ"
                 action={<LiffClearButton onClear={clearService} />}
               >
-                {serviceGroups.some((group) => group.options.length > 0) ? (
+                {Object.keys(offered).length > 0 ? (
                   <>
-                    <label className="block">
-                      <span className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-text-secondary">
-                        บริการ
-                      </span>
-                      <Select
-                        aria-label="เลือกบริการ"
-                        value={serviceType ?? ''}
-                        onChange={(e) => {
-                          if (e.target.value) chooseService(e.target.value)
-                        }}
-                        groups={serviceGroups
-                          .filter((group) => group.options.length > 0)
-                          .map((group) => ({
-                            label: group.category,
-                            options: group.options,
-                          }))}
-                        placeholder="-- เลือกบริการ --"
-                        state={serviceError ? 'error' : 'default'}
-                        errorMessage={serviceError ?? undefined}
-                      />
-                    </label>
+                    <TopicFields
+                      taxonomy={offered}
+                      value={serviceChoice}
+                      onChange={chooseTopic}
+                      errors={showServiceErrors ? serviceErrors : undefined}
+                    />
                     <label className="mt-4 block">
                       <span className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-text-secondary">
                         รายละเอียดเพิ่มเติม (ถ้ามี)
@@ -853,7 +846,7 @@ export default function LiffBookingPage() {
                         แก้ไข
                       </button>
                     </div>
-                    <p className="text-text-secondary">{serviceType}</p>
+                    <p className="text-text-secondary">{topicLabel(serviceType ?? '', serviceTopic)}</p>
                     {note.trim() && (
                       <p className="mt-1 whitespace-pre-wrap text-text-secondary">
                         <span className="text-text-tertiary">รายละเอียด: </span>

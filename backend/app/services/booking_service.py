@@ -8,7 +8,7 @@ free of I/O means those can all be pinned down by fast tests. The only part that
 touches the database is counting what is already booked.
 """
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from enum import Enum
 from inspect import isawaitable
@@ -44,7 +44,7 @@ class BookingError(Exception):
 
 
 class UnknownServiceTypeError(BookingError):
-    """The requested service is not one an admin has opened for booking."""
+    """The topic type, or the detail under it, is not open for booking."""
 
 
 class SlotUnavailableError(BookingError):
@@ -122,6 +122,7 @@ class BookingConfig:
     """Admin-editable settings shared between callers — never unfreeze."""
 
     enabled: bool
+    # Names from the shared topic list, minus the ones closed for booking.
     service_types: Sequence[str]
     slot_minutes: int
     slot_capacity: int
@@ -139,6 +140,9 @@ class BookingConfig:
     assign_enabled: bool = False
     email_enabled: bool = False
     line_enabled: bool = False
+    closed_service_types: Sequence[str] = ()
+    # The details offered under each open type.
+    service_topics: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     @property
     def reminder_lead(self) -> timedelta:
@@ -320,6 +324,7 @@ async def create_booking(
     *,
     user_id: int,
     service_type: str,
+    service_topic: Optional[str] = None,
     booking_date: date,
     booking_time: time,
     contact_name: Optional[str],
@@ -338,6 +343,8 @@ async def create_booking(
     """
     if service_type not in config.service_types:
         raise UnknownServiceTypeError(service_type)
+    if service_topic and service_topic not in config.service_topics.get(service_type, ()):
+        raise UnknownServiceTypeError(f"{service_type} / {service_topic}")
 
     validate_booking_date(booking_date, config.advance_days, local_now().date())
 
@@ -367,6 +374,7 @@ async def create_booking(
     booking = Booking(
         user_id=user_id,
         service_type=service_type,
+        service_topic=service_topic or None,
         booking_date=booking_date,
         booking_time=booking_time,
         contact_name=contact_name,

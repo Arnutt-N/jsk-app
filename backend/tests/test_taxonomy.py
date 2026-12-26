@@ -100,6 +100,7 @@ from app.core.permissions import (
 )
 from app.models.user import UserRole
 from app.schemas.taxonomy import CategoryRead, TaxonomyMapResponse
+from app.services import booking_settings
 from app.services.taxonomy_service import taxonomy_service
 
 
@@ -219,12 +220,13 @@ class TestCategoryWriters:
             await taxonomy_service.update_category(db, 999, name="ใหม่")
 
     @pytest.mark.asyncio
-    async def test_update_duplicate_name_raises(self):
+    async def test_update_duplicate_name_raises(self, monkeypatch):
         row = SimpleNamespace(id=2, name="เก่า")
         db = _mock_db()
         db.get = AsyncMock(return_value=row)
         db.commit = AsyncMock(side_effect=IntegrityError("dup", None, None))
         db.rollback = AsyncMock()
+        monkeypatch.setattr(booking_settings, "rename_service_type", AsyncMock())
         with pytest.raises(ValueError, match="already exists"):
             await taxonomy_service.update_category(db, 2, name="ซ้ำ")
         db.rollback.assert_called_once()

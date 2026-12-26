@@ -272,6 +272,7 @@ async def test_endpoint_options_advertise_the_range_cap():
     config = SimpleNamespace(
         enabled=True,
         service_types=(SERVICE,),
+        service_topics={SERVICE: ("แพ่ง", "อาญา")},
         advance_days=14,
         blackout_dates=frozenset(),
         email_enabled=True,
@@ -282,6 +283,7 @@ async def test_endpoint_options_advertise_the_range_cap():
 
     assert result.max_range_days == liff_bookings.MAX_AVAILABILITY_RANGE_DAYS
     assert result.max_range_days == 62
+    assert result.service_topics == {SERVICE: ["แพ่ง", "อาญา"]}
     assert result.email_enabled is True
     assert result.line_enabled is True
 

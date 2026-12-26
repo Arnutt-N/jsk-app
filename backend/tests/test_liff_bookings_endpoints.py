@@ -29,6 +29,7 @@ def _booking(user_id=1, booking_id=10, status=BookingStatus.CONFIRMED):
         id=booking_id,
         user_id=user_id,
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         booking_date=date(2026, 8, 19),
         booking_time=time(9, 0),
         queue_number="260819-001",
@@ -132,6 +133,25 @@ async def test_booking_is_committed_before_any_notification_is_sent():
         await liff_bookings.create_booking(payload, db=db, line_user_id="U1")
 
     assert order == ["commit", "notify_user", "notify_staff"]
+
+
+@pytest.mark.asyncio
+async def test_the_chosen_topic_reaches_the_booking():
+    payload = BookingCreate(
+        service_type="ปรึกษากฎหมาย",
+        service_topic="แพ่ง",
+        booking_date=date(2026, 8, 19),
+        booking_time=time(9, 0),
+    )
+    with patch.object(liff_bookings, "load_booking_config", new=AsyncMock(return_value=_enabled_config())), \
+         patch.object(liff_bookings.friend_service, "get_or_create_user", new=AsyncMock(return_value=SimpleNamespace(id=1))), \
+         patch.object(liff_bookings.booking_service, "load_day_hours", new=AsyncMock(return_value=None)), \
+         patch.object(liff_bookings.booking_service, "create_booking", new=AsyncMock(return_value=_booking())) as create, \
+         patch.object(liff_bookings, "notify_booking_confirmed", new=AsyncMock()), \
+         patch.object(liff_bookings, "notify_staff_new_booking", new=AsyncMock()):
+        await liff_bookings.create_booking(payload, db=AsyncMock(), line_user_id="U1")
+
+    assert create.await_args.kwargs["service_topic"] == "แพ่ง"
 
 
 # --- ownership ---

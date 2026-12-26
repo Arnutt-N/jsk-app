@@ -2,6 +2,8 @@ import type { Availability } from '@/lib/booking'
 
 export interface BookingDraft {
   service: string | null
+  /** The detail under the service; '' until chosen. */
+  topic: string
   date: string | null
   slotId: string | null
   prefix: string
@@ -15,6 +17,7 @@ export interface BookingDraft {
 
 export const EMPTY_DRAFT: BookingDraft = {
   service: null,
+  topic: '',
   date: null,
   slotId: null,
   prefix: '',
@@ -30,6 +33,7 @@ export type DraftSection = 'service' | 'date' | 'slot' | 'contact'
 
 export type DraftAction =
   | { type: 'service/set'; service: string | null }
+  | { type: 'topic/set'; topic: string }
   | { type: 'date/set'; date: string | null }
   | { type: 'slot/set'; slotId: string | null }
   | {
@@ -42,7 +46,7 @@ export type DraftAction =
 function clearSection(state: BookingDraft, section: DraftSection): BookingDraft {
   switch (section) {
     case 'service':
-      return { ...state, service: null, date: null, slotId: null, note: '' }
+      return { ...state, service: null, topic: '', date: null, slotId: null, note: '' }
     case 'date':
       return { ...state, date: null, slotId: null }
     case 'slot':
@@ -56,7 +60,11 @@ export function draftReducer(state: BookingDraft, action: DraftAction): BookingD
   switch (action.type) {
     case 'service/set': {
       if (action.service === state.service) return state
-      return { ...state, service: action.service, date: null, slotId: null }
+      return { ...state, service: action.service, topic: '', date: null, slotId: null }
+    }
+    case 'topic/set': {
+      if (action.topic === state.topic) return state
+      return { ...state, topic: action.topic }
     }
     case 'date/set': {
       if (action.date === state.date && state.slotId === null) return state
@@ -92,6 +100,7 @@ export function draftReducer(state: BookingDraft, action: DraftAction): BookingD
       const next = clearSection(state, action.section)
       if (
         next.service === state.service &&
+        next.topic === state.topic &&
         next.date === state.date &&
         next.slotId === state.slotId &&
         next.prefix === state.prefix &&
@@ -116,7 +125,7 @@ export function draftReducer(state: BookingDraft, action: DraftAction): BookingD
 }
 
 export const DRAFT_STORAGE_KEY = 'liff-booking-draft'
-export const DRAFT_VERSION = 3
+export const DRAFT_VERSION = 4
 export const DRAFT_TTL_MS = 30 * 60 * 1000
 
 export interface DraftStorage {
@@ -140,27 +149,13 @@ function isBookingDraft(value: unknown): value is BookingDraft {
     (value.service === null || typeof value.service === 'string') &&
     (value.date === null || typeof value.date === 'string') &&
     (value.slotId === null || typeof value.slotId === 'string') &&
+    typeof value.topic === 'string' &&
     typeof value.prefix === 'string' &&
     typeof value.firstname === 'string' &&
     typeof value.lastname === 'string' &&
     typeof value.phoneNumber === 'string' &&
     typeof value.note === 'string' &&
     typeof value.email === 'string' &&
-    typeof value.savedAt === 'number'
-  )
-}
-
-function isBookingDraftV2(value: unknown): value is Omit<BookingDraft, 'email'> {
-  if (!isRecord(value)) return false
-  return (
-    (value.service === null || typeof value.service === 'string') &&
-    (value.date === null || typeof value.date === 'string') &&
-    (value.slotId === null || typeof value.slotId === 'string') &&
-    typeof value.prefix === 'string' &&
-    typeof value.firstname === 'string' &&
-    typeof value.lastname === 'string' &&
-    typeof value.phoneNumber === 'string' &&
-    typeof value.note === 'string' &&
     typeof value.savedAt === 'number'
   )
 }
@@ -173,13 +168,8 @@ export function loadDraft(
     const raw = storage?.getItem(DRAFT_STORAGE_KEY)
     if (!raw) return EMPTY_DRAFT
     const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed)) return EMPTY_DRAFT
-    let draft: unknown = parsed.draft
-    if (parsed.version === 2 && isBookingDraftV2(parsed.draft)) {
-      draft = { ...parsed.draft, email: '' }
-    } else if (parsed.version !== DRAFT_VERSION) {
-      return EMPTY_DRAFT
-    }
+    if (!isRecord(parsed) || parsed.version !== DRAFT_VERSION) return EMPTY_DRAFT
+    const draft = parsed.draft
     if (!isBookingDraft(draft)) return EMPTY_DRAFT
     if (!Number.isFinite(draft.savedAt)) return EMPTY_DRAFT
     if (now - draft.savedAt > DRAFT_TTL_MS) return EMPTY_DRAFT

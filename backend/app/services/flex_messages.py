@@ -1,3 +1,4 @@
+from app.models.booking import service_label
 from app.services.line_theme import BRAND_NAVY, BRAND_PRIMARY, TEXT_SECONDARY
 
 _BOOKING_STATUS_MAP = {
@@ -50,7 +51,7 @@ def build_booking_confirmation(booking, *, title="✅ จองคิวสำ�
                 {"type": "text", "text": title, "weight": "bold", "size": "xl", "color": BRAND_PRIMARY},
                 {
                     "type": "text",
-                    "text": booking.service_type or "-",
+                    "text": service_label(booking),
                     "size": "sm",
                     "color": TEXT_SECONDARY,
                     "wrap": True,
@@ -148,7 +149,7 @@ def build_booking_list(bookings, *, intake_voice: bool = False):
                 "contents": [
                     {
                         "type": "text",
-                        "text": f"{booking.queue_number or '-'} · {booking.service_type or '-'}",
+                        "text": f"{booking.queue_number or '-'} · {service_label(booking)}",
                         "size": "sm",
                         "color": "#333333",
                         "weight": "bold",

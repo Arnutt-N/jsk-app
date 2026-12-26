@@ -18,6 +18,7 @@ def _booking(queue="260819-001", status="CONFIRMED"):
         id=1,
         queue_number=queue,
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         booking_date=date(2026, 8, 19),
         booking_time=time(9, 30),
         contact_name="สมชาย ใจดี",
@@ -78,10 +79,18 @@ def test_the_reminder_reuses_the_bubble_with_its_own_title():
 
 def test_missing_optional_fields_do_not_render_as_none():
     bare = SimpleNamespace(
-        queue_number=None, service_type=None, booking_date=None,
+        queue_number=None, service_type=None, service_topic=None, booking_date=None,
         booking_time=None, contact_name=None, status=SimpleNamespace(value="CONFIRMED"),
     )
     assert "None" not in "".join(_texts(build_booking_confirmation(bare)))
+
+
+def test_the_topic_is_shown_with_its_type():
+    booking = _booking()
+    booking.service_topic = "แพ่ง"
+    label = f"{booking.service_type} · แพ่ง"
+    assert label in _texts(build_booking_confirmation(booking))
+    assert any(label in text for text in _texts(build_booking_list([booking])))
 
 
 # --- list bubble ---

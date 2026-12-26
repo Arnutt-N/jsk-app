@@ -32,6 +32,8 @@ let fetchMock: ReturnType<typeof vi.fn>
 
 function mockFetch(initial: BookingSettings, quota?: unknown) {
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/taxonomy'))
+      return jsonResponse({ 'ปรึกษากฎหมาย': ['แพ่ง'], 'ไกล่เกลี่ยข้อพิพาท': ['หนี้สิน'] })
     if (String(url).includes('/line-quota')) {
       if (init?.method === 'PUT') return jsonResponse(quota)
       if (quota === undefined) return jsonResponse({ detail: 'LINE down' }, 502)
@@ -114,44 +116,42 @@ describe('the reminder setting', () => {
 })
 
 describe('service types', () => {
-  it('adds a typed service to the payload', async () => {
+  it('lists the shared types and ticks the open ones', async () => {
+    await renderLoaded()
+    expect(await screen.findByRole('checkbox', { name: 'ไกล่เกลี่ยข้อพิพาท' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'ปรึกษากฎหมาย' })).toBeChecked()
+    expect(screen.getByRole('link', { name: 'หมวดหมู่กลาง' })).toHaveAttribute('href', '/admin/taxonomy')
+  })
+
+  it('opens a type for booking', async () => {
     const user = userEvent.setup()
     await renderLoaded()
 
-    await user.type(screen.getByPlaceholderText('เช่น ปรึกษากฎหมาย'), 'ไกล่เกลี่ยข้อพิพาท')
-    await user.click(screen.getByRole('button', { name: 'เพิ่มบริการ' }))
+    await user.click(await screen.findByRole('checkbox', { name: 'ไกล่เกลี่ยข้อพิพาท' }))
     await user.click(screen.getByRole('button', { name: /บันทึกการตั้งค่า/ }))
 
     await waitFor(() =>
-      expect(savedPayload().service_types).toContain('ไกล่เกลี่ยข้อพิพาท'),
+      expect(savedPayload().service_types).toEqual(['ปรึกษากฎหมาย', 'ไกล่เกลี่ยข้อพิพาท']),
     )
   })
 
-  it('removes a service', async () => {
+  it('closes a type for booking', async () => {
     const user = userEvent.setup()
     await renderLoaded()
 
-    await user.click(screen.getByLabelText('ลบบริการ ปรึกษากฎหมาย'))
+    await user.click(await screen.findByRole('checkbox', { name: 'ปรึกษากฎหมาย' }))
     await user.click(screen.getByRole('button', { name: /บันทึกการตั้งค่า/ }))
 
     await waitFor(() => expect(savedPayload().service_types).toEqual([]))
   })
 
-  it('warns when no service is configured', async () => {
-    await renderLoaded(settings({ service_types: [] }))
-    expect(
-      screen.getByText('ยังไม่มีบริการ — เพิ่มอย่างน้อย 1 รายการก่อนเปิดใช้งาน'),
-    ).toBeInTheDocument()
-  })
-
-  it('states who owns the list and warns on a single service', async () => {
+  it('warns when nothing, or only one type, is open', async () => {
+    const user = userEvent.setup()
     await renderLoaded()
-    expect(
-      screen.getByText(/รายชื่อนี้คือต้นทางของช่องเลือกบริการในหน้า LIFF/),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('มีเพียง 1 รายการ — ชาวบ้านจะเห็นตัวเลือกเดียวในหน้า LIFF'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('เปิดไว้เรื่องเดียว ประชาชนจะเห็นตัวเลือกเดียวในหน้าจองคิว')).toBeInTheDocument()
+
+    await user.click(await screen.findByRole('checkbox', { name: 'ปรึกษากฎหมาย' }))
+    expect(screen.getByText('ยังไม่ได้เปิดเรื่องใด ประชาชนจะจองคิวไม่ได้')).toBeInTheDocument()
   })
 })
 

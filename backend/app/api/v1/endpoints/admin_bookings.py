@@ -225,6 +225,7 @@ async def _find_by_idempotency_key(db: AsyncSession, key: str) -> Booking | None
 def _same_booking_request(booking: Booking, payload: BookingCreate) -> bool:
     return (
         booking.service_type == payload.service_type
+        and booking.service_topic == payload.service_topic
         and booking.booking_date == payload.booking_date
         and booking.booking_time == payload.booking_time
     )
@@ -282,6 +283,7 @@ async def create_walkin_booking(
             db,
             user_id=user.id,
             service_type=payload.service_type,
+            service_topic=payload.service_topic,
             booking_date=payload.booking_date,
             booking_time=payload.booking_time,
             contact_name=payload.contact_name,
@@ -339,6 +341,7 @@ async def create_walkin_booking(
         resource_id=str(booking.id),
         details={
             "service_type": booking.service_type,
+            "service_topic": booking.service_topic,
             "date": booking.booking_date.isoformat(),
             "time": booking.booking_time.isoformat(),
             "queue_number": booking.queue_number,
@@ -701,7 +704,13 @@ async def update_booking_settings(
         email_enabled=payload.email_enabled,
         line_enabled=payload.line_enabled,
     )
-    config = await save_booking_config(db, update_payload, invalidate_cache=False)
+    try:
+        config = await save_booking_config(db, update_payload, invalidate_cache=False)
+    except UnknownServiceTypeError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"ไม่พบประเภทเรื่อง {exc} ในรายการกลาง กรุณารีเฟรชหน้านี้",
+        ) from exc
     await create_audit_log(
         db=db,
         admin_id=admin.id,

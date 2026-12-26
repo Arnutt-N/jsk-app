@@ -93,6 +93,7 @@ async def get_booking_options(
     config = await _require_booking_enabled(db)
     return BookingOptionsOut(
         service_types=list(config.service_types),
+        service_topics={name: list(topics) for name, topics in config.service_topics.items()},
         advance_days=config.advance_days,
         blackout_dates=sorted(config.blackout_dates),
         max_range_days=MAX_AVAILABILITY_RANGE_DAYS,
@@ -201,6 +202,7 @@ async def create_booking(
             db,
             user_id=user.id,
             service_type=payload.service_type,
+            service_topic=payload.service_topic,
             booking_date=payload.booking_date,
             booking_time=payload.booking_time,
             contact_name=payload.contact_name,
