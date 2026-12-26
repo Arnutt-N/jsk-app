@@ -63,7 +63,7 @@ TARGET_FIELD = "supplement_target"
 CLOSED_STATUSES = (RequestStatus.COMPLETED, RequestStatus.REJECTED)
 ADD_COMMAND = "เพิ่มรูป"
 CONFIRM_COMMAND = "ยืนยันเพิ่มรูป"
-_ADD = re.compile(rf"{ADD_COMMAND}(?: #?([0-9]{{1,9}}))?")
+ADD_PATTERN = re.compile(rf"{ADD_COMMAND}(?: #?([0-9]{{1,9}}))?")
 _LIST_LIMIT = 5
 
 _STAFF_HINT = "หากต้องการความช่วยเหลือ พิมพ์ “ติดต่อเจ้าหน้าที่” ค่ะ"
@@ -95,7 +95,7 @@ def target_of(draft: DraftSnapshot) -> int | None:
 
 
 def is_add_command(text: str) -> bool:
-    return _ADD.fullmatch(text) is not None
+    return ADD_PATTERN.fullmatch(text) is not None
 
 
 def _file_count():
@@ -201,7 +201,7 @@ async def start(
     event_id: str,
 ) -> str:
     """An add command with no open draft. "" means a redelivery or a lost race."""
-    named = _ADD.fullmatch(text).group(1)
+    named = ADD_PATTERN.fullmatch(text).group(1)
     if named is None:
         return await _offer_targets(db, user.id)
     request = await _owned(db, user.id, int(named))

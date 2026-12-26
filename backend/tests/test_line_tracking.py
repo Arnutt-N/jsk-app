@@ -412,6 +412,54 @@ async def test_staff_ownership_silences_the_service_buttons(line_chat):
     assert (await line_chat.tap(f"svc|case|{case}")).nothing
 
 
+# Small slips in a typed command still reach it.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["เชคคิว", "คิวของฉันครับ"])
+async def test_a_misspelled_queue_command_shows_the_queue(line_chat, typed):
+    sent = await line_chat.send(typed)
+
+    assert "คิวนัดหมาย" in sent.text
+    # Staff read what the citizen really typed.
+    assert sent.history[0] == typed
+
+
+@pytest.mark.asyncio
+async def test_a_polite_case_number_opens_that_case(line_chat):
+    case = await line_chat.request()
+
+    assert f"เรื่อง #{case}" in (await line_chat.send(f"ติดตาม {case} ค่ะ")).text
+
+
+@pytest.mark.asyncio
+async def test_a_polite_command_works_inside_a_draft(line_chat):
+    await line_chat.send("แจ้ง เรื่องค่ะ")
+    assert (await line_chat.say.row()).state == "notice"
+    await line_chat.send("เริ่มแจ้งเรื่องค่ะ")
+    assert (await line_chat.say.row()).state == "collecting"
+
+    asked = await line_chat.send("ยกเลิกค่ะ")
+
+    assert "ยืนยันยกเลิก" in asked.text
+    assert (await line_chat.say.row()).state == "collecting"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["สมหญิงค่ะ", "ขอยกเลิกนัดค่ะ"])
+async def test_an_answer_that_is_no_command_is_stored_as_typed(line_chat, answer):
+    await _fill(line_chat.say, until="firstname")
+
+    await line_chat.send(answer)
+
+    assert dict((await line_chat.say.row()).answers)["firstname"] == answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["group", "room"])
+async def test_a_group_gets_no_reply_to_a_misspelled_command(line_chat, source):
+    for typed in ("เชคคิว", "เมนูค่ะ", "สถานะครับ"):
+        assert (await line_chat.send(typed, source=source)).nothing, typed
+
+
 # 10. text fallback resumes pending field
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["สถานะ", "ติดตาม {}", "คิวของฉัน", "เช็คคิว", "จองคิว"])
@@ -503,7 +551,7 @@ async def test_switched_off_the_old_commands_behave_as_before(line_chat, monkeyp
         rows = [await db.get(ServiceRequest, request_id) for request_id in newest[:5]]
     assert sent.flex == [("สถานะคำร้องของคุณ", build_request_status_list(rows))]
     assert not sent.messages and not sent.outgoing
-    for command in ("เมนู", "บริการ", "ติดตามงาน", "เช็กสถานะ", "เช็คคิว", f"ติดตาม {newest[0]}"):
+    for command in ("เมนู", "บริการ", "ติดตามงาน", "เช็กสถานะ", "เช็คคิว", "เชคคิว", "คิวค่ะ", f"ติดตาม {newest[0]}"):
         assert (await line_chat.send(command)).nothing, command
     for data in (f"svc|case|{newest[0]}", "svc|list|1"):
         assert (await line_chat.tap(data)).nothing, data
