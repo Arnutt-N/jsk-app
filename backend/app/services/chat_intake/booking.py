@@ -19,10 +19,12 @@ from app.models.booking import Booking
 from app.schemas.booking import BookingCreate
 from app.services import booking_notifications, booking_service, booking_settings
 from app.services.booking_service import (
+    MAX_UPCOMING_BOOKINGS,
     BookingConfig,
     BookingError,
     DuplicateBookingError,
     SlotFullError,
+    TooManyBookingsError,
 )
 from app.services.chat_intake import booking_cards as cards
 from app.services.chat_intake.booking_cards import CONFIRM_COMMAND, LIST_COMMAND, START_COMMAND
@@ -88,6 +90,10 @@ CHOICE_GONE_TEXT = "ตัวเลือกที่เลือกไว้ป
 FULL_TEXT = "เวลาที่เลือกเพิ่งเต็มค่ะ กรุณาเลือกเวลาอื่น ข้อมูลผู้จองยังอยู่ค่ะ"
 DUPLICATE_TEXT = f"ท่านจองเวลานี้ไว้แล้วค่ะ พิมพ์ “{LIST_COMMAND}” เพื่อดูคิว หรือเลือกเวลาอื่นค่ะ"
 TOO_MANY_TEXT = f"จองหลายคิวติดกันค่ะ กรุณารอสักครู่ แล้วกด “{CONFIRM_COMMAND}” อีกครั้งค่ะ"
+LIMIT_TEXT = (
+    f"ท่านมีคิวล่วงหน้าครบ {MAX_UPCOMING_BOOKINGS} คิวแล้ว จึงจองเพิ่มไม่ได้ค่ะ "
+    "หากต้องการยกเลิกคิวเดิม กรุณาติดต่อเจ้าหน้าที่ค่ะ"
+)
 NOT_OPEN_TEXT = "เวลาที่เลือกไม่เปิดให้จองแล้วค่ะ กรุณาเลือกเวลาอื่น ข้อมูลผู้จองยังอยู่ค่ะ"
 
 
@@ -110,6 +116,8 @@ async def start(
     config = await booking_settings.load_booking_config(db)
     if not is_bookable(config):
         return cards.not_open(CLOSED_TEXT)
+    if await booking_service.has_reached_booking_limit(db, owner_id):
+        return cards.not_open(LIMIT_TEXT)
     only = (("service_type", config.service_types[0]),) if len(config.service_types) == 1 else ()
     draft = await create_draft(
         db,
@@ -372,7 +380,7 @@ async def _has_booked_too_often(db: AsyncSession, owner_id: int, now: datetime) 
 async def _book(
     db: AsyncSession, draft: DraftSnapshot, held: dict[str, str], config: BookingConfig, apply: Apply
 ) -> str:
-    """Close the draft and book the seat together. A refused seat leaves the draft open."""
+    """Close the draft and book the seat together. A refusal leaves the draft open."""
     wanted = _request(draft, held, config)
     day_hours = await booking_service.load_day_hours(db, wanted.booking_date.weekday())
     try:
@@ -386,6 +394,8 @@ async def _book(
                 config=config,
                 day_hours=day_hours,
             )
+    except TooManyBookingsError:
+        return with_lead(LIMIT_TEXT, await render(db, draft, config))
     except BookingError as refused:
         return await _pick_again(db, held, config, apply, refused)
     return cards.receipt(booking, partial(booking_notifications.notify_chat_booking, booking.id))

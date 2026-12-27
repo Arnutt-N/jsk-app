@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-from app.models.booking import Booking, BookingStatus, service_label
+from app.models.booking import ARRIVE_EARLY_TEXT, Booking, BookingStatus, service_label
 from app.services.booking_service import BookingConfig
 from app.services.chat_intake.booking_steps import (
     TITLES,
@@ -42,7 +42,7 @@ from app.services.chat_intake.questions import (
     polite,
     short_value,
 )
-from app.services.flex_messages import ARRIVE_EARLY_TEXT, build_booking_confirmation
+from app.services.flex_messages import build_booking_confirmation
 
 START_COMMAND = "จองคิว"
 CONFIRM_COMMAND = "ยืนยันจองคิว"

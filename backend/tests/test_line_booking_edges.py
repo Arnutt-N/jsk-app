@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.core.config import settings
-from app.models.booking import Booking
+from app.models.booking import Booking, BookingStatus
 from app.models.chat_intake_draft import ChatIntakeDraft
 from app.schemas.booking import ContactFields
 from app.services.chat_intake import booking, routing, storage
@@ -23,6 +23,7 @@ from tests.test_line_booking import (  # noqa: F401
     _config,
     _data,
     _edit_button,
+    _on,
     _photo,
     _walk,
     desk,
@@ -167,3 +168,32 @@ async def test_a_photo_after_a_booking_expired_is_not_asked_for_again(desk, swep
 
     assert await _photo(desk) is None
     assert (await desk.row()).state == "expired"
+
+
+@pytest.mark.asyncio
+async def test_a_citizen_with_three_queues_is_told_before_answering_anything(desk):  # noqa: F811
+    for day in (3, 4, 5):
+        await desk.book(desk.owner, _on(day), time(9, 0))
+
+    refused = await desk.send("จองคิว")
+    assert "ครบ 3 คิว" in _shown(refused) and "ติดต่อเจ้าหน้าที่" in _shown(refused)
+    async with desk.sessions() as db:
+        drafts = select(ChatIntakeDraft).where(ChatIntakeDraft.owner_id == desk.owner)
+        assert (await db.execute(drafts)).first() is None
+
+
+@pytest.mark.asyncio
+async def test_the_third_queue_taken_elsewhere_keeps_what_was_filled_in(desk):  # noqa: F811
+    await _walk(desk)
+    for day in (3, 4, 5):
+        await desk.book(desk.owner, _on(day), time(9, 0))
+
+    refused = await desk.send(CONFIRM)
+    assert "ครบ 3 คิว" in _shown(refused) and "ตรวจสอบการจอง" in refused.text
+    assert len(await desk.bookings()) == 3
+
+    first = (await desk.bookings())[0].id
+    async with desk.sessions() as db:
+        await db.execute(update(Booking).where(Booking.id == first).values(status=BookingStatus.CANCELLED))
+        await db.commit()
+    assert "จองคิวสำเร็จ" in (await desk.send(CONFIRM)).text

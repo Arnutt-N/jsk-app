@@ -40,6 +40,7 @@ from app.services.booking_service import (
     DuplicateBookingError,
     SlotFullError,
     SlotUnavailableError,
+    TooManyBookingsError,
     UnknownServiceTypeError,
 )
 from app.services.booking_settings import load_booking_config
@@ -225,6 +226,15 @@ async def create_booking(
         raise HTTPException(status_code=409, detail="ช่วงเวลานี้เต็มแล้ว กรุณาเลือกเวลาอื่น")
     except DuplicateBookingError:
         raise HTTPException(status_code=409, detail="ท่านจองช่วงเวลานี้ไว้แล้ว")
+    except TooManyBookingsError:
+        # 403 keeps the page on the review: another time would be refused too.
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"ท่านมีคิวล่วงหน้าครบ {booking_service.MAX_UPCOMING_BOOKINGS} คิวแล้ว จึงจองเพิ่มไม่ได้ "
+                "หากต้องการยกเลิกคิวเดิม กรุณาติดต่อเจ้าหน้าที่"
+            ),
+        )
 
     # Commit first: the booking is the durable outcome, and notifications are
     # best-effort. Sending before the commit would risk telling a citizen their

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.services.booking_email import build_confirmation_email, build_reminder_email
 from app.services.flex_messages import (
     build_booking_confirmation,
     build_booking_list,
@@ -183,3 +184,9 @@ async def test_a_lookup_failure_falls_back_to_a_text_apology():
 
     line_svc.reply_text.assert_awaited_once()
     line_svc.reply_flex.assert_not_awaited()
+
+
+def test_line_and_email_ask_for_the_same_early_arrival():
+    line = " ".join(_texts(build_booking_confirmation(_booking())))
+    emails = [build(_booking())[1] for build in (build_confirmation_email, build_reminder_email)]
+    assert all("มาก่อนเวลานัด 15 นาที" in shown for shown in (line, *emails))

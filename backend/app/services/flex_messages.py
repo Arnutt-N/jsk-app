@@ -1,4 +1,4 @@
-from app.models.booking import service_label
+from app.models.booking import ARRIVE_EARLY_TEXT, service_label
 from app.services.line_theme import BRAND_NAVY, BRAND_PRIMARY, TEXT_SECONDARY
 
 _BOOKING_STATUS_MAP = {
@@ -7,9 +7,6 @@ _BOOKING_STATUS_MAP = {
     "COMPLETED": {"text": "มาตามนัดแล้ว", "color": "#3B82F6"},  # Blue
     "NOSHOW": {"text": "ไม่มาตามนัด", "color": "#F59E0B"},      # Amber
 }
-
-
-ARRIVE_EARLY_TEXT = "กรุณามาก่อนเวลานัด 10 นาที"
 
 
 def _format_thai_date(value):

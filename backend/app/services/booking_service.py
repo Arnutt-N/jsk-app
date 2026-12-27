@@ -59,6 +59,10 @@ class DuplicateBookingError(BookingError):
     """This user already holds an active booking in this slot."""
 
 
+class TooManyBookingsError(BookingError):
+    """This user already holds ``MAX_UPCOMING_BOOKINGS``."""
+
+
 class BookingNotCancellableError(BookingError):
     """Already cancelled/completed, or the appointment time has passed."""
 
@@ -92,6 +96,9 @@ ACTIVE_STATUSES = (BookingStatus.CONFIRMED,)
 # back from `/options` as `max_range_days`) can never drift apart.
 MAX_AVAILABILITY_RANGE_DAYS = 62
 MAX_ADVANCE_BOOKING_DAYS = 62
+
+# How many upcoming appointments one citizen may hold, from the chat and LIFF together.
+MAX_UPCOMING_BOOKINGS = 3
 
 
 class BookingWindowError(BookingError):
@@ -254,6 +261,10 @@ def compute_slots(
 # --- booking creation -------------------------------------------------------
 
 
+async def _acquire_xact_lock(db: AsyncSession, key: str) -> None:
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": key})
+
+
 async def _acquire_booking_day_lock(db: AsyncSession, booking_date: date) -> None:
     """Serialise every booking write for one day.
 
@@ -266,10 +277,25 @@ async def _acquire_booking_day_lock(db: AsyncSession, booking_date: date) -> Non
     both are day-wide or narrower: per-slot capacity, and the per-day queue
     number sequence.
     """
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"booking:{booking_date.isoformat()}"},
-    )
+    await _acquire_xact_lock(db, f"booking:{booking_date.isoformat()}")
+
+
+async def _acquire_citizen_lock(db: AsyncSession, user_id: int) -> None:
+    """Serialise one citizen's bookings, which the day lock does not when the days differ.
+
+    Always taken before the day lock, so two bookings can never wait on each other.
+    """
+    await _acquire_xact_lock(db, f"booking-citizen:{user_id}")
+
+
+def _is_upcoming() -> ColumnElement[bool]:
+    appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
+    return and_(Booking.status == BookingStatus.CONFIRMED, appointment_at > local_now())
+
+
+async def has_reached_booking_limit(db: AsyncSession, user_id: int) -> bool:
+    query = select(func.count()).select_from(Booking).where(Booking.user_id == user_id, _is_upcoming())
+    return (await db.execute(query)).scalar_one() >= MAX_UPCOMING_BOOKINGS
 
 
 async def _count_active_in_slot(
@@ -367,10 +393,16 @@ async def create_booking(
     if booking_time not in {slot.start for slot in available}:
         raise SlotUnavailableError(f"{booking_date} {booking_time}")
 
-    await _acquire_booking_day_lock(db, booking_date)
+    await _acquire_citizen_lock(db, user_id)
 
+    # These read only this citizen's rows, so nobody else has to wait for them.
     if await _has_active_booking(db, user_id, service_type, booking_date, booking_time):
         raise DuplicateBookingError(f"user {user_id} already booked {booking_date} {booking_time}")
+
+    if await has_reached_booking_limit(db, user_id):
+        raise TooManyBookingsError(f"user {user_id} already holds {MAX_UPCOMING_BOOKINGS} bookings")
+
+    await _acquire_booking_day_lock(db, booking_date)
 
     booked = await _count_active_in_slot(db, service_type, booking_date, booking_time)
     if booked >= config.slot_capacity:
@@ -535,11 +567,7 @@ async def list_user_bookings(
     """
     stmt = select(Booking).where(Booking.user_id == user_id)
     if not include_past:
-        appointment_at = type_coerce(Booking.booking_date + Booking.booking_time, DateTime)
-        stmt = stmt.where(
-            Booking.status == BookingStatus.CONFIRMED,
-            appointment_at > local_now(),
-        )
+        stmt = stmt.where(_is_upcoming())
     stmt = stmt.order_by(Booking.booking_date, Booking.booking_time).limit(limit)
     result = await db.execute(stmt)
     return result.scalars().all()
