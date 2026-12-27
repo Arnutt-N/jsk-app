@@ -16,7 +16,7 @@ from sqlalchemy import select
 from app.models.intent import IntentCategory, IntentKeyword, MatchType
 from app.models.taxonomy import TaxonomyCategory, TaxonomyTopic
 from app.models.user import User
-from app.services.chat_intake import routing
+from app.services.chat_intake import report_cards, routing
 from app.services.chat_intake.cards import IntakeReply
 from app.services.chat_intake.storage import pause_open_draft
 from app.services.message_intake import postback_handler
@@ -67,9 +67,9 @@ def _assert_valid_card(reply: IntakeReply) -> dict:
 async def test_the_first_screen_links_the_privacy_notice(chat):  # noqa: F811
     notice = await chat("แจ้งเรื่อง")
 
-    assert routing.PRIVACY_NOTICE_URL in notice
+    assert report_cards.PRIVACY_NOTICE_URL in notice
     first = _assert_valid_card(notice)["footer"]["contents"][0]["action"]
-    assert first == {"type": "uri", "label": "ประกาศความเป็นส่วนตัว", "uri": routing.PRIVACY_NOTICE_URL}
+    assert first == {"type": "uri", "label": "ประกาศความเป็นส่วนตัว", "uri": report_cards.PRIVACY_NOTICE_URL}
 
 
 @pytest.mark.asyncio

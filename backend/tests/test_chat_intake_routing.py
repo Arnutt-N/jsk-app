@@ -9,7 +9,7 @@ from linebot.v3.webhooks import MessageEvent
 
 from app.core.config import Settings, settings
 from app.models.user import ChatMode
-from app.services.chat_intake import routing
+from app.services.chat_intake import report_cards, routing
 from app.services.chat_intake.transitions import (
     CONFIRM_CANCEL,
     AskField,
@@ -46,7 +46,7 @@ def store(monkeypatch):
     )
     monkeypatch.setattr(routing, "load_draft", fake.load)
     monkeypatch.setattr(routing, "create_draft", fake.create)
-    monkeypatch.setattr(routing, "transition_draft", fake.transition)
+    monkeypatch.setattr("app.services.chat_intake.storage.transition_draft", fake.transition)
     monkeypatch.setattr(routing, "_ask", AsyncMock(return_value="current question"))
     monkeypatch.setattr(settings, "LINE_CHAT_INTAKE_ENABLED", True)
     return fake
@@ -81,7 +81,7 @@ async def test_unidentifiable_input_follows_original_handler(store, user, event_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text", ["แจ้งเรื่อง", "แจ้งเรื่องใหม่"])
 async def test_explicit_entry_creates_notice_draft(store, text):
-    assert await _route(text) == routing.NOTICE_TEXT
+    assert await _route(text) == report_cards.NOTICE_TEXT
     assert store.create.await_args.kwargs["owner_id"] == 7
     assert store.create.await_args.kwargs["event_id"] == "event-1"
 
@@ -107,8 +107,8 @@ async def test_lost_create_race_sends_no_second_notice(store):
     ("state", "text", "action", "reply"),
     [
         (DraftState.NOTICE, "ยกเลิก", CancelDraft(True), routing.CANCELLED_TEXT),
-        (DraftState.COLLECTING, "ยกเลิก", AskField(CONFIRM_CANCEL), routing.CONFIRM_CANCEL_TEXT),
-        (DraftState.PAUSED, "ยกเลิก", AskField(CONFIRM_CANCEL), routing.CONFIRM_CANCEL_TEXT),
+        (DraftState.COLLECTING, "ยกเลิก", AskField(CONFIRM_CANCEL), report_cards.CONFIRM_CANCEL_TEXT),
+        (DraftState.PAUSED, "ยกเลิก", AskField(CONFIRM_CANCEL), report_cards.CONFIRM_CANCEL_TEXT),
     ],
 )
 async def test_cancel_needs_confirmation_once_answers_exist(store, state, text, action, reply):

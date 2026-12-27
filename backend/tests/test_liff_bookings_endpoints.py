@@ -20,6 +20,7 @@ from app.services.booking_service import (
     DuplicateBookingError,
     SlotFullError,
     SlotUnavailableError,
+    TooManyBookingsError,
     UnknownServiceTypeError,
 )
 
@@ -88,6 +89,7 @@ async def test_disabled_booking_returns_503():
         (SlotUnavailableError("x"), 400),
         (SlotFullError("x"), 409),
         (DuplicateBookingError("x"), 409),
+        (TooManyBookingsError("x"), 403),
     ],
 )
 @pytest.mark.asyncio

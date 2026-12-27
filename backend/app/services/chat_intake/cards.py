@@ -6,6 +6,7 @@ buttons ride along. Button payloads carry IDs only, never citizen data.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
@@ -22,21 +23,31 @@ from linebot.v3.messaging import (
     TextMessage,
 )
 
+from app.services.chat_intake.transitions import DraftSnapshot
 from app.services.line_theme import BRAND_NAVY, TEXT_SECONDARY
 
 POSTBACK_PREFIX = "ci|"
-# Words a citizen types that both intake and supplement drafts answer to.
+# Words a citizen types that more than one kind of draft answers to.
 ENTRY_COMMANDS = frozenset({"แจ้งเรื่อง", "แจ้งเรื่องใหม่"})
 RESUME_COMMAND = "เริ่มแจ้งเรื่อง"
 CANCEL_COMMAND = "ยกเลิก"
 REMOVE_PHOTO_COMMAND = "ลบรูปล่าสุด"
+BACK_COMMAND = "ย้อนกลับ"
+CONTINUE_COMMAND = "ทำต่อ"
+YES_COMMANDS = frozenset({"ใช่", "ยืนยันยกเลิก"})
+NO_COMMANDS = frozenset({"ไม่", CONTINUE_COMMAND})
+EDIT_PATTERN = re.compile(r"แก้ไข\s*([0-9]{1,2})")
+ADD_COMMAND = "เพิ่มรูป"
+ADD_PATTERN = re.compile(rf"{ADD_COMMAND}(?: #?([0-9]{{1,9}}))?")
 # Service menu buttons that other handlers answer. A draft never takes them.
 STAFF_BUTTON = "ติดต่อเจ้าหน้าที่"
 FAQ_BUTTON = "คำถามที่พบบ่อย"
+PRIVACY_NOTICE_URL = "https://www.moj.go.th/th/view/qjyfq3tjg63cq4y3niwbxe17"
 _DANGER = "#B91C1C"
 # LINE limits for action labels.
 _BUTTON_LABEL = 40
 _QUICK_LABEL = 20
+_TILES_PER_ROW = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,9 +125,15 @@ class IntakeReply(str):
 def with_lead(lead: str, reply: str) -> IntakeReply:
     if not isinstance(reply, IntakeReply):
         return IntakeReply(reply, lead=lead)
-    return IntakeReply(
+    if reply.lead == lead:
+        return reply
+    led = IntakeReply(
         str(reply), bubble=reply.bubble, alt=reply.alt, quick=reply.quick, lead=lead, image_url=reply.image_url
     )
+    if reply.lead:
+        # The text already carries the first lead; the card would lose it.
+        led.lead = f"{lead}\n\n{reply.lead}"
+    return led
 
 
 def joined(*replies: IntakeReply) -> IntakeReply:
@@ -149,8 +166,25 @@ def photo_quick_reply() -> list[QuickReplyItem]:
     ]
 
 
+def token_of(draft: DraftSnapshot) -> Token:
+    return Token(draft.draft_id, draft.version)
+
+
+def is_add_command(text: str) -> bool:
+    return ADD_PATTERN.fullmatch(text) is not None
+
+
 def _text(text: str, **extra: object) -> dict:
     return {"type": "text", "text": text, "wrap": True, "size": "sm", **extra}
+
+
+def _postback(token: Token, button: Button) -> dict:
+    return {
+        "type": "postback",
+        "label": button.label[:_BUTTON_LABEL],
+        "data": token.data(button),
+        "displayText": button.label[:300],
+    }
 
 
 def _button(token: Token, button: Button) -> dict:
@@ -158,12 +192,7 @@ def _button(token: Token, button: Button) -> dict:
         "type": "button",
         "height": "sm",
         "style": "link" if button.style == "danger" else button.style,
-        "action": {
-            "type": "postback",
-            "label": button.label[:_BUTTON_LABEL],
-            "data": token.data(button),
-            "displayText": button.label[:300],
-        },
+        "action": _postback(token, button),
     }
     color = {"primary": BRAND_NAVY, "link": BRAND_NAVY, "danger": _DANGER}.get(button.style)
     if color:
@@ -231,6 +260,33 @@ def bubble(
 
 def paragraph(text: str) -> dict:
     return _text(text)
+
+
+def _tile(token: Token, button: Button, note: str) -> dict:
+    return {
+        "type": "box",
+        "layout": "vertical",
+        "flex": 1,
+        "paddingAll": "8px",
+        "cornerRadius": "8px",
+        "borderWidth": "1px",
+        "borderColor": BRAND_NAVY,
+        "action": _postback(token, button),
+        "contents": [
+            _text(button.label, align="center", weight="bold", color=BRAND_NAVY),
+            {"type": "text", "text": note, "size": "xs", "align": "center", "color": TEXT_SECONDARY},
+        ],
+    }
+
+
+def tile_rows(token: Token, tiles: Sequence[tuple[Button, str]]) -> list[dict]:
+    """Small (button, note) tap targets, three to a row, for choices too many for full buttons."""
+    rows = []
+    for start in range(0, len(tiles), _TILES_PER_ROW):
+        cells = [_tile(token, button, note) for button, note in tiles[start : start + _TILES_PER_ROW]]
+        blanks = [{"type": "filler"}] * (_TILES_PER_ROW - len(cells))
+        rows.append({"type": "box", "layout": "horizontal", "spacing": "8px", "contents": [*cells, *blanks]})
+    return rows
 
 
 def edit_row(token: Token, number: int, title: str, value: str) -> dict:

@@ -35,16 +35,20 @@ ACTIVE_STATES = (DraftState.NOTICE, DraftState.COLLECTING, DraftState.REVIEW, Dr
 
 PAUSABLE_STATES = (DraftState.COLLECTING, DraftState.REVIEW)
 
+# The answer that sets a booking apart from a report.
+BOOKING_MARKER = ("draft_kind", "booking")
 # pending_field value while waiting for the citizen to confirm a cancel.
 CONFIRM_CANCEL = "confirm_cancel"
 
 # Answers that stop being valid when their parent answer changes. Field names
-# follow the chat intake contract.
+# follow the chat intake contract and the booking request.
 _DEPENDENT_FIELDS = {
     "topic_category_id": ("topic_subcategory_id",),
     "province_id": ("district_id", "sub_district_id"),
     "district_id": ("sub_district_id",),
     "media_ids": ("media_offer",),
+    "service_type": ("service_topic", "booking_date", "booking_time"),
+    "booking_date": ("booking_time",),
 }
 
 

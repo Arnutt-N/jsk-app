@@ -95,6 +95,8 @@ def stub_db_calls():
 
     with patch.object(booking_service, "_acquire_booking_day_lock", new=_record("lock", None)), \
          patch.object(booking_service, "_count_active_in_slot", new=_record("count", 0)), \
+         patch.object(booking_service, "_acquire_citizen_lock", new=_record("citizen lock", None)), \
+         patch.object(booking_service, "has_reached_booking_limit", new=_record("limit", False)), \
          patch.object(booking_service, "_has_active_booking", new=_record("dup", False)), \
          patch.object(booking_service, "_next_queue_number", new=_record("queue", "260819-001")):
         yield calls
@@ -131,9 +133,7 @@ async def test_a_booking_without_a_topic_still_works(stub_db_calls):
 async def test_the_slot_lock_is_taken_before_anything_is_counted(stub_db_calls):
     """Counting before locking is the phantom-row race this feature must avoid."""
     await _create()
-    assert stub_db_calls[0] == "lock", f"lock must come first, got {stub_db_calls}"
-    assert "count" in stub_db_calls
-    assert stub_db_calls.index("lock") < stub_db_calls.index("count")
+    assert stub_db_calls == ["citizen lock", "dup", "limit", "lock", "count", "queue"]
 
 
 @pytest.mark.asyncio
@@ -144,7 +144,7 @@ async def test_queue_number_is_allocated_inside_the_lock(stub_db_calls):
 
 
 @pytest.mark.asyncio
-async def test_lock_is_scoped_to_the_booking_day_not_the_slot():
+async def test_lock_is_scoped_to_the_booking_day_not_the_slot(stub_db_calls):
     """The lock has to cover queue numbering too, which is a per-day sequence.
 
     A slot-scoped lock would leave two bookings in *different* slots on the same
@@ -157,10 +157,7 @@ async def test_lock_is_scoped_to_the_booking_day_not_the_slot():
     async def _capture(db, booking_date):
         captured["booking_date"] = booking_date
 
-    with patch.object(booking_service, "_acquire_booking_day_lock", new=_capture), \
-         patch.object(booking_service, "_count_active_in_slot", new=AsyncMock(return_value=0)), \
-         patch.object(booking_service, "_has_active_booking", new=AsyncMock(return_value=False)), \
-         patch.object(booking_service, "_next_queue_number", new=AsyncMock(return_value="260819-001")):
+    with patch.object(booking_service, "_acquire_booking_day_lock", new=_capture):
         await _create()
 
     assert captured == {"booking_date": TARGET}
@@ -181,32 +178,23 @@ async def test_booking_succeeds_when_the_slot_has_room(stub_db_calls):
 
 
 @pytest.mark.asyncio
-async def test_a_full_slot_is_rejected():
-    with patch.object(booking_service, "_acquire_booking_day_lock", new=AsyncMock()), \
-         patch.object(booking_service, "_has_active_booking", new=AsyncMock(return_value=False)), \
-         patch.object(booking_service, "_count_active_in_slot", new=AsyncMock(return_value=2)), \
-         patch.object(booking_service, "_next_queue_number", new=AsyncMock()):
+async def test_a_full_slot_is_rejected(stub_db_calls):
+    with patch.object(booking_service, "_count_active_in_slot", new=AsyncMock(return_value=2)):
         with pytest.raises(SlotFullError):
             await _create(config=_config(slot_capacity=2))
 
 
 @pytest.mark.asyncio
-async def test_capacity_check_uses_greater_than_or_equal():
+async def test_capacity_check_uses_greater_than_or_equal(stub_db_calls):
     """An over-filled slot (capacity lowered later) must still reject."""
-    with patch.object(booking_service, "_acquire_booking_day_lock", new=AsyncMock()), \
-         patch.object(booking_service, "_has_active_booking", new=AsyncMock(return_value=False)), \
-         patch.object(booking_service, "_count_active_in_slot", new=AsyncMock(return_value=9)), \
-         patch.object(booking_service, "_next_queue_number", new=AsyncMock()):
+    with patch.object(booking_service, "_count_active_in_slot", new=AsyncMock(return_value=9)):
         with pytest.raises(SlotFullError):
             await _create(config=_config(slot_capacity=2))
 
 
 @pytest.mark.asyncio
-async def test_same_user_cannot_double_book_the_same_slot():
-    with patch.object(booking_service, "_acquire_booking_day_lock", new=AsyncMock()), \
-         patch.object(booking_service, "_has_active_booking", new=AsyncMock(return_value=True)), \
-         patch.object(booking_service, "_count_active_in_slot", new=AsyncMock(return_value=0)), \
-         patch.object(booking_service, "_next_queue_number", new=AsyncMock()):
+async def test_same_user_cannot_double_book_the_same_slot(stub_db_calls):
+    with patch.object(booking_service, "_has_active_booking", new=AsyncMock(return_value=True)):
         with pytest.raises(DuplicateBookingError):
             await _create()
 

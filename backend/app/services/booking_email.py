@@ -8,7 +8,7 @@ import smtplib
 from email.message import EmailMessage
 
 from app.core.config import settings
-from app.models.booking import service_label
+from app.models.booking import ARRIVE_EARLY_TEXT, service_label
 from app.services.delivery_outcome import DeliveryOutcome
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ def build_confirmation_email(booking) -> tuple[str, str]:
     body = (
         "การจองคิวของท่านสำเร็จแล้ว\n\n"
         f"{_booking_line(booking)}\n\n"
-        "กรุณามาก่อนเวลานัด 15 นาที\n"
+        f"{ARRIVE_EARLY_TEXT}\n"
         "ข้อความนี้ส่งอัตโนมัติ กรุณาอย่าตอบกลับ"
     )
     return subject, body
@@ -46,7 +46,7 @@ def build_reminder_email(booking) -> tuple[str, str]:
     body = (
         "แจ้งเตือนนัดหมายที่กำลังจะถึง\n\n"
         f"{_booking_line(booking)}\n\n"
-        "กรุณามาก่อนเวลานัด 15 นาที\n"
+        f"{ARRIVE_EARLY_TEXT}\n"
         "ข้อความนี้ส่งอัตโนมัติ กรุณาอย่าตอบกลับ"
     )
     return subject, body

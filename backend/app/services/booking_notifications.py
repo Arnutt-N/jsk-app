@@ -5,6 +5,7 @@ from typing import Any, Optional
 from linebot.v3.messaging import FlexContainer, FlexMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.session import AsyncSessionLocal
 from app.models.booking import Booking, service_label
 from app.models.user import User
 from app.services.booking_email import (
@@ -131,8 +132,8 @@ async def _push_flex(
     return True
 
 
-async def notify_booking_confirmed(db: AsyncSession, booking: Booking, user) -> bool:
-    """Never raises."""
+async def notify_booking_confirmed(db: AsyncSession, booking: Booking, user, *, push: bool = True) -> bool:
+    """Never raises. ``push=False`` when LINE already showed the citizen this booking."""
     try:
         config = await load_booking_config(db)
         sent = False
@@ -143,7 +144,7 @@ async def notify_booking_confirmed(db: AsyncSession, booking: Booking, user) -> 
                     sent = True
             except Exception as exc:
                 logger.error("Booking confirmation email failed for %s: %s", _describe(booking), exc)
-        if config.line_enabled:
+        if push and config.line_enabled:
             try:
                 if await _push_flex(
                     db,
@@ -158,6 +159,19 @@ async def notify_booking_confirmed(db: AsyncSession, booking: Booking, user) -> 
     except Exception as exc:
         logger.error("Booking confirmation failed for %s: %s", _describe(booking), exc)
         return False
+
+
+async def notify_chat_booking(booking_id: int) -> None:
+    """The email and staff alert for a booking whose receipt was the chat reply. Never raises."""
+    try:
+        async with AsyncSessionLocal() as db:
+            booking = await db.get(Booking, booking_id)
+            if booking is None:
+                return
+            await notify_booking_confirmed(db, booking, None, push=False)
+            await notify_staff_new_booking(db, booking)
+    except Exception as exc:
+        logger.error("Chat booking %s was saved but not announced: %s", booking_id, type(exc).__name__)
 
 
 async def notify_staff_new_booking(

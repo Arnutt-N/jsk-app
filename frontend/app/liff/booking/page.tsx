@@ -448,6 +448,8 @@ export default function LiffBookingPage() {
         return
       }
       setError(err instanceof Error ? err.message : 'จองคิวไม่สำเร็จ')
+      // Too many upcoming bookings already: another time would be refused too.
+      if (err instanceof BookingApiError && err.status === 403) return
       // The slot may have filled while the form was open — refresh it so the
       // citizen sees the real state instead of a stale "available" button.
       if (serviceType && selectedDate) void loadSlots(serviceType, selectedDate, { force: true })
@@ -621,8 +623,8 @@ export default function LiffBookingPage() {
                   </div>
                   <p className="mt-5 text-center text-xs text-text-tertiary">
                     {confirmed.email
-                      ? 'ระบบได้ส่งรายละเอียดไปยังอีเมลของท่านแล้ว กรุณามาก่อนเวลานัด 10 นาที'
-                      : 'ระบบได้ส่งรายละเอียดไปยัง LINE ของท่านแล้ว กรุณามาก่อนเวลานัด 10 นาที'}
+                      ? 'ระบบได้ส่งรายละเอียดไปยังอีเมลของท่านแล้ว กรุณามาก่อนเวลานัด 15 นาที'
+                      : 'ระบบได้ส่งรายละเอียดไปยัง LINE ของท่านแล้ว กรุณามาก่อนเวลานัด 15 นาที'}
                   </p>
                   <div className="mt-5 space-y-2">
                     <Button

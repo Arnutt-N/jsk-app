@@ -1018,6 +1018,22 @@ describe('wizard navigation', () => {
     expect(screen.queryByRole('heading', { name: 'เลือกวันที่' })).not.toBeInTheDocument()
   })
 
+  it('stays on the review when the citizen already holds the most bookings allowed', async () => {
+    stubFetch({ submitStatus: 403 })
+    const user = userEvent.setup()
+    renderPage()
+    await chooseService()
+    await user.click(await screen.findByRole('button', { name: 'ถัดไป' }))
+    await user.click(await screen.findByRole('button', { name: /09:30/ }))
+    await user.click(await screen.findByRole('button', { name: 'ถัดไป' }))
+    await user.click(await screen.findByRole('button', { name: 'ถัดไป' }))
+    await user.click(screen.getByRole('button', { name: 'ยืนยันการจอง' }))
+
+    expect(await screen.findByText('slot just filled')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'ยืนยันการจอง' })).toBeEnabled()
+    expect(screen.queryByRole('heading', { name: 'เลือกวันที่' })).not.toBeInTheDocument()
+  })
+
   it('sends the citizen back to datetime when the slot fills during submit', async () => {
     stubFetch({ submitStatus: 409 })
     const user = userEvent.setup()

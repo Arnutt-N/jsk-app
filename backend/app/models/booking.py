@@ -117,6 +117,10 @@ class Booking(Base):
     )
 
 
+# Said by LINE and email alike.
+ARRIVE_EARLY_TEXT = "กรุณามาก่อนเวลานัด 15 นาที"
+
+
 def service_label(booking: Booking) -> str:
     """The booked topic type with its detail, the way people read it."""
     return " · ".join(part for part in (booking.service_type, booking.service_topic) if part) or "-"

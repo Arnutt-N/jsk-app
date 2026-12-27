@@ -28,6 +28,7 @@ from app.services.booking_service import (
     BookingConfig,
     ReminderUnit,
     SlotFullError,
+    TooManyBookingsError,
     create_booking,
 )
 
@@ -130,39 +131,45 @@ async def race():
 async def _clear(db: AsyncSession) -> None:
     """Bookings first — they carry the FK that would pin the racers in place.
 
-    Scoped to TARGET as well as the service name: a shared development database
-    may hold rows for other dates that this test has no business deleting.
+    Only the racers' own rows: a shared development database may hold bookings
+    that this test has no business deleting.
     """
-    await db.execute(
-        delete(Booking).where(
-            Booking.service_type == SERVICE,
-            Booking.booking_date == TARGET,
-        )
-    )
+    racers = select(User.id).where(User.username.in_(RACE_USERNAMES))
+    await db.execute(delete(Booking).where(Booking.user_id.in_(racers)))
     await db.execute(delete(User).where(User.username.in_(RACE_USERNAMES)))
     await db.commit()
 
 
-async def _attempt(db: AsyncSession, user_id: int, capacity: int):
+async def _book(
+    db: AsyncSession, user_id: int, capacity: int, *, day: date = TARGET, slot: time = SLOT
+) -> Booking:
+    """Book without committing, so the caller decides when the locks are released."""
+    return await create_booking(
+        db,
+        user_id=user_id,
+        service_type=SERVICE,
+        booking_date=day,
+        booking_time=slot,
+        contact_name="ผู้ทดสอบ",
+        phone_number=None,
+        note=None,
+        config=_config(capacity),
+        day_hours=_open_hours(),
+    )
+
+
+async def _attempt(db: AsyncSession, user_id: int, capacity: int, *, day: date = TARGET, slot: time = SLOT):
     """Run one booking attempt to completion, returning the outcome."""
     try:
-        booking = await create_booking(
-            db,
-            user_id=user_id,
-            service_type=SERVICE,
-            booking_date=TARGET,
-            booking_time=SLOT,
-            contact_name="ผู้ทดสอบ",
-            phone_number=None,
-            note=None,
-            config=_config(capacity),
-            day_hours=_open_hours(),
-        )
+        booking = await _book(db, user_id, capacity, day=day, slot=slot)
         await db.commit()
         return ("ok", booking.queue_number)
     except SlotFullError:
         await db.rollback()
         return ("full", None)
+    except TooManyBookingsError:
+        await db.rollback()
+        return ("limit", None)
     except Exception as exc:  # pragma: no cover - surfaces real infra failures
         await db.rollback()
         return ("error", repr(exc))
@@ -236,3 +243,53 @@ async def test_the_advisory_lock_is_actually_held_until_commit(race):
     await db_a.commit()  # releases the transaction-scoped lock
     assert await asyncio.wait_for(task, timeout=5) == "acquired"
     await db_b.rollback()
+
+
+async def _hold(db: AsyncSession, user_id: int, *days: int, status: BookingStatus = BookingStatus.CONFIRMED) -> None:
+    """Bookings this user already has, one on each of these days from today."""
+    db.add_all(
+        Booking(
+            user_id=user_id,
+            service_type=SERVICE,
+            booking_date=date.today() + timedelta(days=day),
+            booking_time=SLOT,
+            status=status,
+        )
+        for day in days
+    )
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_fourth_upcoming_booking_is_refused(race):
+    await _hold(race.db_a, race.user_a, 4, 5, 6)
+
+    assert await _attempt(race.db_a, race.user_a, capacity=5) == ("limit", None)
+    assert (await _attempt(race.db_b, race.user_b, capacity=5))[0] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_past_and_cancelled_bookings_do_not_count_towards_the_limit(race):
+    await _hold(race.db_a, race.user_a, 4, 5)
+    await _hold(race.db_a, race.user_a, -1, -2)
+    await _hold(race.db_a, race.user_a, 6, 7, status=BookingStatus.CANCELLED)
+
+    assert (await _attempt(race.db_a, race.user_a, capacity=5))[0] == "ok"
+    assert (await _attempt(race.db_a, race.user_a, capacity=5, slot=time(11, 0)))[0] == "limit"
+
+
+@pytest.mark.asyncio
+async def test_one_citizen_booking_two_days_at_once_stays_within_the_limit(race):
+    """The day lock does not help here: the two bookings are on different days."""
+    await _hold(race.db_a, race.user_a, 4, 5)
+
+    await _book(race.db_a, race.user_a, capacity=5, day=date.today() + timedelta(days=6))
+    second = asyncio.create_task(
+        _attempt(race.db_b, race.user_a, capacity=5, day=date.today() + timedelta(days=7))
+    )
+    # Long enough for the second booking to finish if nothing makes it wait.
+    await asyncio.sleep(1)
+    assert not second.done()
+    await race.db_a.commit()
+
+    assert await second == ("limit", None)
