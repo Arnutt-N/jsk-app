@@ -98,9 +98,14 @@ class BookingWindowError(BookingError):
     """booking_date เกิน min(MAX_ADVANCE_BOOKING_DAYS, advance_days) หรือเป็นอดีต."""
 
 
+def advance_cap(advance_days: int) -> int:
+    """How many days ahead can really be booked."""
+    return min(MAX_ADVANCE_BOOKING_DAYS, advance_days)
+
+
 def validate_booking_date(target: date, advance_days: int, today: date) -> int:
     """Hard cap of 62 days, tightened further by the per-service advance_days."""
-    cap = min(MAX_ADVANCE_BOOKING_DAYS, advance_days)
+    cap = advance_cap(advance_days)
     delta = (target - today).days
     if delta < 0 or delta > cap:
         raise BookingWindowError(cap)

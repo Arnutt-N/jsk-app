@@ -86,6 +86,9 @@ class ContactFields(BaseModel):
     two schemas, so they live on one base both inherit from.
     """
 
+    # A refused value is personal data, and the error text ends up in logs.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     contact_name: Optional[str] = Field(default=None, max_length=120)
     phone_number: Optional[str] = Field(default=None, max_length=20)
     note: Optional[str] = Field(default=None, max_length=1000)

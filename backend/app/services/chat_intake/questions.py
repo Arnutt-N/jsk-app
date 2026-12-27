@@ -14,6 +14,7 @@ from app.services.chat_intake.contract import (
     PREFIXES,
     ChatIntakeDraft,
     is_email,
+    max_length_of,
     normalize_phone,
 )
 from app.services.chat_intake.storage import photo_ids
@@ -73,7 +74,7 @@ _PROMPTS = {
     "photos": "ส่งรูปภาพได้ไม่เกิน 3 รูป หรือพิมพ์ “ข้าม”",
 }
 _MAX_LENGTHS = {
-    field: next(rule.max_length for rule in ChatIntakeDraft.model_fields[field].metadata if hasattr(rule, "max_length"))
+    field: max_length_of(ChatIntakeDraft, field)
     for field in ("description", "firstname", "lastname", "email")
 }
 _CHOICE_FIELDS = frozenset(
@@ -88,6 +89,7 @@ SKIP = "ข้าม"
 DONE = "เสร็จแล้ว"
 _REVIEW_DESCRIPTION_LIMIT = 300
 _CARD_DESCRIPTION_LIMIT = 40
+EMAIL_PROBLEM = "อีเมลไม่ถูกต้อง กรุณาพิมพ์ใหม่ หรือพิมพ์ “ข้าม” ค่ะ"
 NO_CHOICES_TEXT = "ขณะนี้ไม่มีตัวเลือกให้เลือกค่ะ พิมพ์ “ย้อนกลับ” เพื่อแก้ข้อก่อนหน้า หรือ “ยกเลิก” ค่ะ"
 # LINE limits a text message to 5000 UTF-16 units; an emoji takes two.
 _DETAIL_PAGE_SIZE = 2400
@@ -105,11 +107,22 @@ def first_unanswered(answers: Mapping[str, str]) -> str | None:
     return next((field for field in FIELDS if field not in answers), None)
 
 
+def split_page(pending_field: str | None) -> tuple[str, int]:
+    """A pending field is stored as "field" or "field@page"."""
+    name, _, page = (pending_field or "").partition("@")
+    return name, int(page or 0)
+
+
+def turned_page(field: str, page: int, text: str) -> str:
+    """The pending field for the next or previous page of choices."""
+    return f"{field}@{max(page + (1 if text == NEXT_PAGE else -1), 0)}"
+
+
 def current_question(draft: DraftSnapshot) -> tuple[str | None, int]:
     """Field being asked and its choice page. None means everything is answered."""
-    name, _, page = (draft.pending_field or "").partition("@")
+    name, page = split_page(draft.pending_field)
     if name in FIELDS:
-        return name, int(page or 0)
+        return name, page
     return first_unanswered(dict(draft.answers)), 0
 
 
@@ -153,7 +166,7 @@ async def load_choices(db: AsyncSession, field: str, answers: Mapping[str, str])
     return [(str(row_id), name.strip()) for row_id, name in rows if name.strip()]
 
 
-def _polite(prompt: str) -> str:
+def polite(prompt: str) -> str:
     """The question as a message. Card headers use the bare prompt."""
     # Thai puts a space before the particle after a closing quote or bracket.
     return f"{prompt} ค่ะ" if prompt.endswith(("”", ")")) else f"{prompt}ค่ะ"
@@ -192,7 +205,7 @@ async def question_text(
     choices: list[tuple[str, str]] | None = None,
 ) -> str:
     section, fields = next(item for item in _SECTIONS.items() if field in item[1])
-    lines = [f"{section} ({fields.index(field) + 1}/{len(fields)})", _polite(_PROMPTS[field])]
+    lines = [f"{section} ({fields.index(field) + 1}/{len(fields)})", polite(_PROMPTS[field])]
     if is_choice(field):
         if choices is None:
             choices = await load_choices(db, field, answers)
@@ -245,14 +258,16 @@ async def parse_answer(
         if text == SKIP:
             return "", ""
         if len(text) > _MAX_LENGTHS[field] or not is_email(text):
-            return None, "อีเมลไม่ถูกต้อง กรุณาพิมพ์ใหม่ หรือพิมพ์ “ข้าม” ค่ะ"
+            return None, EMAIL_PROBLEM
         return text, ""
+    if field in {"firstname", "lastname"}:
+        text = " ".join(text.split())
     if not text or len(text) > _MAX_LENGTHS[field]:
         return None, f"กรุณาพิมพ์ 1 ถึง {_MAX_LENGTHS[field]} ตัวอักษรค่ะ"
     return text, ""
 
 
-def _masked(field: str, value: str) -> str:
+def masked(field: str, value: str) -> str:
     if field == "phone_number":
         return "•" * max(len(value) - 3, 0) + value[-3:]
     local, _, domain = value.partition("@")
@@ -273,7 +288,7 @@ async def review_rows(db: AsyncSession, answers: Mapping[str, str]) -> list[tupl
         elif not value:
             value = "-"
         elif field in {"phone_number", "email"}:
-            value = _masked(field, value)
+            value = masked(field, value)
         elif len(value) > _REVIEW_DESCRIPTION_LIMIT:
             value = value[:_REVIEW_DESCRIPTION_LIMIT] + "… (พิมพ์ “ดูรายละเอียด” เพื่ออ่านทั้งหมดค่ะ)"
         rows.append((number, _TITLES[field], value))

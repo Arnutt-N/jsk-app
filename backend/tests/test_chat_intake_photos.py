@@ -192,7 +192,7 @@ async def test_a_tap_that_loses_a_race_is_answered_not_dropped(chat, monkeypatch
     async def lost(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(routing, "transition_draft", lost)
+    monkeypatch.setattr("app.services.chat_intake.storage.transition_draft", lost)
 
     _, reply = await _tap(chat, _buttons(review)["แก้ไข ชื่อ"])
 

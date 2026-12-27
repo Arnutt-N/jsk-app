@@ -9,6 +9,9 @@ _BOOKING_STATUS_MAP = {
 }
 
 
+ARRIVE_EARLY_TEXT = "กรุณามาก่อนเวลานัด 10 นาที"
+
+
 def _format_thai_date(value):
     """Render a date as d/m/พ.ศ. — Buddhist era is what the counter uses."""
     if not value:
@@ -89,7 +92,7 @@ def build_booking_confirmation(booking, *, title="✅ จองคิวสำ�
             "contents": [
                 {
                     "type": "text",
-                    "text": "กรุณามาก่อนเวลานัด 10 นาที",
+                    "text": ARRIVE_EARLY_TEXT,
                     "size": "xs",
                     "align": "center",
                     "color": TEXT_SECONDARY,
@@ -103,9 +106,9 @@ def build_booking_confirmation(booking, *, title="✅ จองคิวสำ�
 def build_booking_list(bookings, *, intake_voice: bool = False):
     """Bubble listing a citizen's upcoming bookings, for the 'คิว' query.
 
-    ``intake_voice`` addresses the citizen the way chat intake does.
+    ``intake_voice`` addresses the citizen the way chat intake does. Chat intake
+    answers an empty list itself.
     """
-    you, ending, closing = ("ท่าน", "ค่ะ", "ค่ะ") if intake_voice else ("คุณ", "", "ครับ")
     if not bookings:
         return {
             "type": "bubble",
@@ -115,7 +118,7 @@ def build_booking_list(bookings, *, intake_voice: bool = False):
                 "contents": [
                     {
                         "type": "text",
-                        "text": f"ไม่พบคิวนัดหมายของ{you}{ending}",
+                        "text": "ไม่พบคิวนัดหมายของคุณ",
                         "weight": "bold",
                         "size": "md",
                         "align": "center",
@@ -123,7 +126,7 @@ def build_booking_list(bookings, *, intake_voice: bool = False):
                     },
                     {
                         "type": "text",
-                        "text": f"ท่านสามารถจองคิวนัดหมายได้จากเมนูด้านล่าง{closing}",
+                        "text": "ท่านสามารถจองคิวนัดหมายได้จากเมนูด้านล่างครับ",
                         "size": "xs",
                         "align": "center",
                         "color": TEXT_SECONDARY,
@@ -192,7 +195,7 @@ def build_booking_list(bookings, *, intake_voice: bool = False):
             "type": "box",
             "layout": "vertical",
             "contents": [
-                {"type": "text", "text": f"📅 คิวนัดหมายของ{you}", "weight": "bold", "size": "xl", "color": BRAND_PRIMARY},
+                {"type": "text", "text": f"📅 คิวนัดหมายของ{'ท่าน' if intake_voice else 'คุณ'}", "weight": "bold", "size": "xl", "color": BRAND_PRIMARY},
                 {"type": "text", "text": f"{len(bookings)} รายการ", "size": "xs", "color": TEXT_SECONDARY},
             ],
         },

@@ -6,7 +6,6 @@ request and the new photos. It never asks an intake question.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from functools import partial
@@ -19,25 +18,29 @@ from app.models.service_request import RequestStatus, ServiceRequest
 from app.models.user import User
 from app.services import staff_alerts
 from app.services.chat_intake.cards import (
+    ADD_COMMAND,
+    ADD_PATTERN,
     CANCEL_COMMAND,
     ENTRY_COMMANDS,
     REMOVE_PHOTO_COMMAND,
     RESUME_COMMAND,
     Button,
     IntakeReply,
-    Token,
     bubble,
+    is_add_command,
     message_quick_reply,
     paragraph,
     photo_quick_reply,
+    token_of,
     with_lead,
 )
 from app.services.chat_intake.storage import (
     MAX_PHOTOS,
+    Apply,
     create_draft,
+    draft_applier,
     load_draft,
     photo_ids,
-    transition_draft,
 )
 from app.services.chat_intake.submission import (
     CONSENT_CHANGED_TEXT,
@@ -54,16 +57,13 @@ from app.services.chat_intake.transitions import (
     RecordAnswer,
     ResumeIntake,
     SubmitDraft,
-    TransitionAction,
 )
 from app.services.consent_text import load_consent
 from app.services.service_request_intake import media_attachment
 
 TARGET_FIELD = "supplement_target"
 CLOSED_STATUSES = (RequestStatus.COMPLETED, RequestStatus.REJECTED)
-ADD_COMMAND = "เพิ่มรูป"
 CONFIRM_COMMAND = "ยืนยันเพิ่มรูป"
-ADD_PATTERN = re.compile(rf"{ADD_COMMAND}(?: #?([0-9]{{1,9}}))?")
 _LIST_LIMIT = 5
 
 _STAFF_HINT = "หากต้องการความช่วยเหลือ พิมพ์ “ติดต่อเจ้าหน้าที่” ค่ะ"
@@ -92,10 +92,6 @@ def photo_buffer():
 def target_of(draft: DraftSnapshot) -> int | None:
     value = dict(draft.answers).get(TARGET_FIELD)
     return int(value) if value else None
-
-
-def is_add_command(text: str) -> bool:
-    return ADD_PATTERN.fullmatch(text) is not None
 
 
 def _file_count():
@@ -132,31 +128,13 @@ async def room(db: AsyncSession, draft: DraftSnapshot) -> int:
 
 
 async def _close(
-    apply: Callable[[TransitionAction], Awaitable[DraftSnapshot | None]], owner_key: str, refusal: str
+    apply: Apply, owner_key: str, refusal: str
 ) -> IntakeReply | str:
     """Drop a draft whose request takes no more photos and say why."""
     if not await apply(CancelDraft(confirmed=True)):
         return ""
     await photo_buffer().clear(f"user:{owner_key}")
     return IntakeReply(refusal)
-
-
-def _applier(
-    db: AsyncSession, draft: DraftSnapshot, *, now: datetime, event_id: str
-) -> Callable[[TransitionAction], Awaitable[DraftSnapshot | None]]:
-    async def apply(action: TransitionAction) -> DraftSnapshot | None:
-        return await transition_draft(
-            db,
-            owner_id=int(draft.owner_key),
-            channel=draft.channel,
-            draft_id=draft.draft_id,
-            expected_version=draft.version,
-            action=action,
-            now=now,
-            event_id=event_id,
-        )
-
-    return apply
 
 
 async def close_if_refused(
@@ -166,7 +144,7 @@ async def close_if_refused(
     refusal = _refusal(await _owned(db, int(draft.owner_key), target_of(draft)))
     if refusal is None:
         return None
-    return await _close(_applier(db, draft, now=now, event_id=event_id), draft.owner_key, refusal)
+    return await _close(draft_applier(db, draft, now=now, event_id=event_id), draft.owner_key, refusal)
 
 
 async def _offer_targets(db: AsyncSession, owner_id: int) -> IntakeReply:
@@ -218,7 +196,8 @@ async def start(
         now=now,
         idle_timeout=idle_timeout,
         event_id=event_id,
-        review_answers=((TARGET_FIELD, str(request.id)), ("media_ids", ",".join(kept))),
+        state=DraftState.REVIEW,
+        answers=((TARGET_FIELD, str(request.id)), ("media_ids", ",".join(kept))),
     )
     if draft is None:
         return ""
@@ -234,7 +213,7 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     if count and draft.state is not DraftState.PAUSED:
         text, draft = await consent_to_show(db, draft)
         consent = [text]
-    token = Token(draft.draft_id, draft.version)
+    token = token_of(draft)
     title = f"เพิ่มรูปในเรื่อง #{request_id}"
     cancel = Button(CANCEL_COMMAND, "cancel", style="link")
     if draft.state is DraftState.PAUSED:
@@ -311,7 +290,7 @@ async def handle(
     db: AsyncSession, draft: DraftSnapshot, text: str, *, now: datetime, event_id: str
 ) -> str | None:
     """One text while a supplement draft is open. None leaves it to other handlers."""
-    apply = _applier(db, draft, now=now, event_id=event_id)
+    apply = draft_applier(db, draft, now=now, event_id=event_id)
 
     if text == CANCEL_COMMAND:
         if not await apply(CancelDraft(confirmed=True)):
@@ -346,7 +325,7 @@ async def handle(
 async def _attach(
     db: AsyncSession,
     draft: DraftSnapshot,
-    apply: Callable[[TransitionAction], Awaitable[DraftSnapshot | None]],
+    apply: Apply,
     *,
     now: datetime,
 ) -> str:

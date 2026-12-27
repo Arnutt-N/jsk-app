@@ -14,7 +14,7 @@ from app.models import ChatIntakeDraft
 from app.models.geography import District, Province, SubDistrict
 from app.models.taxonomy import TaxonomyCategory, TaxonomyTopic
 from app.models.user import User
-from app.services.chat_intake import routing
+from app.services.chat_intake import report_cards, routing
 from app.services.chat_intake.storage import pause_open_draft
 from tests.test_chat_intake_storage import draft_sessions  # noqa: F401
 
@@ -166,8 +166,8 @@ async def test_back_revisits_the_previous_question(chat):
 async def test_cancel_asks_first_and_no_returns_to_the_question(chat):
     await _fill(chat, until="firstname")
 
-    assert await chat("ยกเลิก") == routing.CONFIRM_CANCEL_TEXT
-    assert await chat("อะไรนะ") == routing.CONFIRM_CANCEL_TEXT
+    assert await chat("ยกเลิก") == report_cards.CONFIRM_CANCEL_TEXT
+    assert await chat("อะไรนะ") == report_cards.CONFIRM_CANCEL_TEXT
     assert "กรุณาพิมพ์ชื่อ" in await chat("ไม่")
     await chat("ยกเลิก")
     assert await chat("ใช่") == routing.CANCELLED_TEXT

@@ -16,9 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.date_windows import BANGKOK
 from app.models.service_request import RequestStatus, ServiceRequest
 from app.models.user import User
-from app.services import booking_settings
 from app.services.booking_service import list_user_bookings
-from app.services.chat_intake import supplement
+from app.services.chat_intake import booking, supplement
 from app.services.chat_intake.access import intake_open_for
 from app.services.chat_intake.cards import (
     FAQ_BUTTON,
@@ -59,6 +58,7 @@ EMPTY_TEXT = (
     f"ยังไม่พบเรื่องที่ผูกกับบัญชี LINE นี้ค่ะ หากเคยยื่นเรื่องผ่านช่องทางอื่น พิมพ์ “{STAFF_BUTTON}” "
     f"หรือพิมพ์ “{_NEW}” เพื่อแจ้งเรื่องค่ะ"
 )
+NO_BOOKINGS_TEXT = "ไม่พบคิวนัดหมายของท่านค่ะ"
 PENDING_LEAD = "รายการที่ทำค้างไว้ยังอยู่ค่ะ ทำต่อได้ด้านล่างค่ะ"
 
 
@@ -107,9 +107,8 @@ def _topic(request: ServiceRequest) -> str:
 
 async def _menu(db: AsyncSession, owner_id: int) -> IntakeReply:
     labels = [("แจ้งเรื่อง", "แจ้งเรื่อง"), (_TRACK, _TRACK)]
-    booking = await booking_settings.load_booking_config(db)
-    if booking.enabled and booking.service_types:
-        labels += [("จองคิว", "จองคิว"), ("คิวของฉัน", "คิวของฉัน")]
+    if await booking.is_open(db):
+        labels += [(command, command) for command in (booking.START_COMMAND, booking.LIST_COMMAND)]
     # Answered by the admin's own keyword, so offer it only when one exists.
     if await is_exact_keyword(db, FAQ_BUTTON):
         labels.append((FAQ_BUTTON, FAQ_BUTTON))
@@ -188,9 +187,15 @@ async def _case(db: AsyncSession, owner_id: int, request_id: int) -> IntakeReply
 
 async def _bookings(db: AsyncSession, owner_id: int) -> IntakeReply:
     bookings = await list_user_bookings(db, owner_id)
-    text = f"คิวนัดหมายของท่าน {len(bookings)} รายการค่ะ" if bookings else "ไม่พบคิวนัดหมายของท่านค่ะ"
-    card = build_booking_list(bookings, intake_voice=True)
-    return IntakeReply(text, bubble=card, alt="คิวนัดหมายของท่าน")
+    if bookings:
+        card = build_booking_list(bookings, intake_voice=True)
+        return IntakeReply(f"คิวนัดหมายของท่าน {len(bookings)} รายการค่ะ", bubble=card, alt="คิวนัดหมายของท่าน")
+    if not await booking.is_open(db):
+        return IntakeReply(NO_BOOKINGS_TEXT)
+    command = booking.START_COMMAND
+    return IntakeReply(
+        f"{NO_BOOKINGS_TEXT} พิมพ์ “{command}” เพื่อจองคิวค่ะ", quick=message_quick_reply((command, command))
+    )
 
 
 async def _with_pending(db: AsyncSession, user: User, answer: IntakeReply, *, event_id: str) -> IntakeReply:
@@ -220,7 +225,8 @@ async def route_service_text(
         answer = await _case_list(db, user.id, int(page.group(1)))
     elif reference := _CASE_COMMAND.fullmatch(command):
         answer = await _case(db, user.id, int(reference.group(1)))
-    elif command in booking_commands:
+    elif command in booking_commands and command != booking.START_COMMAND:
+        # That one starts a booking here; elsewhere it still lists them.
         answer = await _bookings(db, user.id)
     else:
         return None

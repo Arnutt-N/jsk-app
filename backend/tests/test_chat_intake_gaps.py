@@ -15,7 +15,7 @@ from sqlalchemy import update
 from app.core.config import settings
 from app.models import ChatIntakeDraft
 from app.models.user import User
-from app.services.chat_intake import routing, supplement
+from app.services.chat_intake import report_cards, routing, supplement
 from app.services.chat_intake.storage import expire_idle_drafts, pause_open_draft
 from app.services.message_intake import message_handler
 from app.services.message_intake.pre_intake_photo_buffer import pre_intake_photo_buffer
@@ -275,7 +275,7 @@ async def test_entry_word_during_a_cancel_question_asks_it_again(chat):  # noqa:
 
     reply = await chat("แจ้งเรื่อง")
 
-    assert reply.startswith(routing.ACTIVE_TEXT) and routing.CONFIRM_CANCEL_TEXT in reply
+    assert reply.startswith(routing.ACTIVE_TEXT) and report_cards.CONFIRM_CANCEL_TEXT in reply
 
 
 def _handler(monkeypatch, *, chat_mode: str = "BOT", line_user_id_hash: str = "synthetic-hash"):

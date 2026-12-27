@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import TypeAlias
 
-from sqlalchemy import case, func, literal, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import case, cast, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_intake_draft import ChatIntakeDraft, ChatIntakeProcessedEvent
 from app.models.user import User
 from app.services.chat_intake.transitions import (
     ACTIVE_STATES,
+    BOOKING_MARKER,
     CONFIRM_CANCEL,
     PAUSABLE_STATES,
     DraftSnapshot,
@@ -25,15 +27,16 @@ from app.services.chat_intake.transitions import (
 from app.services.chat_intake.transitions import create_draft as new_draft
 
 _ACTIVE_STATES = tuple(state.value for state in ACTIVE_STATES)
-# pending_field left on an expired row whose notice was never acknowledged.
-_NEVER_STARTED = "never_started"
+# pending_field left on an expired row that never asked for photos: a report not started, or a booking.
+_NO_PHOTOS = "never_started"
 
 
 def _expire_if_idle(row: ChatIntakeDraft, *, now: datetime) -> DraftSnapshot:
     expired = expire_if_idle(_snapshot(row), now=now)
     if expired.version == row.version:
         return expired
-    row.pending_field = _NEVER_STARTED if row.state == DraftState.NOTICE.value else None
+    without_photos = row.state == DraftState.NOTICE.value or list(BOOKING_MARKER) in row.answers
+    row.pending_field = _NO_PHOTOS if without_photos else None
     row.state = expired.state.value
     row.version = expired.version
     row.answers = []
@@ -169,9 +172,9 @@ async def recently_submitted_draft_id(
 
 
 async def recently_expired(db: AsyncSession, *, owner_id: int, channel: str, now: datetime) -> bool:
-    """Whether the newest draft was started and lapsed within one more idle window."""
+    """Whether the newest draft took photos and lapsed within one more idle window."""
     row = await _newest_row(db, owner_id, channel)
-    if row is None or row.state != DraftState.EXPIRED.value or row.pending_field == _NEVER_STARTED:
+    if row is None or row.state != DraftState.EXPIRED.value or row.pending_field == _NO_PHOTOS:
         return False
     return now - row.idle_expires_at <= timedelta(seconds=row.idle_timeout_seconds)
 
@@ -202,6 +205,10 @@ async def expire_idle_drafts(db: AsyncSession, *, now: datetime) -> int:
 
     A transition holding the row lock makes this wait and re-check the deadline.
     """
+    without_photos = or_(
+        ChatIntakeDraft.state == DraftState.NOTICE.value,
+        cast(ChatIntakeDraft.answers, JSONB).contains([list(BOOKING_MARKER)]),
+    )
     result = await db.execute(
         update(ChatIntakeDraft)
         .where(ChatIntakeDraft.state.in_(_ACTIVE_STATES), ChatIntakeDraft.idle_expires_at <= now)
@@ -209,7 +216,7 @@ async def expire_idle_drafts(db: AsyncSession, *, now: datetime) -> int:
             state=DraftState.EXPIRED.value,
             version=ChatIntakeDraft.version + 1,
             answers=[],
-            pending_field=case((ChatIntakeDraft.state == DraftState.NOTICE.value, _NEVER_STARTED), else_=None),
+            pending_field=case((without_photos, _NO_PHOTOS), else_=None),
             updated_at=now,
         )
     )
@@ -239,9 +246,10 @@ async def create_draft(
     now: datetime,
     idle_timeout: timedelta,
     event_id: str | None = None,
-    review_answers: tuple[tuple[str, str], ...] | None = None,
+    state: DraftState = DraftState.NOTICE,
+    answers: tuple[tuple[str, str], ...] = (),
 ) -> DraftSnapshot | None:
-    """A new draft at the notice step, or already in review when its answers are given."""
+    """A new draft at the notice step, unless its flow starts further on."""
     if owner_id <= 0:
         raise ValueError("owner_id must identify an existing verified owner")
     if not channel.strip() or not draft_id.strip():
@@ -263,8 +271,7 @@ async def create_draft(
         now=now,
         idle_timeout=idle_timeout,
     )
-    if review_answers is not None:
-        snapshot = replace(snapshot, state=DraftState.REVIEW, answers=review_answers)
+    snapshot = replace(snapshot, state=state, answers=answers)
     active_query = _active_query(owner_id, channel).with_for_update()
     active_row = (await db.execute(active_query)).scalar_one_or_none()
     if active_row is not None:
@@ -344,3 +351,26 @@ async def transition_draft(
         row.updated_at = now
         await db.flush()
     return updated
+
+
+Apply: TypeAlias = Callable[[TransitionAction], Awaitable[DraftSnapshot | None]]
+
+
+def draft_applier(
+    db: AsyncSession, draft: DraftSnapshot, *, now: datetime, event_id: str
+) -> Apply:
+    """Apply actions to this version of the draft. None back means it moved on, or a redelivery."""
+
+    async def apply(action: TransitionAction) -> DraftSnapshot | None:
+        return await transition_draft(
+            db,
+            owner_id=int(draft.owner_key),
+            channel=draft.channel,
+            draft_id=draft.draft_id,
+            expected_version=draft.version,
+            action=action,
+            now=now,
+            event_id=event_id,
+        )
+
+    return apply

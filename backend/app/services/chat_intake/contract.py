@@ -45,6 +45,10 @@ def is_email(value: str) -> bool:
     return _EMAIL.fullmatch(value) is not None
 
 
+def max_length_of(model: type[BaseModel], field: str) -> int:
+    return next(rule.max_length for rule in model.model_fields[field].metadata if hasattr(rule, "max_length"))
+
+
 class ChatIntakeValidationError(ValueError):
     def __init__(self, field_errors: Mapping[str, str]) -> None:
         self.field_errors = dict(field_errors)
