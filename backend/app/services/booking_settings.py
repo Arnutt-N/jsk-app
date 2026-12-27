@@ -8,24 +8,34 @@ back to its default and is logged rather than propagated.
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from time import monotonic
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 from uuid import uuid4
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.pubsub_manager import pubsub_manager
 from app.core.redis_client import redis_client
-from app.services.booking_service import BookingConfig, ReminderUnit
+from app.models.booking import Booking
+from app.services.booking_service import (
+    BookingConfig,
+    ReminderUnit,
+    UnknownServiceTypeError,
+    local_now,
+)
 from app.services.settings_service import SettingsService
+from app.services.taxonomy_service import taxonomy_service
 
 logger = logging.getLogger(__name__)
 
 
 KEY_ENABLED = "booking_enabled"
-KEY_SERVICE_TYPES = "booking_service_types"
+# What can be booked is the shared topic list (`taxonomy_categories`), so only the
+# exceptions are stored. A type added there opens here without another step.
+KEY_CLOSED_SERVICE_TYPES = "booking_closed_service_types"
 KEY_SLOT_MINUTES = "booking_slot_minutes"
 KEY_SLOT_CAPACITY = "booking_slot_capacity"
 KEY_ADVANCE_DAYS = "booking_advance_days"
@@ -42,7 +52,7 @@ KEY_LINE_ENABLED = "booking_line_enabled"
 
 ALL_KEYS = (
     KEY_ENABLED,
-    KEY_SERVICE_TYPES,
+    KEY_CLOSED_SERVICE_TYPES,
     KEY_SLOT_MINUTES,
     KEY_SLOT_CAPACITY,
     KEY_ADVANCE_DAYS,
@@ -57,8 +67,8 @@ ALL_KEYS = (
     KEY_EMAIL_ENABLED,
     KEY_LINE_ENABLED,
 )
-# Booking starts switched off with no services listed: a half-configured feature
-# must not quietly start accepting public appointments.
+# Booking starts switched off: a half-configured feature must not quietly start
+# accepting public appointments.
 DEFAULTS = BookingConfig(
     enabled=False,
     service_types=(),
@@ -112,8 +122,8 @@ def _parse_json_list(raw: str, *, key: str) -> Optional[list]:
     return parsed
 
 
-def _parse_service_types(raw: str) -> Optional[tuple]:
-    items = _parse_json_list(raw, key=KEY_SERVICE_TYPES)
+def _parse_closed_service_types(raw: str) -> Optional[tuple]:
+    items = _parse_json_list(raw, key=KEY_CLOSED_SERVICE_TYPES)
     if items is None:
         return None
     return tuple(str(item) for item in items)
@@ -155,7 +165,7 @@ def _coalesce(raw: str, parser: Callable[[str], Any], default: Any) -> Any:
 
 
 async def _read_booking_config(db: AsyncSession) -> BookingConfig:
-    """Build a typed, immutable config from `system_settings`.
+    """Build a typed, immutable config from `system_settings`, topic types not filled in.
 
     Never raises: an unreadable value degrades to its default so the reminder
     loop and the public booking endpoints keep working. One query reads the
@@ -168,8 +178,11 @@ async def _read_booking_config(db: AsyncSession) -> BookingConfig:
 
     return BookingConfig(
         enabled=_coalesce(get(KEY_ENABLED), _parse_bool, DEFAULTS.enabled),
-        service_types=_coalesce(
-            get(KEY_SERVICE_TYPES), _parse_service_types, DEFAULTS.service_types
+        service_types=DEFAULTS.service_types,
+        closed_service_types=_coalesce(
+            get(KEY_CLOSED_SERVICE_TYPES),
+            _parse_closed_service_types,
+            DEFAULTS.closed_service_types,
         ),
         slot_minutes=_parse_int(
             get(KEY_SLOT_MINUTES) or DEFAULTS.slot_minutes,
@@ -304,6 +317,8 @@ async def handle_booking_config_invalidation(data: dict) -> None:
     if data.get("origin") == _WORKER_ORIGIN:
         return
     _invalidate_booking_config_cache()
+    # The other worker may have renamed a topic type.
+    taxonomy_service.invalidate()
 
 
 async def invalidate_booking_config_cluster() -> None:
@@ -311,7 +326,28 @@ async def invalidate_booking_config_cluster() -> None:
     await booking_config_cache.publish_invalidation()
 
 
+def _with_shared_topics(
+    config: BookingConfig, shared: Mapping[str, Sequence[str]]
+) -> BookingConfig:
+    offered = {
+        name: tuple(topics)
+        for name, topics in shared.items()
+        if name not in config.closed_service_types
+    }
+    return replace(config, service_types=tuple(offered), service_topics=offered)
+
+
 async def load_booking_config(db: AsyncSession, *, fresh: bool = False) -> BookingConfig:
+    """The booking settings with the topic types open right now.
+
+    The shared list has its own cache, cleared by its own editor, so it is joined
+    on every load instead of being held in this one.
+    """
+    stored = await _load_stored_config(db, fresh=fresh)
+    return _with_shared_topics(stored, await taxonomy_service.get_taxonomy_map(db))
+
+
+async def _load_stored_config(db: AsyncSession, *, fresh: bool) -> BookingConfig:
     global _cached_config, _cached_at, _cached_version
     now = monotonic()
     start_epoch = _cache_epoch
@@ -335,16 +371,31 @@ async def load_booking_config(db: AsyncSession, *, fresh: bool = False) -> Booki
     return config
 
 
+async def _read_closed_service_types(db: AsyncSession) -> tuple[str, ...]:
+    raw = await SettingsService.get_setting(db, KEY_CLOSED_SERVICE_TYPES, "")
+    return _coalesce(raw, _parse_closed_service_types, ())
+
+
 async def save_booking_config(
     db: AsyncSession,
     config: BookingConfig | BookingSettingsUpdate,
     *,
     invalidate_cache: bool = True,
 ) -> BookingConfig:
-    """Persist booking config atomically and optionally invalidate local cache."""
+    """Persist booking config atomically and optionally invalidate local cache.
+
+    Raises `UnknownServiceTypeError` for a type that is not on the shared list.
+    """
+    shared = await taxonomy_service.get_taxonomy_map(db)
+    unknown = [name for name in config.service_types if name not in shared]
+    if unknown:
+        raise UnknownServiceTypeError(", ".join(unknown))
+    # A closed type that is hidden for now stays closed for when it is shown again.
+    hidden = [name for name in await _read_closed_service_types(db) if name not in shared]
+    closed = [name for name in shared if name not in config.service_types] + hidden
     values: dict[str, str] = {
         KEY_ENABLED: "true" if config.enabled else "false",
-        KEY_SERVICE_TYPES: json.dumps(list(config.service_types), ensure_ascii=False),
+        KEY_CLOSED_SERVICE_TYPES: json.dumps(closed, ensure_ascii=False),
         KEY_SLOT_MINUTES: str(config.slot_minutes),
         KEY_SLOT_CAPACITY: str(config.slot_capacity),
         KEY_ADVANCE_DAYS: str(config.advance_days),
@@ -365,7 +416,31 @@ async def save_booking_config(
         values[KEY_LINE_ENABLED] = "true" if config.line_enabled else "false"
 
     await SettingsService.set_many(db, values)
-    result = config if isinstance(config, BookingConfig) else await _read_booking_config(db)
+    stored = config if isinstance(config, BookingConfig) else await _read_booking_config(db)
+    result = _with_shared_topics(replace(stored, closed_service_types=tuple(closed)), shared)
     if invalidate_cache:
         _invalidate_booking_config_cache()
     return result
+
+
+async def rename_service_type(db: AsyncSession, old: str, new: str) -> None:
+    """Carry a renamed topic type into booking.
+
+    The caller commits, then calls `invalidate_booking_config_cluster`.
+
+    Seats and closed types are matched by name, so without this a rename would
+    free every booked seat and reopen a closed type. Past bookings keep the name
+    they were made under.
+    """
+    await db.execute(
+        update(Booking)
+        .where(Booking.service_type == old, Booking.booking_date >= local_now().date())
+        .values(service_type=new)
+        .execution_options(synchronize_session=False)
+    )
+    closed = await _read_closed_service_types(db)
+    if old in closed:
+        renamed = [new if name == old else name for name in closed]
+        await SettingsService.set_many(
+            db, {KEY_CLOSED_SERVICE_TYPES: json.dumps(renamed, ensure_ascii=False)}
+        )

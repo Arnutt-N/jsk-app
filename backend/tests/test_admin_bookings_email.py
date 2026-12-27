@@ -23,6 +23,7 @@ def _booking(**overrides):
     values = {
         "queue_number": "261019-002",
         "service_type": "ปรึกษากฎหมาย",
+        "service_topic": None,
         "booking_date": date(2026, 8, 19),
         "booking_time": time(9, 30),
         "contact_name": "สมชาย ใจดี",

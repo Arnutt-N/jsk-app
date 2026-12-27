@@ -5,7 +5,7 @@ from typing import Any, Optional
 from linebot.v3.messaging import FlexContainer, FlexMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.booking import Booking
+from app.models.booking import Booking, service_label
 from app.models.user import User
 from app.services.booking_email import (
     build_confirmation_email,
@@ -168,7 +168,7 @@ async def notify_staff_new_booking(
         text = (
             "มีการจองคิวใหม่\n"
             f"คิว: {booking.queue_number or '-'}\n"
-            f"บริการ: {booking.service_type or '-'}\n"
+            f"บริการ: {service_label(booking)}\n"
             f"วันเวลา: {booking.booking_date} {booking.booking_time}\n"
             f"ผู้จอง: {contact_name or booking.contact_name or '-'}\n"
             f"โทร: {booking.phone_number or '-'}"

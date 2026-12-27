@@ -10,11 +10,14 @@ import {
 } from '@/lib/booking'
 import { API_BASE } from '@/lib/constants/api'
 import { logger } from '@/lib/logger'
+import type { TaxonomyTable } from '@/lib/taxonomy'
 
 import { createDraftStore, type BookingDraft, type DraftAction } from './draft'
 
 export interface BookingOptions {
   service_types: string[]
+  /** The shared details under each open type. */
+  service_topics: TaxonomyTable
   advance_days: number
   blackout_dates: string[]
   /** Range cap the backend advertises; the local 62 is only the fallback. */
@@ -29,6 +32,8 @@ export interface BookingStore {
   draft: BookingDraft
   dispatch: (action: DraftAction) => void
   options: BookingOptions | null
+  /** Ask again what is open for booking, after the server refused a choice. */
+  reloadOptions: () => void
   dateOptions: string[]
   availability: Availability | null
   loadingSlots: boolean
@@ -69,6 +74,8 @@ export function useBookingStore({
   const [store] = useState(() => createDraftStore())
   const [draft, setDraft] = useState<BookingDraft>(() => store.getDraft())
   const [options, setOptions] = useState<BookingOptions | null>(null)
+  const [optionsRequest, setOptionsRequest] = useState(0)
+  const reloadOptions = useCallback(() => setOptionsRequest((n) => n + 1), [])
   const [rangeByDate, setRangeByDate] = useState<Map<string, DayAvailability> | null>(null)
   const [rangeStatus, setRangeStatus] = useState<FetchStatus>('idle')
   const [slots, setSlots] = useState<Availability | null>(null)
@@ -163,7 +170,7 @@ export function useBookingStore({
     return () => {
       cancelled = true
     }
-  }, [dispatch, idToken, store])
+  }, [dispatch, idToken, optionsRequest, store])
 
   const dateOptions = useMemo(() => {
     if (!options) return []
@@ -254,6 +261,7 @@ export function useBookingStore({
     draft,
     dispatch,
     options,
+    reloadOptions,
     dateOptions,
     availability: slots,
     loadingSlots: slotsStatus === 'loading',

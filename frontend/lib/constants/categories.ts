@@ -73,12 +73,6 @@ export const TOPIC_OPTIONS: Record<string, string[]> = {
   ],
 };
 
-/** ตัวเลือกหัวข้อ (category) รูปแบบ {value,label} สำหรับ Select — อิงจาก TOPIC_OPTIONS */
-export const TOPIC_CATEGORY_OPTIONS = Object.keys(TOPIC_OPTIONS).map((v) => ({
-  value: v,
-  label: v,
-}));
-
 /**
  * ตรวจสอบว่าค่าที่กำหนดเป็นหมวดหมู่ที่ถูกต้องหรือไม่
  */

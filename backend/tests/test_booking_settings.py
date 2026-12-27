@@ -6,14 +6,16 @@ unit that no longer exists. The reminder scheduler re-reads this on every pass,
 so a parse error that raised would take the background loop down — it must fall
 back to a safe default and say so in the log instead.
 """
+import json
+from dataclasses import replace
 from datetime import date, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from app.services import booking_settings
-from app.services.booking_service import ReminderUnit
-from app.services.booking_settings import DEFAULTS, load_booking_config
+from app.services.booking_service import ReminderUnit, UnknownServiceTypeError
+from app.services.booking_settings import DEFAULTS, load_booking_config, save_booking_config
 
 
 @pytest.fixture(autouse=True)
@@ -38,8 +40,14 @@ def _stub_settings(values):
     return patch.object(booking_settings.SettingsService, "get_many", new=_get_many)
 
 
+SHARED_TOPICS = {"ปรึกษากฎหมาย": ["แพ่ง", "อาญา"], "ไกล่เกลี่ยข้อพิพาท": ["หนี้สิน"]}
+
+
 async def _load(values):
-    with _stub_settings(values):
+    shared = AsyncMock(return_value=SHARED_TOPICS)
+    with _stub_settings(values), patch.object(
+        booking_settings.taxonomy_service, "get_taxonomy_map", new=shared
+    ):
         return await load_booking_config(AsyncMock())
 
 
@@ -60,7 +68,23 @@ async def test_booking_is_disabled_by_default():
     """A half-configured feature must not quietly accept public bookings."""
     config = await _load({})
     assert config.enabled is False
-    assert config.service_types == ()
+
+
+@pytest.mark.asyncio
+async def test_every_shared_topic_type_is_open_until_staff_close_it():
+    config = await _load({})
+    assert config.service_types == ("ปรึกษากฎหมาย", "ไกล่เกลี่ยข้อพิพาท")
+    assert config.service_topics == {
+        "ปรึกษากฎหมาย": ("แพ่ง", "อาญา"),
+        "ไกล่เกลี่ยข้อพิพาท": ("หนี้สิน",),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_closed_topic_type_is_not_offered():
+    config = await _load({"booking_closed_service_types": '["ปรึกษากฎหมาย", "ไม่มีในรายการแล้ว"]'})
+    assert config.service_types == ("ไกล่เกลี่ยข้อพิพาท",)
+    assert "ปรึกษากฎหมาย" not in config.service_topics
 
 
 # --- happy path ---
@@ -71,7 +95,7 @@ async def test_values_are_parsed_into_typed_config():
     config = await _load(
         {
             "booking_enabled": "true",
-            "booking_service_types": '["ปรึกษากฎหมาย", "ไกล่เกลี่ยข้อพิพาท"]',
+            "booking_closed_service_types": '["ไกล่เกลี่ยข้อพิพาท"]',
             "booking_slot_minutes": "45",
             "booking_slot_capacity": "5",
             "booking_advance_days": "30",
@@ -82,7 +106,7 @@ async def test_values_are_parsed_into_typed_config():
         }
     )
     assert config.enabled is True
-    assert config.service_types == ("ปรึกษากฎหมาย", "ไกล่เกลี่ยข้อพิพาท")
+    assert config.service_types == ("ปรึกษากฎหมาย",)
     assert config.slot_minutes == 45
     assert config.slot_capacity == 5
     assert config.advance_days == 30
@@ -118,15 +142,15 @@ async def test_reminder_lead_converts_hours_to_a_timedelta():
 
 @pytest.mark.asyncio
 async def test_malformed_json_falls_back_to_the_default(caplog):
-    config = await _load({"booking_service_types": "not json at all"})
-    assert config.service_types == DEFAULTS.service_types
-    assert "booking_service_types" in caplog.text, "a bad value must be logged, not swallowed"
+    config = await _load({"booking_closed_service_types": "not json at all"})
+    assert config.closed_service_types == DEFAULTS.closed_service_types
+    assert "booking_closed_service_types" in caplog.text, "a bad value must be logged, not swallowed"
 
 
 @pytest.mark.asyncio
 async def test_json_of_the_wrong_shape_falls_back():
-    config = await _load({"booking_service_types": '{"a": 1}'})
-    assert config.service_types == DEFAULTS.service_types
+    config = await _load({"booking_closed_service_types": '{"a": 1}'})
+    assert config.closed_service_types == DEFAULTS.closed_service_types
 
 
 @pytest.mark.asyncio
@@ -156,3 +180,35 @@ async def test_nonsensical_numbers_are_clamped_to_something_usable():
     config = await _load({"booking_slot_minutes": "0", "booking_slot_capacity": "-4"})
     assert config.slot_minutes >= 1
     assert config.slot_capacity >= 0
+
+
+# --- saving which topic types are open ---
+
+
+@pytest.mark.asyncio
+async def test_saving_stores_the_types_left_out_and_keeps_a_hidden_one_closed():
+    shared = AsyncMock(return_value=SHARED_TOPICS)
+    before = AsyncMock(return_value='["หมวดที่ซ่อนอยู่", "ไกล่เกลี่ยข้อพิพาท"]')
+    with patch.object(booking_settings.taxonomy_service, "get_taxonomy_map", new=shared), patch.object(
+        booking_settings.SettingsService, "get_setting", new=before
+    ), patch.object(booking_settings.SettingsService, "set_many", new=AsyncMock()) as set_many:
+        saved = await save_booking_config(
+            AsyncMock(), replace(DEFAULTS, service_types=("ไกล่เกลี่ยข้อพิพาท",))
+        )
+    stored = set_many.await_args.args[1]
+    assert json.loads(stored["booking_closed_service_types"]) == [
+        "ปรึกษากฎหมาย",
+        "หมวดที่ซ่อนอยู่",
+    ]
+    assert saved.service_types == ("ไกล่เกลี่ยข้อพิพาท",)
+
+
+@pytest.mark.asyncio
+async def test_saving_a_type_that_is_not_shared_writes_nothing():
+    shared = AsyncMock(return_value=SHARED_TOPICS)
+    with patch.object(booking_settings.taxonomy_service, "get_taxonomy_map", new=shared), patch.object(
+        booking_settings.SettingsService, "set_many", new=AsyncMock()
+    ) as set_many:
+        with pytest.raises(UnknownServiceTypeError):
+            await save_booking_config(AsyncMock(), replace(DEFAULTS, service_types=("ชื่อที่พิมพ์เอง",)))
+    set_many.assert_not_awaited()

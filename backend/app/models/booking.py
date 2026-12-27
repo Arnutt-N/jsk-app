@@ -35,7 +35,10 @@ class Booking(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     user = relationship("User", back_populates="bookings", foreign_keys=[user_id])
 
+    # The shared topic type and the detail under it, as named when booked.
+    # Seats are counted per service_type; the detail is for the staff to read.
     service_type = Column(String, nullable=False)
+    service_topic = Column(String(200), nullable=True)
     booking_date = Column(Date, nullable=False)
     booking_time = Column(Time, nullable=False)
 
@@ -112,6 +115,11 @@ class Booking(Base):
             ),
         ),
     )
+
+
+def service_label(booking: Booking) -> str:
+    """The booked topic type with its detail, the way people read it."""
+    return " · ".join(part for part in (booking.service_type, booking.service_topic) if part) or "-"
 
 
 class BookingReminderChannel(Base):

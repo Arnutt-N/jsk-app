@@ -35,7 +35,8 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/liff/submit-service-request', () => ({
   submitServiceRequest: vi.fn(),
 }));
-vi.mock('@/lib/booking/service-mapping', () => ({
+vi.mock('@/lib/taxonomy', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/taxonomy')>()),
   loadTaxonomy: vi.fn().mockResolvedValue({
     'หมวดใหม่จากแอดมิน': ['หัวข้อใหม่จากแอดมิน'],
   }),

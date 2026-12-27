@@ -54,6 +54,7 @@ def _booking(booking_id=1, status=BookingStatus.CONFIRMED):
         queue_number=f"260813-{booking_id:03d}",
         contact_name="test",
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         booking_date=date(2026, 8, 13),
         booking_time=time(9, 0),
         email=None,

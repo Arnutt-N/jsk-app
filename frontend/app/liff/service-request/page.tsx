@@ -25,8 +25,9 @@ import {
 import { logger } from '@/lib/logger';
 import { useToast } from '@/components/ui/Toast';
 import { Select } from '@/components/ui/Select'
-import { TOPIC_OPTIONS } from '@/lib/constants/categories'
-import { loadTaxonomy, type TaxonomyTable } from '@/lib/booking/service-mapping'
+import { TopicFields } from '@/components/forms/TopicFields'
+import { useTaxonomy } from '@/hooks/useTaxonomy'
+import { topicErrors, type TopicChoice } from '@/lib/taxonomy'
 import { useLiffInit, getWindowLiff } from '@/hooks/useLiffInit'
 import { useLiffLeave } from '@/hooks/useLiffLeave'
 import { LeaveConfirmDialog } from '@/components/liff/LeaveConfirmDialog'
@@ -35,7 +36,7 @@ import { LiffWizardNav } from '@/components/liff/LiffWizardNav'
 import { LiffStepCard } from '@/components/liff/LiffStepCard'
 import LiffStepper from '@/components/liff/LiffStepper'
 import { useAutoCloseCountdown } from '@/hooks/useAutoCloseCountdown'
-import { useLocationCascade, type LocationSelection } from '@/hooks/useLocationCascade'
+import { useLocationCascade } from '@/hooks/useLocationCascade'
 import { submitServiceRequest } from '@/lib/liff/submit-service-request'
 import { uploadLiffMedia, attachmentCapMessage, readErrorDetail } from '@/lib/liff/upload-media'
 import { SESSION_EXPIRED_MESSAGE, isSessionExpired } from '@/lib/liff/session-expired'
@@ -97,18 +98,19 @@ export default function LiffServiceRequestV2() {
     }
     const [formData, setFormData] = useState(INITIAL_FORM_DATA)
 
+    /** Several fields at once, clearing the errors shown on them. */
+    const applyPatch = useCallback((patch: Partial<typeof INITIAL_FORM_DATA>) => {
+        setFormData((prev) => ({ ...prev, ...patch }))
+        setFieldErrors((prev) => {
+            const next = { ...prev }
+            for (const key of Object.keys(patch)) delete next[key]
+            return next
+        })
+    }, [])
+
     // Cascading selects live in the shared hook (stale guards kept there);
     // this page only maps ids to Thai names in its own form data.
-    const cascade = useLocationCascade(
-        useCallback((patch: Partial<LocationSelection>) => {
-            setFormData((prev) => ({ ...prev, ...patch }))
-            setFieldErrors((prev) => {
-                const next = { ...prev }
-                for (const key of Object.keys(patch)) delete next[key]
-                return next
-            })
-        }, []),
-    )
+    const cascade = useLocationCascade(applyPatch)
     const {
         districts,
         subDistricts,
@@ -129,16 +131,7 @@ export default function LiffServiceRequestV2() {
     // Location Data State
     const [provinces, setProvinces] = useState<Province[]>([])
 
-    const [taxonomy, setTaxonomy] = useState<TaxonomyTable | null>(null)
-    useEffect(() => {
-        let cancelled = false
-        void loadTaxonomy().then((table) => {
-            if (!cancelled) setTaxonomy(table)
-        })
-        return () => {
-            cancelled = true
-        }
-    }, [])
+    const taxonomy = useTaxonomy()
 
     // --- PROVINCES (initial load) ---
     useEffect(() => {
@@ -182,6 +175,13 @@ export default function LiffServiceRequestV2() {
             })
         }
     }
+
+    const topicChoice: TopicChoice = {
+        category: formData.topic_category,
+        topic: formData.topic_subcategory,
+    }
+    const handleTopicChange = ({ category, topic }: TopicChoice) =>
+        applyPatch({ topic_category: category, topic_subcategory: topic })
 
     // Location changes delegate to the shared cascade hook.
     const handleProvinceChange = (e: React.ChangeEvent<HTMLSelectElement>) =>
@@ -256,11 +256,13 @@ export default function LiffServiceRequestV2() {
                 if (!selectedDistrictId) errors.district = 'กรุณาเลือกอำเภอ'
                 if (!formData.sub_district) errors.sub_district = 'กรุณาเลือกตำบล'
                 break
-            case 2: // Description
-                if (!formData.topic_category) errors.topic_category = 'กรุณาเลือกหัวข้อ'
-                if (!formData.topic_subcategory) errors.topic_subcategory = 'กรุณาเลือกรายละเอียด'
+            case 2: { // Description
+                const missing = topicErrors(taxonomy, topicChoice)
+                if (missing.category) errors.topic_category = missing.category
+                if (missing.topic) errors.topic_subcategory = missing.topic
                 if (!formData.description.trim()) errors.description = 'กรุณาระบุรายละเอียด'
                 break
+            }
         }
 
         if (Object.keys(errors).length > 0) {
@@ -702,45 +704,12 @@ export default function LiffServiceRequestV2() {
 
                             {step === 2 && (
                                 <div className="space-y-4 animate-in fade-in slide-in-from-right-4 duration-300">
-                                    <div>
-                                        <label className="block text-xs font-bold text-gray-600 mb-1.5 uppercase tracking-wide">
-                                            เรื่องที่ขอรับความช่วยเหลือ <span className="text-red-500">*</span>
-                                        </label>
-                                        <Select
-                                            name="topic_category"
-                                            value={formData.topic_category}
-                                            onChange={handleChange}
-                                            options={Object.keys(taxonomy ?? TOPIC_OPTIONS).map((topic) => ({
-                                                value: topic,
-                                                label: topic,
-                                            }))}
-                                            placeholder="-- เลือกหัวข้อ --"
-                                            state={fieldErrors.topic_category ? 'error' : 'default'}
-                                            required
-                                        />
-                                        {fieldErrors.topic_category && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.topic_category}</p>}
-                                    </div>
-
-                                    {formData.topic_category && (taxonomy ?? TOPIC_OPTIONS)[formData.topic_category] && (
-                                        <div className="animate-in slide-in-from-top-2">
-                                            <label className="block text-xs font-bold text-gray-600 mb-1.5 uppercase tracking-wide">
-                                                รายละเอียดเรื่อง <span className="text-red-500">*</span>
-                                            </label>
-                                            <Select
-                                                name="topic_subcategory"
-                                                value={formData.topic_subcategory}
-                                                onChange={handleChange}
-                                                options={(taxonomy ?? TOPIC_OPTIONS)[formData.topic_category].map((sub) => ({
-                                                    value: sub,
-                                                    label: sub,
-                                                }))}
-                                                placeholder="-- เลือกรายละเอียด --"
-                                                state={fieldErrors.topic_subcategory ? 'error' : 'default'}
-                                                required
-                                            />
-                                            {fieldErrors.topic_subcategory && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.topic_subcategory}</p>}
-                                        </div>
-                                    )}
+                                    <TopicFields
+                                        taxonomy={taxonomy}
+                                        value={topicChoice}
+                                        onChange={handleTopicChange}
+                                        errors={{ category: fieldErrors.topic_category, topic: fieldErrors.topic_subcategory }}
+                                    />
 
                                     <div>
                                         <label className="block text-xs font-bold text-gray-600 mb-1.5 uppercase tracking-wide">

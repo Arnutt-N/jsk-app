@@ -13,6 +13,7 @@ def _booking():
     return SimpleNamespace(
         queue_number="A1",
         service_type="svc",
+        service_topic=None,
         booking_date=date(2026, 1, 15),
         booking_time=time(10, 30),
         contact_name="Ann",

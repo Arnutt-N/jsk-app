@@ -40,6 +40,7 @@ def _stored_booking(**overrides):
     values = dict(
         id=11,
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         booking_date=date(2026, 8, 19),
         booking_time=time(9, 0),
         queue_number="260819-002",

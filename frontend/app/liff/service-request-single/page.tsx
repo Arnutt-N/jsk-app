@@ -22,11 +22,12 @@ import {
     Loader2
 } from 'lucide-react'
 import { logger } from '@/lib/logger';
-import { TOPIC_OPTIONS } from '@/lib/constants/categories'
+import { TopicFields } from '@/components/forms/TopicFields'
 import { PREFIX_OPTIONS } from '@/lib/constants/prefixes'
 import { AGENCIES } from '@/lib/constants/agencies'
 import { isValidPhone } from '@/lib/liff/validation'
-import { loadTaxonomy, type TaxonomyTable } from '@/lib/booking/service-mapping'
+import { useTaxonomy } from '@/hooks/useTaxonomy'
+import { topicErrors, type TopicChoice } from '@/lib/taxonomy'
 import { useLiffInit, getWindowLiff } from '@/hooks/useLiffInit'
 import { useLiffLeave } from '@/hooks/useLiffLeave'
 import { LeaveConfirmDialog } from '@/components/liff/LeaveConfirmDialog'
@@ -92,16 +93,19 @@ export default function LiffServiceRequestSingle() {
     })
 
 
-    // Cascading selects live in the shared hook; this page only maps ids
-    // to Thai names in its own form data.
-    const cascade = useLocationCascade((patch) => {
+    /** Several fields at once, clearing the errors shown on them. */
+    const applyPatch = (patch: Partial<typeof formData>) => {
         setFormData((prev) => ({ ...prev, ...patch }))
         setFieldErrors((prev) => {
             const next = { ...prev }
             for (const key of Object.keys(patch)) delete next[key]
             return next
         })
-    })
+    }
+
+    // Cascading selects live in the shared hook; this page only maps ids
+    // to Thai names in its own form data.
+    const cascade = useLocationCascade(applyPatch)
     const {
         districts,
         subDistricts,
@@ -120,16 +124,7 @@ export default function LiffServiceRequestSingle() {
         Object.values(formData).every((v) => (Array.isArray(v) ? v.length === 0 : !v)) &&
         !selectedProvinceId
 
-    const [taxonomy, setTaxonomy] = useState<TaxonomyTable | null>(null)
-    useEffect(() => {
-        let cancelled = false
-        void loadTaxonomy().then((table) => {
-            if (!cancelled) setTaxonomy(table)
-        })
-        return () => {
-            cancelled = true
-        }
-    }, [])
+    const taxonomy = useTaxonomy()
 
     // --- PROVINCES (initial load) ---
     useEffect(() => {
@@ -163,6 +158,13 @@ export default function LiffServiceRequestSingle() {
             })
         }
     }
+
+    const topicChoice: TopicChoice = {
+        category: formData.topic_category,
+        topic: formData.topic_subcategory,
+    }
+    const handleTopicChange = ({ category, topic }: TopicChoice) =>
+        applyPatch({ topic_category: category, topic_subcategory: topic })
 
     // Location changes delegate to the shared cascade hook.
     const handleProvinceChange = (e: React.ChangeEvent<HTMLSelectElement>) =>
@@ -227,8 +229,9 @@ export default function LiffServiceRequestSingle() {
         if (!selectedProvinceId) errors.province = 'กรุณาเลือกจังหวัด'
         if (!selectedDistrictId) errors.district = 'กรุณาเลือกอำเภอ/เขต'
         if (!formData.sub_district) errors.sub_district = 'กรุณาเลือกตำบล/แขวง'
-        if (!formData.topic_category) errors.topic_category = 'กรุณาเลือกหัวข้อ'
-        if (!formData.topic_subcategory) errors.topic_subcategory = 'กรุณาเลือกรายละเอียด'
+        const missing = topicErrors(taxonomy, topicChoice)
+        if (missing.category) errors.topic_category = missing.category
+        if (missing.topic) errors.topic_subcategory = missing.topic
         if (!formData.description.trim()) errors.description = 'กรุณาระบุรายละเอียด'
 
         if (Object.keys(errors).length > 0) {
@@ -567,42 +570,13 @@ export default function LiffServiceRequestSingle() {
                             </CardTitle>
                         </CardHeader>
                         <CardContent className="p-4 space-y-4 pt-6">
-                            <div>
-                                <label htmlFor="topic_category" className="label-text">เรื่องที่ขอรับความช่วยเหลือ <span className="text-red-500">*</span></label>
-                                <Select
-                                    id="topic_category"
-                                    name="topic_category"
-                                    value={formData.topic_category}
-                                    onChange={handleChange}
-                                    options={Object.keys(taxonomy ?? TOPIC_OPTIONS).map((t) => ({
-                                        value: t,
-                                        label: t,
-                                    }))}
-                                    placeholder="-- เลือกหัวข้อ --"
-                                    state={fieldErrors.topic_category ? 'error' : 'default'}
-                                    required
-                                />
-                                {fieldErrors.topic_category && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.topic_category}</p>}
-                            </div>
-                            {formData.topic_category && (
-                                <div className="animate-in slide-in-from-top-2 duration-300">
-                                    <label htmlFor="topic_subcategory" className="label-text">รายละเอียดเรื่อง <span className="text-red-500">*</span></label>
-                                    <Select
-                                        id="topic_subcategory"
-                                        name="topic_subcategory"
-                                        value={formData.topic_subcategory}
-                                        onChange={handleChange}
-                                        options={(taxonomy ?? TOPIC_OPTIONS)[formData.topic_category].map((s) => ({
-                                            value: s,
-                                            label: s,
-                                        }))}
-                                        placeholder="-- เลือกรายละเอียด --"
-                                        state={fieldErrors.topic_subcategory ? 'error' : 'default'}
-                                        required
-                                    />
-                                    {fieldErrors.topic_subcategory && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.topic_subcategory}</p>}
-                                </div>
-                            )}
+                            <TopicFields
+                                taxonomy={taxonomy}
+                                value={topicChoice}
+                                onChange={handleTopicChange}
+                                errors={{ category: fieldErrors.topic_category, topic: fieldErrors.topic_subcategory }}
+                                labelClassName="label-text"
+                            />
                             <div>
                                 <label htmlFor="description" className="label-text">รายละเอียดเพิ่มเติม <span className="text-red-500">*</span></label>
                                 <textarea

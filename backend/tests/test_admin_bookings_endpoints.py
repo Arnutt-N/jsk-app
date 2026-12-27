@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from app.api.v1.endpoints import admin_bookings
 from app.models.booking import BookingStatus
 from app.schemas.booking import BookingSettingsIn
-from app.services.booking_service import ReminderUnit
+from app.services.booking_service import ReminderUnit, UnknownServiceTypeError
 
 
 def _booking(status=BookingStatus.CONFIRMED):
@@ -18,6 +18,7 @@ def _booking(status=BookingStatus.CONFIRMED):
         id=10,
         user_id=1,
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         booking_date=date(2026, 8, 19),
         booking_time=time(9, 0),
         queue_number="260819-001",
@@ -209,6 +210,22 @@ async def test_settings_update_with_explicit_email_choice_is_honored():
 
     assert save.await_args.args[1].email_enabled is False
     assert result.email_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_settings_with_a_type_missing_from_the_shared_list_ask_for_a_refresh():
+    db = AsyncMock()
+    refused = AsyncMock(side_effect=UnknownServiceTypeError("หมวดเก่า"))
+    with patch.object(admin_bookings, "save_booking_config", new=refused), \
+         patch.object(admin_bookings, "create_audit_log", new=AsyncMock()) as audit:
+        with pytest.raises(HTTPException) as exc:
+            await admin_bookings.update_booking_settings(
+                BookingSettingsIn(**_settings_payload()), db=db, admin=SimpleNamespace(id=5)
+            )
+    assert exc.value.status_code == 422
+    assert "หมวดเก่า" in exc.value.detail
+    audit.assert_not_awaited()
+    db.commit.assert_not_awaited()
 
 
 # --- list ordering ---

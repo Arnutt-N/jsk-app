@@ -147,7 +147,7 @@ def test_mask_viewer_contacts_only_for_viewer():
 @needs_db
 def test_viewer_get_allowed_routes_200():
     Session = _fresh_session_factory()
-    probe_service = "viewer-probe"
+    probe_service = "ให้คำปรึกษากฎหมาย"
     probe_date = (date.today() + timedelta(days=7)).isoformat()
 
     async def _seed_booking_config():

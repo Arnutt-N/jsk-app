@@ -34,6 +34,7 @@ def _booking(**overrides):
     values = {
         "queue_number": "261019-002",
         "service_type": "ปรึกษากฎหมาย",
+        "service_topic": None,
         "booking_date": date(2026, 10, 21),
         "booking_time": time(9, 30),
         "contact_name": "สมชาย ใจดี",
@@ -399,6 +400,7 @@ def _resend_stored_booking(**overrides):
     values = {
         "id": 11,
         "service_type": "ปรึกษากฎหมาย",
+        "service_topic": None,
         "booking_date": local_now().date() + timedelta(days=7),
         "booking_time": time(9, 30),
         "queue_number": "261019-002",

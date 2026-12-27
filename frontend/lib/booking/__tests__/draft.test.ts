@@ -34,6 +34,7 @@ function stored(rawDraft: unknown, version: unknown = DRAFT_VERSION): Record<str
 
 const SAVED: BookingDraft = {
   service: 'ไกล่เกลี่ยระงับข้อพิพาท',
+  topic: 'หนี้สิน',
   date: '2026-09-02',
   slotId: '09:30:00',
   prefix: 'นาย',
@@ -47,6 +48,7 @@ const SAVED: BookingDraft = {
 
 const EMPTY_LITERAL = {
   service: null,
+  topic: '',
   date: null,
   slotId: null,
   prefix: '',
@@ -86,11 +88,11 @@ describe('loadDraft', () => {
     expect(loadDraft(storage, SAVED.savedAt + 1_000)).toEqual(EMPTY_LITERAL)
   })
 
-  it('upgrades a v2 draft by defaulting the missing email', () => {
-    const { email: _dropped, ...v2 } = SAVED
+  it('ignores a draft saved before the topic was asked', () => {
+    const { topic: _dropped, ...v3 } = SAVED
     void _dropped
-    const storage = memoryStorage(stored(v2, 2))
-    expect(loadDraft(storage, SAVED.savedAt + 1_000)).toEqual({ ...v2, email: '' })
+    expect(loadDraft(memoryStorage(stored(v3, 3)), SAVED.savedAt + 1_000)).toEqual(EMPTY_LITERAL)
+    expect(loadDraft(memoryStorage(stored(v3)), SAVED.savedAt + 1_000)).toEqual(EMPTY_LITERAL)
   })
 
   it('ignores v1 drafts that still carry the single contactName string', () => {
@@ -144,9 +146,15 @@ describe('saveDraft', () => {
 })
 
 describe('draftReducer', () => {
-  it('sets the service and drops the dependent date and slot', () => {
-    const next = draftReducer(SAVED, { type: 'service/set', service: 'แพ่ง' })
-    expect(next).toEqual({ ...SAVED, service: 'แพ่ง', date: null, slotId: null })
+  it('sets the service and drops the dependent topic, date and slot', () => {
+    const next = draftReducer(SAVED, { type: 'service/set', service: 'กองทุนยุติธรรม' })
+    expect(next).toEqual({ ...SAVED, service: 'กองทุนยุติธรรม', topic: '', date: null, slotId: null })
+  })
+
+  it('sets the topic and keeps the date and slot, which do not depend on it', () => {
+    const next = draftReducer(SAVED, { type: 'topic/set', topic: 'ที่ดิน' })
+    expect(next).toEqual({ ...SAVED, topic: 'ที่ดิน' })
+    expect(draftReducer(next, { type: 'topic/set', topic: 'ที่ดิน' })).toBe(next)
   })
 
   it('sets the date and clears the slot but keeps the service', () => {
@@ -167,7 +175,7 @@ describe('draftReducer', () => {
 
   it('clearing the service cascades to the date and slot and clears its note', () => {
     const next = draftReducer(SAVED, { type: 'section/clear', section: 'service' })
-    expect(next).toEqual({ ...SAVED, service: null, date: null, slotId: null, note: '' })
+    expect(next).toEqual({ ...SAVED, service: null, topic: '', date: null, slotId: null, note: '' })
   })
 
   it('resets to the empty draft', () => {

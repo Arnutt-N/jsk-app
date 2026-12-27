@@ -68,6 +68,7 @@ def _booking():
         id=1,
         queue_number="REL-001",
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         booking_date=local_now().date() + timedelta(days=2),
         booking_time=time(9, 30),
         status=BookingStatus.CONFIRMED,

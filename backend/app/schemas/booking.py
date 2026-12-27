@@ -6,7 +6,7 @@ database (capacity, duplicates) rather than re-checking field types.
 """
 import re
 from datetime import date, datetime, time
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -36,6 +36,8 @@ class BookingOptionsOut(BaseModel):
     """
 
     service_types: List[str]
+    # The details to choose from under each of those types.
+    service_topics: Dict[str, List[str]]
     advance_days: int
     blackout_dates: List[date]
     max_range_days: int
@@ -136,13 +138,14 @@ class ContactFields(BaseModel):
 
 class BookingCreate(ContactFields):
     service_type: str = Field(min_length=1, max_length=200)
+    service_topic: Optional[str] = Field(default=None, max_length=200)
     booking_date: date
     booking_time: time
     idempotency_key: Optional[str] = Field(default=None, max_length=36)
 
-    @field_validator("idempotency_key")
+    @field_validator("service_topic", "idempotency_key")
     @classmethod
-    def _strip_key(cls, value: Optional[str]) -> Optional[str]:
+    def _strip_optional(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
         return value.strip() or None
@@ -153,6 +156,7 @@ class BookingOut(BaseModel):
 
     id: int
     service_type: str
+    service_topic: Optional[str] = None
     booking_date: date
     booking_time: time
     queue_number: Optional[str]

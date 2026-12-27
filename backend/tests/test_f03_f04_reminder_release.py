@@ -368,6 +368,7 @@ async def test_temporary_and_definite_provider_errors_are_distinguished():
         email=None,
         queue_number="F04-001",
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         booking_date=local_now().date(),
         booking_time=time(9, 30),
         contact_name="t",

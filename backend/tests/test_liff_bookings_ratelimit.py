@@ -62,6 +62,7 @@ def test_clean_read_traffic_unblocked():
     config = SimpleNamespace(
         enabled=True,
         service_types=("ปรึกษากฎหมาย",),
+        service_topics={},
         advance_days=3,
         blackout_dates=[],
         email_enabled=False,

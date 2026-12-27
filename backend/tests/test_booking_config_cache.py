@@ -1,5 +1,6 @@
 """Booking-config cache behaviour."""
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +33,10 @@ def counting_settings(monkeypatch):
 
     monkeypatch.setattr(SettingsService, "get_many", staticmethod(fake_get_many))
     monkeypatch.setattr(SettingsService, "set_many", staticmethod(fake_set_many))
+    monkeypatch.setattr(SettingsService, "get_setting", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        booking_settings.taxonomy_service, "get_taxonomy_map", AsyncMock(return_value={})
+    )
     return calls
 
 
@@ -61,7 +66,7 @@ async def test_second_load_within_ttl_reads_zero_settings(
     assert counting_settings == ["get_many"]
 
     second = await load_booking_config(FAKE_DB)
-    assert second is first
+    assert second == first
     assert counting_settings == ["get_many"]
 
 
@@ -106,3 +111,12 @@ async def test_save_uses_one_batch_write_and_invalidates(
 
     await load_booking_config(FAKE_DB)
     assert counting_settings == ["get_many", "set_many", "get_many"]
+
+
+async def test_a_change_on_another_worker_also_drops_the_cached_topic_list(monkeypatch):
+    dropped: list[bool] = []
+    monkeypatch.setattr(
+        booking_settings.taxonomy_service, "invalidate", lambda: dropped.append(True)
+    )
+    await booking_settings.handle_booking_config_invalidation({"origin": "another worker"})
+    assert dropped == [True]

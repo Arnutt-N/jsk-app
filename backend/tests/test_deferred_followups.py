@@ -25,6 +25,7 @@ def _booking(booking_id=1):
         id=booking_id,
         queue_number=f"260813-{booking_id:03d}",
         service_type="ปรึกษากฎหมาย",
+        service_topic=None,
         contact_name="สมชาย ใจดี",
         booking_date=booking_service.local_now().date() + timedelta(days=2),
         booking_time=time(9, 0),

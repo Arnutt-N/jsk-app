@@ -94,6 +94,7 @@ function mockFetch({ settings = SETTINGS, rows }: { settings?: unknown; rows?: B
   const list = rows ?? [booking()]
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url)
+    if (path.endsWith('/taxonomy')) return jsonResponse({ 'ปรึกษากฎหมาย': ['แพ่ง', 'อาญา'] })
     if (path.endsWith('/settings')) return jsonResponse(settings)
     if (path.includes('/availability')) return jsonResponse(SLOTS)
     if (init?.method === 'POST') return jsonResponse(booking({ id: 11 }), 201)
@@ -133,12 +134,18 @@ describe('walk-in dialog', () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 
+  it('shows the booked detail with its type in the list', async () => {
+    mockFetch({ rows: [booking({ service_topic: 'แพ่ง' })] })
+    render(<AdminBookingsPage />)
+    expect(await screen.findByText('ปรึกษากฎหมาย · แพ่ง')).toBeInTheDocument()
+  })
+
   it('creates the booking through the counter endpoint and reloads', async () => {
     const user = userEvent.setup()
     const dialog = await openWalkinDialog(user)
 
-    const serviceSelect = dialog.getByText('บริการ').parentElement!.querySelector('select')!
-    await user.selectOptions(serviceSelect, 'ปรึกษากฎหมาย')
+    await user.selectOptions(dialog.getByRole('combobox', { name: 'บริการ' }), 'ปรึกษากฎหมาย')
+    await user.selectOptions(await dialog.findByRole('combobox', { name: 'รายละเอียดเรื่อง' }), 'อาญา')
     await user.type(dialog.getByLabelText('วันที่นัด'), '2026-08-19')
 
     const timeSelect = dialog.getByText('เวลา').parentElement!.querySelector('select')!
@@ -150,7 +157,10 @@ describe('walk-in dialog', () => {
       const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
       expect(post).toBeTruthy()
       expect(String(post![0])).toBe('/api/v1/admin/bookings')
-      expect(JSON.parse(String(post![1]?.body)).service_type).toBe('ปรึกษากฎหมาย')
+      expect(JSON.parse(String(post![1]?.body))).toMatchObject({
+        service_type: 'ปรึกษากฎหมาย',
+        service_topic: 'อาญา',
+      })
     })
   })
 
@@ -158,8 +168,7 @@ describe('walk-in dialog', () => {
     const user = userEvent.setup()
     const dialog = await openWalkinDialog(user)
 
-    const serviceSelect = dialog.getByText('บริการ').parentElement!.querySelector('select')!
-    await user.selectOptions(serviceSelect, 'ปรึกษากฎหมาย')
+    await user.selectOptions(dialog.getByRole('combobox', { name: 'บริการ' }), 'ปรึกษากฎหมาย')
     await user.type(dialog.getByLabelText('วันที่นัด'), '2026-08-19')
 
     const timeSelect = dialog.getByText('เวลา').parentElement!.querySelector('select')!
@@ -179,8 +188,7 @@ describe('walk-in dialog', () => {
     const user = userEvent.setup()
     const dialog = await openWalkinDialog(user)
 
-    const serviceSelect = dialog.getByText('บริการ').parentElement!.querySelector('select')!
-    await user.selectOptions(serviceSelect, 'ปรึกษากฎหมาย')
+    await user.selectOptions(dialog.getByRole('combobox', { name: 'บริการ' }), 'ปรึกษากฎหมาย')
     await user.type(dialog.getByLabelText('วันที่นัด'), '2026-08-19')
 
     await waitFor(() => {

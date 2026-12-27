@@ -100,6 +100,30 @@ def stub_db_calls():
         yield calls
 
 
+# --- the topic under the type ---
+
+
+@pytest.mark.asyncio
+async def test_a_topic_of_the_chosen_type_is_stored(stub_db_calls):
+    config = _config(service_topics={"ปรึกษากฎหมาย": ("แพ่ง", "อาญา")})
+    booking = await _create(config=config, service_topic="แพ่ง")
+    assert (booking.service_type, booking.service_topic) == ("ปรึกษากฎหมาย", "แพ่ง")
+
+
+@pytest.mark.asyncio
+async def test_a_topic_of_another_type_is_refused(stub_db_calls):
+    config = _config(service_topics={"ปรึกษากฎหมาย": ("แพ่ง",), "ไกล่เกลี่ย": ("หนี้สิน",)})
+    with pytest.raises(UnknownServiceTypeError):
+        await _create(config=config, service_topic="หนี้สิน")
+    assert stub_db_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_booking_without_a_topic_still_works(stub_db_calls):
+    booking = await _create()
+    assert booking.service_topic is None
+
+
 # --- the oversell guard ---
 
 

@@ -13,6 +13,7 @@ import { ViewerHide, useIsViewer } from '@/components/admin/ViewerHide';
 import { logger } from '@/lib/logger'
 import { formatThaiDate } from '@/lib/format-date'
 import { type CapturedQueryScope, shouldApplyQueryRefresh } from '@/lib/query-epoch'
+import { topicLabel } from '@/lib/taxonomy'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { AssignModal } from '@/components/admin/AssignModal'
 import { DatePresetFilter } from '@/components/admin/DatePresetFilter'
@@ -473,7 +474,9 @@ export default function AdminBookingsPage() {
                 <p className="font-medium text-slate-900 dark:text-slate-100">
                   {booking.contact_name || 'ไม่ระบุชื่อ'}
                 </p>
-                <p className="text-sm text-slate-500">{booking.service_type}</p>
+                <p className="text-sm text-slate-500">
+                  {topicLabel(booking.service_type, booking.service_topic)}
+                </p>
                 {booking.note && <p className="mt-1 text-xs text-slate-400">{booking.note}</p>}
                 <div className="mt-1 space-y-0.5 text-xs">
                   <p
