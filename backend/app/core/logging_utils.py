@@ -3,6 +3,13 @@
 All log statements that touch LINE user IDs or phone numbers MUST use
 these helpers so plaintext PII never appears in logs.
 """
+import hashlib
+import hmac
+import re
+
+from app.core.config import settings
+
+_DRIVER_CODE = re.compile(r"[A-Za-z0-9_.$-]{1,64}")
 
 
 def mask_line_id(line_user_id: str) -> str:
@@ -26,3 +33,38 @@ def mask_phone(phone: str) -> str:
     if len(digits) < 6:
         return digits[:2] + "***"
     return digits[:3] + "***" + digits[-4:]
+
+
+def correlation_ref(value: object) -> str:
+    """Keyed digest of an identifier so a log line can be matched without
+    letting someone who guesses an email or phone confirm it by hashing.
+    """
+    if value is None or value == "":
+        return "-"
+    return hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        str(value).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:16]
+
+
+def describe_error(exc: BaseException) -> str:
+    """Failure class plus structured driver codes only.
+
+    Exception text and driver parameters carry the values that were being
+    written (contact details, request keys), so neither is read here: a code
+    is classified as a code only when it looks like a schema identifier.
+    """
+    orig = getattr(exc, "orig", None) or exc
+    parts = [type(orig).__name__]
+    sqlstate = getattr(orig, "sqlstate", None)
+    if isinstance(sqlstate, str) and _DRIVER_CODE.fullmatch(sqlstate):
+        parts.append(f"sqlstate={sqlstate}")
+    diag = getattr(orig, "diag", None)
+    constraint = getattr(orig, "constraint_name", None) or getattr(diag, "constraint_name", None)
+    if isinstance(constraint, str) and _DRIVER_CODE.fullmatch(constraint):
+        parts.append(f"constraint={constraint}")
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        parts.append(f"status={status}")
+    return " ".join(parts)
