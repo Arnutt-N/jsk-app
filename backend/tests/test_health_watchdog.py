@@ -4,6 +4,7 @@ The watchdog's alert decisions are a state machine over component health:
 alert on healthy->down transition, stay silent inside the cooldown window,
 re-alert after cooldown, and send a recovery notice on down->healthy.
 """
+
 from unittest.mock import AsyncMock
 
 import pytest

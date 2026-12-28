@@ -9,6 +9,7 @@ flood the operator chat.
 Delivery goes to the staff LINE OA when one is configured and to Telegram
 when HEALTH_ALERT_TELEGRAM_ENABLED is set; the watchdog always logs.
 """
+
 import asyncio
 import hashlib
 import logging
