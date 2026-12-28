@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Release gate: a deploy is promoted only when readiness reports healthy dependencies."""
 import argparse
+import http.client
 import json
+import math
 import sys
 import time
 import urllib.error
@@ -9,7 +11,7 @@ import urllib.parse
 import urllib.request
 
 SUCCESS_STATUS = 200
-READY_PATH_SUFFIX = "/health/ready"
+READY_PATH = "/api/v1/health/ready"
 TRUE_FIELDS = ("database", "redis")
 
 
@@ -23,7 +25,11 @@ def _timeout_reason(timeout):
 
 
 def check_once(url, timeout):
-    """Return (ok, reason) for one readiness request."""
+    """Return (ok, reason) for one readiness request.
+
+    Reasons never carry response or exception text: the body and the driver
+    errors belong to a service this gate does not trust.
+    """
     opener = urllib.request.build_opener(_RedirectRefused())
     try:
         with opener.open(url, timeout=timeout) as response:
@@ -33,12 +39,15 @@ def check_once(url, timeout):
         if 300 <= exc.code < 400:
             return False, f"redirect (HTTP {exc.code}) refused"
         return False, f"HTTP {exc.code}"
-    except TimeoutError:
-        return False, _timeout_reason(timeout)
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, TimeoutError):
+    except (TimeoutError, urllib.error.URLError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, TimeoutError):
             return False, _timeout_reason(timeout)
-        return False, f"unreachable: {exc.reason}"
+        return False, f"unreachable: {type(reason).__name__}"
+    except (http.client.HTTPException, OSError, ValueError) as exc:
+        # A truncated body, a reset connection or a bad scheme must end in a
+        # retry, not a traceback.
+        return False, f"transport error: {type(exc).__name__}"
 
     if status != SUCCESS_STATUS:
         return False, f"HTTP {status}"
@@ -55,7 +64,7 @@ def check_once(url, timeout):
         return False, f"missing field(s): {', '.join(missing)}"
 
     if payload["status"] != "healthy":
-        return False, f"status is {str(payload['status'])[:64]!r}"
+        return False, "status is not healthy"
     not_healthy = [name for name in TRUE_FIELDS if payload[name] is not True]
     if not_healthy:
         return False, f"not healthy: {', '.join(not_healthy)}"
@@ -76,15 +85,21 @@ def main(argv=None):
     if args.attempts < 1:
         print("::error::--attempts must be at least 1")
         return 1
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print("::error::--timeout must be a positive number of seconds")
+        return 1
+    if not math.isfinite(args.interval) or args.interval < 0:
+        print("::error::--interval must be zero or more seconds")
+        return 1
 
     # A liveness URL answers 200 with the same field names while a dependency
     # is down, so the gate refuses to run against anything but the readiness
     # route. Only the path is printed: a URL may carry credentials.
-    path = urllib.parse.urlparse(args.url).path
-    if not path.rstrip("/").endswith(READY_PATH_SUFFIX):
+    path = urllib.parse.urlparse(args.url).path.rstrip("/")
+    if path != READY_PATH:
         print(
             f"::error::health URL path {path!r} is not the readiness route; "
-            f"point the variable at <backend-host>/api/v1{READY_PATH_SUFFIX}"
+            f"point the variable at <backend-host>{READY_PATH}"
         )
         return 1
 
