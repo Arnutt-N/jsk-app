@@ -1,4 +1,5 @@
 """Outbound notifications for bookings: LINE to the citizen, Telegram to staff."""
+
 import logging
 from typing import Any, Optional
 
@@ -51,10 +52,7 @@ def _is_accepted_retry(exc: Exception) -> bool:
     if getattr(exc, "status", None) != 409:
         return False
     headers = getattr(exc, "headers", None) or {}
-    return any(
-        str(key).lower() == "x-line-accepted-request-id" and bool(value)
-        for key, value in dict(headers).items()
-    )
+    return any(str(key).lower() == "x-line-accepted-request-id" and bool(value) for key, value in dict(headers).items())
 
 
 def _classify_provider_error(exc: Exception) -> DeliveryOutcome:
@@ -117,9 +115,7 @@ async def send_line_channel(
         return classified, describe_error(exc)
 
 
-async def _push_flex(
-    db: AsyncSession, user, alt_text: str, contents: dict, retry_key: str | None = None
-) -> bool:
+async def _push_flex(db: AsyncSession, user, alt_text: str, contents: dict, retry_key: str | None = None) -> bool:
     raw_line_id = await resolve_line_push_target(db, user)
     if not raw_line_id:
         logger.warning(
@@ -195,9 +191,7 @@ async def notify_chat_booking(booking_id: int) -> None:
         )
 
 
-async def notify_staff_new_booking(
-    db: AsyncSession, booking: Booking, contact_name: Optional[str] = None
-) -> bool:
+async def notify_staff_new_booking(db: AsyncSession, booking: Booking, contact_name: Optional[str] = None) -> bool:
     """Telegram alert so staff see the day filling up. Never raises."""
     try:
         text = (
