@@ -161,3 +161,119 @@ async def test_alert_sent_when_redis_unavailable(monkeypatch):
     await wd.run_once()
 
     send_mock.assert_awaited_once()
+
+
+class _FakeSession:
+    """Session that never touches a database, for watchdog unit tests."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def execute(self, *_a, **_k):
+        raise RuntimeError("db down")
+
+
+class _StubRedis:
+    """Connected flag stays true while the ping answer decides health."""
+
+    def __init__(self, ok: bool):
+        self._ok = ok
+        self.is_connected = True
+
+    async def ping(self, timeout=2.0):
+        return self._ok
+
+
+@pytest.mark.asyncio
+async def test_check_components_pings_redis_instead_of_trusting_the_flag(monkeypatch):
+    from app.tasks import health_watchdog as hw
+
+    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(hw, "redis_client", _StubRedis(ok=False))
+
+    wd = make_watchdog()
+    components = await wd.check_components()
+
+    assert components["redis"] is False
+
+
+@pytest.mark.asyncio
+async def test_run_once_sends_line_oa_when_configured(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.config import settings
+    from app.core.redis_client import redis_client
+    from app.tasks import health_watchdog as hw
+
+    monkeypatch.setattr(settings, "HEALTH_ALERT_TELEGRAM_ENABLED", False)
+    monkeypatch.setattr(redis_client, "_redis", None)
+    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    send_alert = AsyncMock(return_value="SENT")
+    monkeypatch.setattr(
+        hw,
+        "staff_line_oa_service",
+        SimpleNamespace(
+            load_config=AsyncMock(return_value=SimpleNamespace(token="t", target_id="g", source="env")),
+            send_alert=send_alert,
+        ),
+    )
+
+    wd = make_watchdog()
+    wd.check_components = AsyncMock(return_value={"database": False, "redis": True})
+    await wd.run_once()
+
+    send_alert.assert_awaited_once()
+    assert "database" in send_alert.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_run_once_skips_line_when_not_configured(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.config import settings
+    from app.core.redis_client import redis_client
+    from app.tasks import health_watchdog as hw
+
+    monkeypatch.setattr(settings, "HEALTH_ALERT_TELEGRAM_ENABLED", False)
+    monkeypatch.setattr(redis_client, "_redis", None)
+    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    send_alert = AsyncMock()
+    monkeypatch.setattr(
+        hw,
+        "staff_line_oa_service",
+        SimpleNamespace(load_config=AsyncMock(return_value=None), send_alert=send_alert),
+    )
+
+    wd = make_watchdog()
+    wd.check_components = AsyncMock(return_value={"database": False, "redis": True})
+    await wd.run_once()
+
+    send_alert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_line_alert_failure_does_not_crash(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.config import settings
+    from app.core.redis_client import redis_client
+    from app.tasks import health_watchdog as hw
+
+    monkeypatch.setattr(settings, "HEALTH_ALERT_TELEGRAM_ENABLED", False)
+    monkeypatch.setattr(redis_client, "_redis", None)
+    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(
+        hw,
+        "staff_line_oa_service",
+        SimpleNamespace(
+            load_config=AsyncMock(return_value=SimpleNamespace(token="t", target_id="g", source="env")),
+            send_alert=AsyncMock(side_effect=RuntimeError("line down")),
+        ),
+    )
+
+    wd = make_watchdog()
+    wd.check_components = AsyncMock(return_value={"database": False, "redis": True})
+    await wd.run_once()

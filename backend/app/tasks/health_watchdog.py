@@ -1,13 +1,13 @@
 """Background watchdog that turns the pull-only /health checks into alerts.
 
 Periodically probes the same components as the health endpoints (database,
-Redis) and pushes a Telegram alert on state transitions: healthy -> DOWN
+Redis) and pushes an alert on state transitions: healthy -> DOWN
 (breach) and DOWN -> healthy (recovery). While a component stays down, alerts
 repeat only after HEALTH_ALERT_COOLDOWN_SECONDS so a long outage does not
 flood the operator chat.
 
-Telegram delivery reuses telegram_service (same channel as SLA breaches) and
-is gated by HEALTH_ALERT_TELEGRAM_ENABLED; the watchdog always logs.
+Delivery goes to the staff LINE OA when one is configured and to Telegram
+when HEALTH_ALERT_TELEGRAM_ENABLED is set; the watchdog always logs.
 """
 import asyncio
 import hashlib
@@ -21,6 +21,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.core.redis_client import redis_client
 from app.db.session import AsyncSessionLocal
+from app.services.staff_line_oa_service import staff_line_oa_service
 from app.services.telegram_service import telegram_service
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,9 @@ class HealthWatchdog:
 
         redis_ok = False
         try:
-            redis_ok = bool(redis_client.is_connected)
+            # A client object that stopped answering is not a healthy Redis,
+            # so the watchdog pings like the readiness route does.
+            redis_ok = await redis_client.ping()
         except Exception as e:
             logger.error(f"Health watchdog: redis check failed: {e}")
 
@@ -90,12 +93,9 @@ class HealthWatchdog:
         message = "\n".join(alerts)
         logger.warning("Health watchdog alerts:\n%s", message)
 
-        if not settings.HEALTH_ALERT_TELEGRAM_ENABLED:
-            return
-
         # Cross-worker de-duplication: every worker runs its own watchdog loop
         # and independently reaches this point on the same transition, so
-        # without this the operator chat gets one Telegram per worker. The
+        # without this the operator chat gets one alert per worker. The
         # first worker to claim a shared key (TTL = cooldown) sends; the rest
         # skip. If Redis is down (claim_once -> None) we still send rather than
         # risk dropping the alert entirely.
@@ -107,10 +107,14 @@ class HealthWatchdog:
 
         try:
             async with AsyncSessionLocal() as db:
-                await telegram_service.send_alert_message(text=message, db=db)
+                if settings.HEALTH_ALERT_TELEGRAM_ENABLED:
+                    await telegram_service.send_alert_message(text=message, db=db)
+                line_config = await staff_line_oa_service.load_config(db)
+                if line_config is not None:
+                    await staff_line_oa_service.send_alert(text=message, config=line_config)
         except Exception as e:
             # Alerting must never take the app down with it.
-            logger.error(f"Health watchdog: failed to send Telegram alert: {e}")
+            logger.error(f"Health watchdog: failed to send health alert: {e}")
 
 
 health_watchdog = HealthWatchdog(
