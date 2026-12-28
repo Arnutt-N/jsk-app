@@ -18,6 +18,8 @@ import { cn } from '@/lib/utils'
 import { logger } from '@/lib/logger'
 import { useLiffInit, getWindowLiff } from '@/hooks/useLiffInit'
 import DateSection, { type DayInfo } from '@/components/liff/booking/DateSection'
+import MyQueuesCard from '@/components/liff/booking/MyQueuesCard'
+import { useMyBookings } from '@/lib/booking/use-my-bookings'
 import LiffStepper from '@/components/liff/LiffStepper'
 import { useBookingStore } from '@/lib/booking/store'
 import { composeContactName, splitContactName, validateBookingContact } from '@/lib/liff/validation'
@@ -240,8 +242,7 @@ export default function LiffBookingPage() {
     onError: () => setError('ไม่สามารถเชื่อมต่อ LINE ได้ กรุณาเปิดหน้านี้จากแอป LINE'),
   })
   const [confirmed, setConfirmed] = useState<Booking | null>(null)
-  // Draft plus every fetch it drives; section/clear and draft/reset cascade
-  // to fetched data inside the store, so the page never resets fetches by hand.
+  const myQueues = useMyBookings(idToken)
   const {
     draft,
     dispatch,
@@ -255,6 +256,8 @@ export default function LiffBookingPage() {
     setError,
     loadSlots,
   } = useBookingStore({ idToken, confirmed: confirmed !== null })
+  const maxUpcoming = options?.max_upcoming_bookings ?? 3
+  const atCap = myQueues.status === 'ready' && myQueues.bookings.length >= maxUpcoming
 
   const offered = options?.service_topics ?? {}
   const serviceType = draft.service
@@ -293,6 +296,7 @@ export default function LiffBookingPage() {
   const [editing, setEditing] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
+  const [cancelTarget, setCancelTarget] = useState<Booking | null>(null)
   const { leaveOpen, requestLeave, cancelLeave, confirmLeave, closeWindow } = useLiffLeave()
   const [notice, setNotice] = useState<string | null>(null)
   const { toast } = useToast()
@@ -437,6 +441,7 @@ export default function LiffBookingPage() {
         ...contactPayload(prefix, firstname, lastname, phoneNumber, note, effectiveEmail),
       })
       setConfirmed(booking)
+      myQueues.refresh()
     } catch (err) {
       logger.error('Booking submit failed:', err)
       if (err instanceof BookingApiError && err.status === 404) {
@@ -449,7 +454,10 @@ export default function LiffBookingPage() {
       }
       setError(err instanceof Error ? err.message : 'จองคิวไม่สำเร็จ')
       // Too many upcoming bookings already: another time would be refused too.
-      if (err instanceof BookingApiError && err.status === 403) return
+      if (err instanceof BookingApiError && err.status === 403) {
+        myQueues.refresh()
+        return
+      }
       // The slot may have filled while the form was open — refresh it so the
       // citizen sees the real state instead of a stale "available" button.
       if (serviceType && selectedDate) void loadSlots(serviceType, selectedDate, { force: true })
@@ -472,14 +480,16 @@ export default function LiffBookingPage() {
   }
 
   const handleCancel = async () => {
-    if (!idToken || !confirmed) return
+    if (!idToken || !cancelTarget) return
     setCancelling(true)
     setError(null)
     try {
-      await cancelBooking(idToken, confirmed.id)
+      await cancelBooking(idToken, cancelTarget.id)
       setCancelOpen(false)
-      resetFlow()
+      if (cancelTarget.id === confirmed?.id) resetFlow()
       setNotice('ยกเลิกการจองแล้ว')
+      myQueues.applyOptimistic(myQueues.bookings.filter((b) => b.id !== cancelTarget.id))
+      myQueues.refresh()
     } catch (err) {
       logger.error('Cancel booking failed:', err)
       setError(err instanceof Error ? err.message : 'ยกเลิกไม่สำเร็จ')
@@ -540,6 +550,20 @@ export default function LiffBookingPage() {
           <p className="mb-5 text-sm text-text-secondary">เลือกบริการ วันที่ และช่วงเวลาที่สะดวก</p>
 
           {!confirmed && (
+            <MyQueuesCard
+              bookings={myQueues.bookings}
+              status={myQueues.status}
+              cap={maxUpcoming}
+              cancelling={cancelling}
+              onRefresh={myQueues.refresh}
+              onRequestCancel={(b) => {
+                setCancelTarget(b)
+                setCancelOpen(true)
+              }}
+            />
+          )}
+
+          {!confirmed && !atCap && (
             <LiffStepper steps={STEPS} currentIndex={wizardStep} ariaLabel="ขั้นตอนการจอง" />
           )}
 
@@ -622,9 +646,7 @@ export default function LiffBookingPage() {
                     />
                   </div>
                   <p className="mt-5 text-center text-xs text-text-tertiary">
-                    {confirmed.email
-                      ? 'ระบบได้ส่งรายละเอียดไปยังอีเมลของท่านแล้ว กรุณามาก่อนเวลานัด 15 นาที'
-                      : 'ระบบได้ส่งรายละเอียดไปยัง LINE ของท่านแล้ว กรุณามาก่อนเวลานัด 15 นาที'}
+                    จองคิวสำเร็จ กรุณาเก็บหมายเลขคิวและมาก่อนเวลานัด 15 นาที
                   </p>
                   <div className="mt-5 space-y-2">
                     <Button
@@ -650,7 +672,10 @@ export default function LiffBookingPage() {
                     <Button
                       variant="danger"
                       className="w-full"
-                      onClick={() => setCancelOpen(true)}
+                      onClick={() => {
+                        setCancelTarget(confirmed)
+                        setCancelOpen(true)
+                      }}
                       disabled={cancelling}
                     >
                       ยกเลิกการจอง
@@ -669,7 +694,7 @@ export default function LiffBookingPage() {
             </Card>
           )}
 
-          {!confirmed && wizardStep === STEP.SERVICE && (
+          {!confirmed && !atCap && wizardStep === STEP.SERVICE && (
             <div className="space-y-4">
               <LiffStepCard
                 icon={<Users className="h-4 w-4" />}
@@ -923,8 +948,8 @@ export default function LiffBookingPage() {
         onConfirm={handleCancel}
         title="ยกเลิกการจอง"
         description={
-          confirmed
-            ? `ต้องการยกเลิกคิว ${confirmed.queue_number ?? ''} วันที่ ${formatThaiDate(confirmed.booking_date)} เวลา ${formatTime(confirmed.booking_time)} น. หรือไม่?`
+          cancelTarget
+            ? `ต้องการยกเลิกคิว ${cancelTarget.queue_number ?? ''} วันที่ ${formatThaiDate(cancelTarget.booking_date)} เวลา ${formatTime(cancelTarget.booking_time)} น. หรือไม่?`
             : 'ต้องการยกเลิกการจองนี้หรือไม่?'
         }
         confirmText="ยืนยันยกเลิก"

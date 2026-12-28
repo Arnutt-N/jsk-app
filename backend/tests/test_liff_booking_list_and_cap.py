@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -133,6 +133,57 @@ async def test_me_lists_every_channel_of_this_citizen_soonest_first(sessions, ci
 
     assert response.status_code == 200, response.text
     assert [row["queue_number"] for row in response.json()] == ["liff", "chat"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("notify_result", [False, True])
+async def test_failed_or_succeeded_notification_keeps_the_queue_once(sessions, citizen, notify_result):
+    """R3: commit happens before notifications; a False outcome never loses the booking."""
+    client, ids = citizen
+    self_id = ids[0]
+    day = local_now().date() + timedelta(days=10)
+    config = BookingConfig(
+        enabled=True,
+        service_types=(SERVICE,),
+        slot_minutes=30,
+        slot_capacity=5,
+        advance_days=30,
+        blackout_dates=frozenset(),
+        reminder_enabled=False,
+        reminder_lead_value=1,
+        reminder_lead_unit=ReminderUnit.DAY,
+        email_enabled=True,
+        line_enabled=True,
+    )
+    notify = AsyncMock(return_value=notify_result)
+    payload = {
+        "service_type": SERVICE,
+        "booking_date": day.isoformat(),
+        "booking_time": "14:00:00",
+        "contact_name": "ผู้ทดสอบ",
+        "phone_number": "0812345678",
+    }
+    with (
+        patch.object(liff_bookings, "load_booking_config", new=AsyncMock(return_value=config)),
+        patch.object(liff_bookings, "notify_booking_confirmed", new=notify),
+        patch.object(liff_bookings, "notify_staff_new_booking", new=AsyncMock(return_value=False)),
+    ):
+        created = client.post("/api/v1/liff/bookings", json=payload)
+        listed = client.get("/api/v1/liff/bookings/me")
+
+    assert created.status_code == 201, created.text
+    assert notify.await_count == 1
+    assert created.json()["id"] in [row["id"] for row in listed.json()]
+    async with sessions() as db:
+        rows = (
+            await db.execute(
+                select(Booking).where(
+                    Booking.user_id == self_id,
+                    Booking.status == BookingStatus.CONFIRMED,
+                )
+            )
+        ).scalars().all()
+        assert len(rows) == 1
 
 
 @pytest.mark.asyncio

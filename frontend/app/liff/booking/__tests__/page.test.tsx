@@ -110,6 +110,9 @@ function stubFetch(
 ) {
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url)
+    if (u.endsWith('/me')) {
+      return jsonResponse([])
+    }
     if (u.includes('/options')) {
       if (overrides.optionsStatus)
         return jsonResponse({ detail: 'options failed' }, overrides.optionsStatus)
