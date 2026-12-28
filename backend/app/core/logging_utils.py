@@ -3,6 +3,7 @@
 All log statements that touch LINE user IDs or phone numbers MUST use
 these helpers so plaintext PII never appears in logs.
 """
+
 import hashlib
 import hmac
 import re
@@ -67,11 +68,7 @@ def describe_error(exc: BaseException) -> str:
         parts.append(f"sqlstate={sqlstate}")
     diag = getattr(orig, "diag", None)
     constraint = getattr(orig, "constraint_name", None) or getattr(diag, "constraint_name", None)
-    if (
-        isinstance(constraint, str)
-        and _CONSTRAINT.fullmatch(constraint)
-        and not _DIGIT_RUN.search(constraint)
-    ):
+    if isinstance(constraint, str) and _CONSTRAINT.fullmatch(constraint) and not _DIGIT_RUN.search(constraint):
         parts.append(f"constraint={constraint}")
     status = getattr(exc, "status", None)
     if isinstance(status, int) and not isinstance(status, bool):

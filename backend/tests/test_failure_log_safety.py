@@ -1,4 +1,5 @@
 """A05/A13: operational failure events must stay readable without carrying personal data."""
+
 import logging
 from datetime import date, time
 from types import SimpleNamespace
@@ -63,10 +64,8 @@ def test_describe_error_keeps_codes_and_drops_values():
 async def _cleanup(Session, admin_id, walkin_before, email_before) -> None:
     async with Session() as session:
         user_ids = (
-            await session.execute(
-                select(Booking.user_id).where(Booking.idempotency_key == RAW_KEY)
-            )
-        ).scalars().all()
+            (await session.execute(select(Booking.user_id).where(Booking.idempotency_key == RAW_KEY))).scalars().all()
+        )
         await session.execute(delete(Booking).where(Booking.idempotency_key == RAW_KEY))
         ids = [i for i in user_ids if i is not None]
         if admin_id is not None:
@@ -200,17 +199,11 @@ async def test_walkin_integrity_failure_logs_no_raw_values(caplog):
         assert correlation_ref(RAW_KEY) in text
         assert "23505" in text
         async with Session() as session:
-            keys = (
-                await session.execute(
-                    select(Booking.id).where(Booking.idempotency_key == RAW_KEY)
-                )
-            ).scalars().all()
+            keys = (await session.execute(select(Booking.id).where(Booking.idempotency_key == RAW_KEY))).scalars().all()
             assert keys == [winner_id]
             rolled_back = (
-                await session.execute(
-                    select(User.id).where(User.display_name == CONTACT_NAME)
-                )
-            ).scalars().all()
+                (await session.execute(select(User.id).where(User.display_name == CONTACT_NAME))).scalars().all()
+            )
             assert rolled_back == []
     finally:
         await _cleanup(Session, admin_id, walkin_before, email_before)
@@ -254,9 +247,7 @@ async def test_delivery_failure_events_log_no_contact_values(caplog):
             return False
 
     with (
-        patch.object(
-            booking_notifications, "load_booking_config", AsyncMock(return_value=config)
-        ),
+        patch.object(booking_notifications, "load_booking_config", AsyncMock(return_value=config)),
         patch.object(booking_notifications, "send_booking_email", AsyncMock(side_effect=_email_failure)),
         patch.object(booking_notifications, "resolve_raw_for_push", AsyncMock(return_value=LINE_ID)),
         patch.object(booking_notifications.line_service, "push_messages", AsyncMock(side_effect=_line_failure)),
@@ -266,9 +257,7 @@ async def test_delivery_failure_events_log_no_contact_values(caplog):
     ):
         assert await booking_notifications.notify_booking_confirmed(AsyncMock(), booking, user) is False
         await booking_notifications.notify_staff_new_booking(AsyncMock(), booking)
-        email_outcome, email_reason = await booking_notifications.send_email_channel(
-            EMAIL, subject="s", body="b"
-        )
+        email_outcome, email_reason = await booking_notifications.send_email_channel(EMAIL, subject="s", body="b")
         snapshot = booking_notifications.build_line_reminder_snapshot(booking)
         line_outcome, line_reason = await booking_notifications.send_line_channel(
             LINE_ID,
