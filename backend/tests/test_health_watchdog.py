@@ -5,6 +5,7 @@ alert on healthy->down transition, stay silent inside the cooldown window,
 re-alert after cooldown, and send a recovery notice on down->healthy.
 """
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
@@ -177,6 +178,11 @@ class _FakeSession:
         raise RuntimeError("db down")
 
 
+@asynccontextmanager
+async def _fake_session():
+    yield _FakeSession()
+
+
 class _StubRedis:
     """Connected flag stays true while the ping answer decides health."""
 
@@ -192,7 +198,7 @@ class _StubRedis:
 async def test_check_components_pings_redis_instead_of_trusting_the_flag(monkeypatch):
     from app.tasks import health_watchdog as hw
 
-    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(hw, "_own_session", _fake_session)
     monkeypatch.setattr(hw, "redis_client", _StubRedis(ok=False))
 
     wd = make_watchdog()
@@ -211,7 +217,7 @@ async def test_run_once_sends_line_oa_when_configured(monkeypatch):
 
     monkeypatch.setattr(settings, "HEALTH_ALERT_TELEGRAM_ENABLED", False)
     monkeypatch.setattr(redis_client, "_redis", None)
-    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(hw, "_own_session", _fake_session)
     send_alert = AsyncMock(return_value="SENT")
     monkeypatch.setattr(
         hw,
@@ -240,7 +246,7 @@ async def test_run_once_skips_line_when_not_configured(monkeypatch):
 
     monkeypatch.setattr(settings, "HEALTH_ALERT_TELEGRAM_ENABLED", False)
     monkeypatch.setattr(redis_client, "_redis", None)
-    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(hw, "_own_session", _fake_session)
     send_alert = AsyncMock()
     monkeypatch.setattr(
         hw,
@@ -265,7 +271,7 @@ async def test_line_alert_failure_does_not_crash(monkeypatch):
 
     monkeypatch.setattr(settings, "HEALTH_ALERT_TELEGRAM_ENABLED", False)
     monkeypatch.setattr(redis_client, "_redis", None)
-    monkeypatch.setattr(hw, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(hw, "_own_session", _fake_session)
     monkeypatch.setattr(
         hw,
         "staff_line_oa_service",

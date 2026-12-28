@@ -14,18 +14,37 @@ import asyncio
 import hashlib
 import logging
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 from app.core.redis_client import redis_client
-from app.db.session import AsyncSessionLocal
 from app.services.staff_line_oa_service import staff_line_oa_service
 from app.services.telegram_service import telegram_service
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _own_session():
+    """Session on a throwaway engine.
+
+    The watchdog runs on a background loop that outlives one request loop and
+    differs from the next one. A connection parked in the shared app pool would
+    later be handed to a loop it was never created on, which surfaces as
+    "Event loop is closed" in an unrelated request.
+    """
+    engine = create_async_engine(str(settings.DATABASE_URL), poolclass=NullPool)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            yield db
+    finally:
+        await engine.dispose()
 
 
 @dataclass
@@ -68,7 +87,7 @@ class HealthWatchdog:
         """Probe the same components as the /health endpoint."""
         db_ok = False
         try:
-            async with AsyncSessionLocal() as db:
+            async with _own_session() as db:
                 await db.execute(text("SELECT 1"))
             db_ok = True
         except Exception as e:
@@ -107,7 +126,7 @@ class HealthWatchdog:
             return
 
         try:
-            async with AsyncSessionLocal() as db:
+            async with _own_session() as db:
                 if settings.HEALTH_ALERT_TELEGRAM_ENABLED:
                     await telegram_service.send_alert_message(text=message, db=db)
                 line_config = await staff_line_oa_service.load_config(db)
