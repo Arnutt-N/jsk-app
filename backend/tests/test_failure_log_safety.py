@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.api import deps
 from app.api.v1.endpoints import admin_bookings
 from app.core.config import settings
-from app.core.logging_utils import correlation_ref
+from app.core.logging_utils import correlation_ref, describe_error
 from app.main import app
 from app.models.booking import Booking, BookingStatus
 from app.models.user import User, UserRole
@@ -43,26 +43,70 @@ def _captured(caplog) -> str:
     return "\n".join(formatter.format(record) for record in caplog.records)
 
 
+class _FakeDriverError(Exception):
+    def __init__(self, sqlstate: str, constraint_name: str) -> None:
+        super().__init__("driver text with values")
+        self.sqlstate = sqlstate
+        self.constraint_name = constraint_name
+
+
+def test_describe_error_keeps_codes_and_drops_values():
+    kept = describe_error(_FakeDriverError("23505", "uq_bookings_idempotency_key"))
+    assert "sqlstate=23505" in kept
+    assert "constraint=uq_bookings_idempotency_key" in kept
+
+    dropped = describe_error(_FakeDriverError(PHONE, PHONE))
+    assert PHONE not in dropped
+    assert "driver text with values" not in dropped
+
+
+async def _cleanup(Session, admin_id, walkin_before, email_before) -> None:
+    async with Session() as session:
+        user_ids = (
+            await session.execute(
+                select(Booking.user_id).where(Booking.idempotency_key == RAW_KEY)
+            )
+        ).scalars().all()
+        await session.execute(delete(Booking).where(Booking.idempotency_key == RAW_KEY))
+        ids = [i for i in user_ids if i is not None]
+        if admin_id is not None:
+            ids.append(admin_id)
+        if ids:
+            await session.execute(delete(User).where(User.id.in_(ids)))
+        if walkin_before is not None:
+            await SettingsService.set_setting(session, "booking_walkin_enabled", walkin_before)
+        if email_before is not None:
+            await SettingsService.set_setting(session, "booking_email_enabled", email_before)
+        await session.commit()
+
+
 @pytest.mark.asyncio
 async def test_walkin_integrity_failure_logs_no_raw_values(caplog):
     caplog.set_level(logging.DEBUG)
     engine = create_async_engine(str(settings.DATABASE_URL), poolclass=NullPool)
     Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    saved_overrides = dict(app.dependency_overrides)
+    walkin_before = email_before = admin_id = None
 
-    async with Session() as session:
-        walkin_before = await SettingsService.get_setting(session, "booking_walkin_enabled", "")
-        email_before = await SettingsService.get_setting(session, "booking_email_enabled", "")
-        await SettingsService.set_setting(session, "booking_walkin_enabled", "true")
-        await SettingsService.set_setting(session, "booking_email_enabled", "true")
-        admin = User(
-            username=f"{MARKER}-admin",
-            display_name="R2 Admin",
-            role=UserRole.ADMIN,
-            is_active=True,
-        )
-        session.add(admin)
-        await session.commit()
-        admin_id = admin.id
+    try:
+        async with Session() as session:
+            walkin_before = await SettingsService.get_setting(session, "booking_walkin_enabled", "")
+            email_before = await SettingsService.get_setting(session, "booking_email_enabled", "")
+            await SettingsService.set_setting(session, "booking_walkin_enabled", "true")
+            await SettingsService.set_setting(session, "booking_email_enabled", "true")
+            admin = User(
+                username=f"{MARKER}-admin",
+                display_name="R2 Admin",
+                role=UserRole.ADMIN,
+                is_active=True,
+            )
+            session.add(admin)
+            await session.commit()
+            admin_id = admin.id
+    except BaseException:
+        await _cleanup(Session, admin_id, walkin_before, email_before)
+        await engine.dispose()
+        raise
 
     winner_id = None
 
@@ -144,6 +188,7 @@ async def test_walkin_integrity_failure_logs_no_raw_values(caplog):
             client.close()
     finally:
         app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved_overrides)
 
     try:
         assert response.status_code == 201, response.text
@@ -168,19 +213,7 @@ async def test_walkin_integrity_failure_logs_no_raw_values(caplog):
             ).scalars().all()
             assert rolled_back == []
     finally:
-        async with Session() as session:
-            user_ids = (
-                await session.execute(
-                    select(Booking.user_id).where(Booking.idempotency_key == RAW_KEY)
-                )
-            ).scalars().all()
-            await session.execute(delete(Booking).where(Booking.idempotency_key == RAW_KEY))
-            await session.execute(
-                delete(User).where(User.id.in_(user_ids + [admin_id]))
-            )
-            await SettingsService.set_setting(session, "booking_walkin_enabled", walkin_before)
-            await SettingsService.set_setting(session, "booking_email_enabled", email_before)
-            await session.commit()
+        await _cleanup(Session, admin_id, walkin_before, email_before)
         await engine.dispose()
 
 

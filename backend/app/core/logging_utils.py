@@ -9,7 +9,12 @@ import re
 
 from app.core.config import settings
 
-_DRIVER_CODE = re.compile(r"[A-Za-z0-9_.$-]{1,64}")
+_SQLSTATE = re.compile(r"[0-9A-Z]{5}")
+# A constraint name is a schema identifier: it starts with a letter or
+# underscore and never carries a long digit run, so a phone number that
+# reaches this attribute by accident cannot pass as one.
+_CONSTRAINT = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,63}")
+_DIGIT_RUN = re.compile(r"\d{6}")
 
 
 def mask_line_id(line_user_id: str) -> str:
@@ -58,11 +63,15 @@ def describe_error(exc: BaseException) -> str:
     orig = getattr(exc, "orig", None) or exc
     parts = [type(orig).__name__]
     sqlstate = getattr(orig, "sqlstate", None)
-    if isinstance(sqlstate, str) and _DRIVER_CODE.fullmatch(sqlstate):
+    if isinstance(sqlstate, str) and _SQLSTATE.fullmatch(sqlstate):
         parts.append(f"sqlstate={sqlstate}")
     diag = getattr(orig, "diag", None)
     constraint = getattr(orig, "constraint_name", None) or getattr(diag, "constraint_name", None)
-    if isinstance(constraint, str) and _DRIVER_CODE.fullmatch(constraint):
+    if (
+        isinstance(constraint, str)
+        and _CONSTRAINT.fullmatch(constraint)
+        and not _DIGIT_RUN.search(constraint)
+    ):
         parts.append(f"constraint={constraint}")
     status = getattr(exc, "status", None)
     if isinstance(status, int) and not isinstance(status, bool):
