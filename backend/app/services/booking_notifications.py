@@ -88,7 +88,7 @@ async def send_email_channel(
             describe_error(exc),
         )
         classified = _classify_provider_error(exc)
-        return classified, str(exc)[:255]
+        return classified, describe_error(exc)
 
 
 async def send_line_channel(
@@ -114,7 +114,7 @@ async def send_line_channel(
             describe_error(exc),
         )
         classified = _classify_provider_error(exc)
-        return classified, str(exc)[:255]
+        return classified, describe_error(exc)
 
 
 async def _push_flex(

@@ -285,6 +285,10 @@ async def test_delivery_failure_events_log_no_contact_values(caplog):
     assert email_reason is not None
     assert line_reason is not None
     assert email_outcome is not None
+    # The reason is stored in booking_reminder_channels.last_error, so it must
+    # stay as safe as the log line.
+    for reason in (email_reason, line_reason):
+        assert sum(reason.count(marker) for marker in RAW_MARKERS) == 0
 
     text = _captured(caplog)
     assert sum(text.count(marker) for marker in RAW_MARKERS) == 0
