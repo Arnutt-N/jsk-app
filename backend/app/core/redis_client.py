@@ -1,4 +1,5 @@
 """Redis client for caching and deduplication."""
+import asyncio
 import logging
 from typing import Optional
 
@@ -228,6 +229,16 @@ class RedisClient:
     def is_connected(self) -> bool:
         """Check if Redis is connected."""
         return self._redis is not None
+
+    async def ping(self, timeout: float = 2.0) -> bool:
+        """Answer within `timeout` for callers that need liveness, not a client object."""
+        if not self._redis:
+            return False
+        try:
+            return bool(await asyncio.wait_for(self._redis.ping(), timeout=timeout))
+        except Exception as e:
+            logger.warning("Redis ping failed: %s", e)
+            return False
 
 # Global Redis client instance
 redis_client = RedisClient()

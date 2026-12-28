@@ -529,7 +529,12 @@ jobs:
     if: needs.resolve-scope.outputs.deploy_backend == 'true' && needs.deploy-backend.outputs.deploy_configured == 'true'
     environment: ${{ needs.resolve-scope.outputs.deploy_environment }}
     steps:
-      - name: Verify backend health endpoint
+      - name: Checkout gate script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-scope.outputs.source_sha }}
+
+      - name: Verify backend readiness
         shell: bash
         env:
           BACKEND_HEALTHCHECK_URL: ${{ vars.BACKEND_HEALTHCHECK_URL }}
@@ -542,24 +547,14 @@ jobs:
             exit 1
           fi
 
-          for attempt in $(seq 1 12); do
-            if curl -fsS --max-time 15 "$BACKEND_HEALTHCHECK_URL" >/tmp/backend-smoke.out; then
-              echo "Backend smoke check passed on attempt $attempt"
-              exit 0
-            fi
-            echo "Backend not ready yet (attempt $attempt/12). Waiting 10s..."
-            sleep 10
-          done
-
-          echo "::error::Backend smoke check failed for $BACKEND_HEALTHCHECK_URL"
-          exit 1
+          python3 .github/scripts/check_readiness.py --url "$BACKEND_HEALTHCHECK_URL"
 
       - name: Append smoke summary
         if: always()
         shell: bash
         run: |
           {
-            echo "## Backend smoke check"
+            echo "## Backend readiness check"
             echo
             echo "- Environment: ${{ needs.resolve-scope.outputs.deploy_environment }}"
             echo "- URL: ${{ vars.BACKEND_HEALTHCHECK_URL || 'not-configured' }}"

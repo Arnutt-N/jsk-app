@@ -99,7 +99,7 @@ workflow นี้รองรับ environment-level secrets/variables โด�
 - `KOYEB_APP_NAME` = production app
 - `KOYEB_SERVICE_NAME` = production backend service
 - `FRONTEND_HEALTHCHECK_URL` = `https://YOUR-FRONTEND.vercel.app/`
-- `BACKEND_HEALTHCHECK_URL` = `https://YOUR-BACKEND.koyeb.app/api/v1/health`
+- `BACKEND_HEALTHCHECK_URL` = `https://YOUR-BACKEND.koyeb.app/api/v1/health/ready`
 - `BACKEND_REMOTE_ENV_FILE` = ใช้ template production แล้วกรอกค่าจริง
 
 ### staging
@@ -108,7 +108,7 @@ workflow นี้รองรับ environment-level secrets/variables โด�
 - `KOYEB_APP_NAME` = staging app
 - `KOYEB_SERVICE_NAME` = staging backend service
 - `FRONTEND_HEALTHCHECK_URL` = `https://YOUR-STAGING-FRONTEND.vercel.app/`
-- `BACKEND_HEALTHCHECK_URL` = `https://YOUR-STAGING-BACKEND.koyeb.app/api/v1/health`
+- `BACKEND_HEALTHCHECK_URL` = `https://YOUR-STAGING-BACKEND.koyeb.app/api/v1/health/ready`
 - `BACKEND_REMOTE_ENV_FILE` = ใช้ template staging แล้วกรอกค่าจริง
 
 ## `BACKEND_REMOTE_ENV_FILE` คืออะไร
@@ -146,7 +146,7 @@ workflow นี้มี smoke checks หลัง deploy ทั้ง frontend 
 
 ```env
 FRONTEND_HEALTHCHECK_URL=https://YOUR-FRONTEND.vercel.app/
-BACKEND_HEALTHCHECK_URL=https://YOUR-BACKEND.koyeb.app/api/v1/health
+BACKEND_HEALTHCHECK_URL=https://YOUR-BACKEND.koyeb.app/api/v1/health/ready
 ```
 
 หมายเหตุ:
@@ -215,7 +215,7 @@ If `BACKEND_REMOTE_ENV_FILE` is missing, the workflow warns and skips the backen
 หลัง deploy จะมี smoke check แยกตาม service:
 
 - frontend: `curl` ไปที่ `FRONTEND_HEALTHCHECK_URL`
-- backend: `curl` ไปที่ `BACKEND_HEALTHCHECK_URL`
+- backend: readiness gate (`.github/scripts/check_readiness.py`) ไปที่ `BACKEND_HEALTHCHECK_URL` ซึ่งต้องชี้ที่ `/api/v1/health/ready` (ถ้าชี้ `/api/v1/health` gate จะปฏิเสธ)
 
 frontend ใช้ retry นานกว่า backend เพราะ Vercel deploy hook เป็น async และ deployment อาจยังไม่ ready ทันที
 
