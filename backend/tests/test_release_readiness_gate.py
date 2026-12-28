@@ -7,12 +7,7 @@ from pathlib import Path
 
 import pytest
 
-_SCRIPT = (
-    Path(__file__).resolve().parents[2]
-    / ".github"
-    / "scripts"
-    / "check_readiness.py"
-)
+_SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "check_readiness.py"
 _spec = importlib.util.spec_from_file_location("check_readiness", _SCRIPT)
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)
