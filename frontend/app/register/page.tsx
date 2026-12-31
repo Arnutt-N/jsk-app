@@ -343,7 +343,7 @@ export default function RegisterPage() {
           transition={{ delay: 0.8 }}
           className="mt-8 flex flex-col items-center gap-4"
         >
-          <div className="text-[10px] text-slate-400 dark:text-slate-500 font-medium text-center">
+          <div className="text-[10px] text-slate-600 dark:text-slate-400 font-medium text-center">
             Copyright 2026 สำนักงานยุติธรรมจังหวัดสกลนคร สำนักงานปลัดกระทรวงยุติธรรม
           </div>
         </motion.div>

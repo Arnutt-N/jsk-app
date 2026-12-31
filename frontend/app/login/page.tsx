@@ -485,7 +485,7 @@ function LoginForm() {
             กลับสู่หน้าหลัก
           </Link>
 
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-medium text-center">
+          <div className="text-[10px] text-slate-600 dark:text-slate-400 font-medium text-center">
             Copyright 2026 สำนักงานยุติธรรมจังหวัดสกลนคร สำนักงานปลัดกระทรวงยุติธรรม
           </div>
         </motion.div>
