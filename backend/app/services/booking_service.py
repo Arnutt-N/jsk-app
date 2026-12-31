@@ -1539,6 +1539,15 @@ async def _run_claimed_channels(
                 contents=plan.payload["contents"],
                 retry_key=plan.attempt_id,
             )
+    for channel, (outcome, reason) in fresh_results.items():
+        if outcome is not DeliveryOutcome.SENT:
+            logger.warning(
+                "booking.reminder.channel_failed booking=%s channel=%s outcome=%s err=%s",
+                booking_id,
+                channel,
+                _outcome_label(outcome),
+                reason,
+            )
 
     won, latest_overall, channel_outcomes = await _finalize_claimed_channels(
         db,

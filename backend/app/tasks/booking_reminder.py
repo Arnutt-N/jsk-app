@@ -4,6 +4,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging_utils import describe_error
 from app.db.session import AsyncSessionLocal
 from app.services.booking_service import (
     claim_reminder,
@@ -27,7 +28,7 @@ async def run_booking_reminders():
             async with AsyncSessionLocal() as db:
                 await _process_due_reminders(db)
         except Exception as e:
-            logger.error(f"Booking reminder scheduler error: {e}")
+            logger.error("booking.reminder.scheduler_failed err=%s", describe_error(e))
         await asyncio.sleep(REMINDER_INTERVAL_SECONDS)
 
 
@@ -64,7 +65,7 @@ async def _process_due_reminders(db: AsyncSession):
                 config=config,
             )
         except Exception as e:
-            logger.error("Booking reminder for %s failed: %s", booking_id, e)
+            logger.error("booking.reminder.failed booking=%s err=%s", booking_id, describe_error(e))
             await db.rollback()
 
 

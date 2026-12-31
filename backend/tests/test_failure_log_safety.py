@@ -1,6 +1,8 @@
 """A05/A13: operational failure events must stay readable without carrying personal data."""
 
+import asyncio
 import logging
+import smtplib
 from datetime import date, time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -9,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from linebot.v3.messaging.exceptions import ApiException
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
@@ -20,8 +23,10 @@ from app.core.logging_utils import correlation_ref, describe_error
 from app.main import app
 from app.models.booking import Booking, BookingStatus
 from app.models.user import User, UserRole
-from app.services import booking_notifications
+from app.services import booking_email, booking_notifications
+from app.services.delivery_outcome import DeliveryOutcome
 from app.services.settings_service import SettingsService
+from app.tasks import booking_reminder
 
 MARKER = "r2safemarker"
 CONTACT_NAME = f"{MARKER}-contact-name"
@@ -44,6 +49,21 @@ def _captured(caplog) -> str:
     return "\n".join(formatter.format(record) for record in caplog.records)
 
 
+def _booking_with_contact() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=4242,
+        queue_number=QUEUE,
+        service_type=SERVICE_TYPE,
+        service_topic=TOPIC,
+        booking_date=TARGET_DATE,
+        booking_time=TARGET_TIME,
+        contact_name=CONTACT_NAME,
+        phone_number=PHONE,
+        note=NOTE,
+        email=EMAIL,
+    )
+
+
 class _FakeDriverError(Exception):
     def __init__(self, sqlstate: str, constraint_name: str) -> None:
         super().__init__("driver text with values")
@@ -59,6 +79,89 @@ def test_describe_error_keeps_codes_and_drops_values():
     dropped = describe_error(_FakeDriverError(PHONE, PHONE))
     assert PHONE not in dropped
     assert "driver text with values" not in dropped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (smtplib.SMTPRecipientsRefused({EMAIL: (550, f"<{EMAIL}> unknown".encode())}), "SMTPRecipientsRefused"),
+        (smtplib.SMTPDataError(554, f"rejected for {EMAIL}".encode()), "SMTPDataError smtp=554"),
+    ],
+)
+async def test_refused_email_is_logged_without_the_address(caplog, monkeypatch, error, code):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(booking_email.settings, "SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setattr(booking_email.settings, "SMTP_FROM", "desk@example.invalid")
+
+    with patch.object(booking_email, "_send_sync", side_effect=error):
+        assert await booking_email.send_booking_email(EMAIL, "s", "b") is False
+
+    text = _captured(caplog)
+    assert EMAIL not in text
+    assert f"email.send_failed corr={correlation_ref(EMAIL)} err={code}" in text
+
+
+def _database_error() -> IntegrityError:
+    """SQLAlchemy prints the statement's bound values in str(exc)."""
+    error = IntegrityError(
+        "INSERT INTO booking_reminder_channels ...",
+        {"payload_snapshot": f"{CONTACT_NAME} {PHONE}"},
+        _FakeDriverError("23505", "uq_booking_channel"),
+    )
+    assert CONTACT_NAME in str(error)
+    return error
+
+
+@pytest.mark.asyncio
+async def test_reminder_failure_names_the_booking_but_not_the_values(caplog):
+    caplog.set_level(logging.DEBUG)
+    config = SimpleNamespace(enabled=True, reminder_enabled=True, email_enabled=True, line_enabled=True)
+
+    with (
+        patch.object(booking_reminder, "load_booking_config", AsyncMock(return_value=config)),
+        patch.object(booking_reminder, "reminder_window", return_value=(None, None)),
+        patch.object(booking_reminder, "get_due_reminders", AsyncMock(return_value=[4242])),
+        patch.object(booking_reminder, "claim_reminder", AsyncMock(side_effect=_database_error())),
+    ):
+        await booking_reminder._process_due_reminders(AsyncMock())
+
+    text = _captured(caplog)
+    assert sum(text.count(marker) for marker in RAW_MARKERS) == 0
+    assert "booking.reminder.failed booking=4242 err=_FakeDriverError sqlstate=23505" in text
+
+
+@pytest.mark.asyncio
+async def test_reminder_scheduler_error_logs_no_values(caplog):
+    caplog.set_level(logging.DEBUG)
+
+    with (
+        patch.object(booking_reminder, "AsyncSessionLocal", side_effect=_database_error()),
+        patch.object(booking_reminder.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError)),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await booking_reminder.run_booking_reminders()
+
+    text = _captured(caplog)
+    assert sum(text.count(marker) for marker in RAW_MARKERS) == 0
+    assert "booking.reminder.scheduler_failed" in text
+
+
+@pytest.mark.asyncio
+async def test_confirmation_that_no_channel_delivered_names_the_booking(caplog):
+    """send_booking_email swallows the provider error, so only this line ties it to a booking."""
+    caplog.set_level(logging.DEBUG)
+    config = SimpleNamespace(line_enabled=False, email_enabled=True)
+    booking = _booking_with_contact()
+    with (
+        patch.object(booking_notifications, "load_booking_config", AsyncMock(return_value=config)),
+        patch.object(booking_notifications, "send_booking_email", AsyncMock(return_value=DeliveryOutcome.UNKNOWN)),
+    ):
+        assert await booking_notifications.notify_booking_confirmed(AsyncMock(), booking, None) is False
+
+    text = _captured(caplog)
+    assert sum(text.count(marker) for marker in RAW_MARKERS) == 0
+    assert "booking.notify.email_failed booking=4242 err=unknown" in text
 
 
 async def _cleanup(Session, admin_id, walkin_before, email_before) -> None:
@@ -197,7 +300,7 @@ async def test_walkin_integrity_failure_logs_no_raw_values(caplog):
         assert "Traceback" not in text
         assert "booking.walkin.integrity_failure" in text
         assert correlation_ref(RAW_KEY) in text
-        assert "23505" in text
+        assert "sqlstate=23505 constraint=ix_bookings_idempotency_key" in text
         async with Session() as session:
             keys = (await session.execute(select(Booking.id).where(Booking.idempotency_key == RAW_KEY))).scalars().all()
             assert keys == [winner_id]
@@ -213,18 +316,7 @@ async def test_walkin_integrity_failure_logs_no_raw_values(caplog):
 @pytest.mark.asyncio
 async def test_delivery_failure_events_log_no_contact_values(caplog):
     caplog.set_level(logging.DEBUG)
-    booking = SimpleNamespace(
-        id=4242,
-        queue_number=QUEUE,
-        service_type=SERVICE_TYPE,
-        service_topic=TOPIC,
-        booking_date=TARGET_DATE,
-        booking_time=TARGET_TIME,
-        contact_name=CONTACT_NAME,
-        phone_number=PHONE,
-        note=NOTE,
-        email=EMAIL,
-    )
+    booking = _booking_with_contact()
     user = SimpleNamespace(id=777)
     config = SimpleNamespace(line_enabled=True, email_enabled=True)
 
@@ -300,10 +392,6 @@ async def test_delivery_failure_events_log_no_contact_values(caplog):
         "booking.notify.no_line_target",
         "booking.notify.chat_announce_failed",
         "booking.notify.telegram_failed",
-        "booking.reminder.email_failed",
-        "booking.reminder.line_push_failed",
     ):
-        assert event in text, event
-    assert correlation_ref(booking.id) in text
-    assert correlation_ref(EMAIL) in text
-    assert correlation_ref(LINE_ID) in text
+        # One reference for the whole trail, the same one the booking task logs.
+        assert f"{event} booking={booking.id}" in text, event

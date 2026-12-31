@@ -2,12 +2,12 @@
 never blocks the event loop.
 """
 import asyncio
-import hashlib
 import logging
 import smtplib
 from email.message import EmailMessage
 
 from app.core.config import settings
+from app.core.logging_utils import correlation_ref, describe_error
 from app.models.booking import ARRIVE_EARLY_TEXT, service_label
 from app.services.delivery_outcome import DeliveryOutcome
 
@@ -83,20 +83,20 @@ def _quit_quietly(server) -> None:
     try:
         server.quit()
     except Exception as exc:
-        logger.debug("SMTP quit failed (teardown noise): %s", exc)
+        logger.debug("SMTP quit failed (teardown noise): %s", describe_error(exc))
 
 
 async def send_booking_email(to: str, subject: str, body: str):
     """Return bool for legacy callers, or UNKNOWN for an ambiguous timeout."""
-    digest = hashlib.sha256(to.encode("utf-8")).hexdigest()[:12]
     if not settings.SMTP_HOST or not settings.SMTP_FROM:
-        logger.error("SMTP not configured; cannot email %s", digest)
+        logger.error("email.not_configured corr=%s", correlation_ref(to))
         return False
     has_submitted = [False]
     try:
         await asyncio.to_thread(_send_sync, to, subject, body, has_submitted)
     except Exception as exc:
-        logger.error("Booking email to %s failed: %s", digest, exc)
+        # A refusal repeats the recipient address in its text.
+        logger.error("email.send_failed corr=%s err=%s", correlation_ref(to), describe_error(exc))
         # Once DATA was submitted the server may have accepted the message, so a
         # timeout there is ambiguous rather than a definite decline.
         if isinstance(exc, TimeoutError) or type(exc).__name__ == "SMTPServerDisconnected":

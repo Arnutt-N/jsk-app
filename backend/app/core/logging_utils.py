@@ -54,6 +54,17 @@ def correlation_ref(value: object) -> str:
     ).hexdigest()[:16]
 
 
+def _constraint_name(orig: BaseException) -> str | None:
+    """SQLAlchemy's asyncpg adapter copies the sqlstate but leaves the
+    constraint on the driver error it wraps.
+    """
+    for source in (orig, getattr(orig, "diag", None), orig.__cause__):
+        name = getattr(source, "constraint_name", None)
+        if isinstance(name, str) and _CONSTRAINT.fullmatch(name) and not _DIGIT_RUN.search(name):
+            return name
+    return None
+
+
 def describe_error(exc: BaseException) -> str:
     """Failure class plus structured driver codes only.
 
@@ -66,11 +77,10 @@ def describe_error(exc: BaseException) -> str:
     sqlstate = getattr(orig, "sqlstate", None)
     if isinstance(sqlstate, str) and _SQLSTATE.fullmatch(sqlstate):
         parts.append(f"sqlstate={sqlstate}")
-    diag = getattr(orig, "diag", None)
-    constraint = getattr(orig, "constraint_name", None) or getattr(diag, "constraint_name", None)
-    if isinstance(constraint, str) and _CONSTRAINT.fullmatch(constraint) and not _DIGIT_RUN.search(constraint):
+    if constraint := _constraint_name(orig):
         parts.append(f"constraint={constraint}")
-    status = getattr(exc, "status", None)
-    if isinstance(status, int) and not isinstance(status, bool):
-        parts.append(f"status={status}")
+    for label, attribute in (("status", "status"), ("smtp", "smtp_code")):
+        code = getattr(exc, attribute, None)
+        if isinstance(code, int) and not isinstance(code, bool):
+            parts.append(f"{label}={code}")
     return " ".join(parts)

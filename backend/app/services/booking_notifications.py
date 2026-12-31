@@ -6,7 +6,7 @@ from typing import Any, Optional
 from linebot.v3.messaging import FlexContainer, FlexMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.logging_utils import correlation_ref, describe_error
+from app.core.logging_utils import describe_error
 from app.db.session import AsyncSessionLocal
 from app.models.booking import Booking, service_label
 from app.models.user import User
@@ -73,18 +73,16 @@ async def send_email_channel(
     subject: str,
     body: str,
 ) -> tuple[DeliveryOutcome, str | None]:
-    """Send one prepared booking email without accessing the database."""
+    """Send one prepared booking email without accessing the database.
+
+    Returns the failure reason instead of logging it: the caller knows the booking.
+    """
     try:
         outcome = as_outcome(await send_booking_email(to_email, subject, body))
         if outcome is DeliveryOutcome.SENT:
             return DeliveryOutcome.SENT, None
         return outcome, outcome.value.lower()
     except Exception as exc:
-        logger.error(
-            "booking.reminder.email_failed corr=%s err=%s",
-            correlation_ref(to_email),
-            describe_error(exc),
-        )
         classified = _classify_provider_error(exc)
         return classified, describe_error(exc)
 
@@ -96,7 +94,10 @@ async def send_line_channel(
     contents: dict[str, Any],
     retry_key: str | None = None,
 ) -> tuple[DeliveryOutcome, str | None]:
-    """Send one prepared LINE Flex reminder without accessing the database."""
+    """Send one prepared LINE Flex reminder without accessing the database.
+
+    Returns the failure reason instead of logging it: the caller knows the booking.
+    """
     try:
         container = FlexContainer.from_dict(contents)
         await line_service.push_messages(
@@ -106,22 +107,14 @@ async def send_line_channel(
         )
         return DeliveryOutcome.SENT, None
     except Exception as exc:
-        logger.error(
-            "booking.reminder.line_push_failed corr=%s err=%s",
-            correlation_ref(raw_line_id),
-            describe_error(exc),
-        )
         classified = _classify_provider_error(exc)
         return classified, describe_error(exc)
 
 
 async def _push_flex(db: AsyncSession, user, alt_text: str, contents: dict, retry_key: str | None = None) -> bool:
+    """False when the citizen has no LINE account to push to."""
     raw_line_id = await resolve_line_push_target(db, user)
     if not raw_line_id:
-        logger.warning(
-            "booking.notify.no_line_target corr=%s",
-            correlation_ref(getattr(user, "id", None)),
-        )
         return False
 
     container = FlexContainer.from_dict(contents)
@@ -135,20 +128,20 @@ async def _push_flex(db: AsyncSession, user, alt_text: str, contents: dict, retr
 
 async def notify_booking_confirmed(db: AsyncSession, booking: Booking, user, *, push: bool = True) -> bool:
     """Never raises. ``push=False`` when LINE already showed the citizen this booking."""
+    booking_id = booking.id
     try:
         config = await load_booking_config(db)
         sent = False
         if config.email_enabled and booking.email:
             try:
                 subject, body = build_confirmation_email(booking)
-                if as_outcome(await send_booking_email(booking.email, subject, body)) is DeliveryOutcome.SENT:
+                outcome, reason = await send_email_channel(booking.email, subject=subject, body=body)
+                if outcome is DeliveryOutcome.SENT:
                     sent = True
+                else:
+                    logger.error("booking.notify.email_failed booking=%s err=%s", booking_id, reason)
             except Exception as exc:
-                logger.error(
-                    "booking.notify.email_failed corr=%s err=%s",
-                    correlation_ref(getattr(booking, "id", None)),
-                    describe_error(exc),
-                )
+                logger.error("booking.notify.email_failed booking=%s err=%s", booking_id, describe_error(exc))
         if push and config.line_enabled:
             try:
                 if await _push_flex(
@@ -158,19 +151,13 @@ async def notify_booking_confirmed(db: AsyncSession, booking: Booking, user, *, 
                     contents=build_booking_confirmation(booking),
                 ):
                     sent = True
+                else:
+                    logger.warning("booking.notify.no_line_target booking=%s", booking_id)
             except Exception as exc:
-                logger.error(
-                    "booking.notify.line_push_failed corr=%s err=%s",
-                    correlation_ref(getattr(booking, "id", None)),
-                    describe_error(exc),
-                )
+                logger.error("booking.notify.line_push_failed booking=%s err=%s", booking_id, describe_error(exc))
         return sent
     except Exception as exc:
-        logger.error(
-            "booking.notify.failed corr=%s err=%s",
-            correlation_ref(getattr(booking, "id", None)),
-            describe_error(exc),
-        )
+        logger.error("booking.notify.failed booking=%s err=%s", booking_id, describe_error(exc))
         return False
 
 
@@ -184,15 +171,12 @@ async def notify_chat_booking(booking_id: int) -> None:
             await notify_booking_confirmed(db, booking, None, push=False)
             await notify_staff_new_booking(db, booking)
     except Exception as exc:
-        logger.error(
-            "booking.notify.chat_announce_failed corr=%s err=%s",
-            correlation_ref(booking_id),
-            describe_error(exc),
-        )
+        logger.error("booking.notify.chat_announce_failed booking=%s err=%s", booking_id, describe_error(exc))
 
 
 async def notify_staff_new_booking(db: AsyncSession, booking: Booking, contact_name: Optional[str] = None) -> bool:
     """Telegram alert so staff see the day filling up. Never raises."""
+    booking_id = booking.id
     try:
         text = (
             "มีการจองคิวใหม่\n"
@@ -204,9 +188,5 @@ async def notify_staff_new_booking(db: AsyncSession, booking: Booking, contact_n
         )
         return await telegram_service.send_alert_message(text, db)
     except Exception as exc:
-        logger.error(
-            "booking.notify.telegram_failed corr=%s err=%s",
-            correlation_ref(getattr(booking, "id", None)),
-            describe_error(exc),
-        )
+        logger.error("booking.notify.telegram_failed booking=%s err=%s", booking_id, describe_error(exc))
         return False
