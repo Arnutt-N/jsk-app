@@ -17,11 +17,13 @@ class TelegramService:
         self.bot_token = None
         self.chat_id = None
 
-    async def load_credentials(self, db: AsyncSession):
-        """Load Telegram credentials from database"""
-        credential = await credential_service.get_default_credential(
-            Provider.TELEGRAM, db
-        )
+    async def load_credentials(self, db: AsyncSession | None):
+        """Load Telegram credentials from database; without one, keep the last loaded."""
+        credential = None
+        if db is not None:
+            credential = await credential_service.get_default_credential(
+                Provider.TELEGRAM, db
+            )
         if credential:
             try:
                 decrypted = credential_service.decrypt_credentials(credential.credentials)
@@ -87,8 +89,11 @@ class TelegramService:
             logger.error(f"Failed to send Telegram notification: {e}")
             return False
 
-    async def send_alert_message(self, text: str, db: AsyncSession) -> bool:
-        """Send plain-text operational alert to configured Telegram chat."""
+    async def send_alert_message(self, text: str, db: AsyncSession | None) -> bool:
+        """Send plain-text operational alert to configured Telegram chat.
+
+        Pass db=None when the alert must go out while the database is down.
+        """
         await self.load_credentials(db)
         if not self.bot_token or not self.chat_id:
             logger.warning("Telegram bot token or chat ID not configured")

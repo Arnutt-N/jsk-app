@@ -125,3 +125,24 @@ async def test_send_handoff_escapes_html_in_message_content():
         )
     assert result is True
     assert "&lt;script&gt;" in calls[0]["json"]["text"]
+
+
+@pytest.mark.asyncio
+async def test_send_alert_without_a_database_uses_the_last_loaded_credentials():
+    calls = []
+    service = TelegramService()
+    get_cred, decrypt = _patch_creds(CRED)
+    with get_cred as lookup, decrypt, patch("httpx.AsyncClient", return_value=_FakeCM(calls=calls)):
+        await service.load_credentials(AsyncMock())
+        assert await service.send_alert_message("db down", None) is True
+        lookup.assert_awaited_once()
+    assert calls[0]["json"]["chat_id"] == "42"
+
+
+@pytest.mark.asyncio
+async def test_send_alert_without_a_database_falls_back_to_env(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tg_mod, "settings", SimpleNamespace(TELEGRAM_BOT_TOKEN="env-tok", TELEGRAM_ADMIN_CHAT_ID="7"))
+    with patch("httpx.AsyncClient", return_value=_FakeCM(calls=calls)):
+        assert await TelegramService().send_alert_message("db down", None) is True
+    assert calls[0]["json"]["chat_id"] == "7"

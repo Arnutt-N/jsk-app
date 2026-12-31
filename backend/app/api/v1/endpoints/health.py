@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +18,8 @@ from app.models.user import User
 router = APIRouter()
 
 logger = logging.getLogger(__name__)
+
+READINESS_REDIS_TIMEOUT_SECONDS = 2.0
 
 
 def _optional_service_status(configured: bool) -> dict[str, object]:
@@ -60,6 +63,36 @@ async def health_check(db: AsyncSession = Depends(get_db)):
         checks["status"] = "degraded"
 
     return checks
+
+
+@router.get("/health/ready")
+async def readiness_check(db: AsyncSession = Depends(get_db)):
+    """Release gate: 200 only while both dependencies answer.
+
+    Liveness (/health) stays 200 with a truthful body so the keepalive and E2E
+    waiters keep working; this route is the one a deploy may be promoted on.
+    """
+    checks = {
+        "status": "unhealthy",
+        "database": False,
+        "redis": False,
+    }
+
+    try:
+        await db.execute(text("SELECT 1"))
+        checks["database"] = True
+    except Exception:
+        logger.exception("readiness database check failed")
+
+    checks["redis"] = await redis_client.ping(
+        timeout=READINESS_REDIS_TIMEOUT_SECONDS
+    )
+
+    if checks["database"] and checks["redis"]:
+        checks["status"] = "healthy"
+
+    ready = checks["status"] == "healthy"
+    return JSONResponse(status_code=200 if ready else 503, content=checks)
 
 
 @router.get("/health/pseudonym-gate")
