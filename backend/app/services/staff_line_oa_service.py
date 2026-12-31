@@ -33,6 +33,9 @@ class StaffLineOAService:
         token, target_id = saved.get("channel_access_token", ""), saved.get("target_id", "")
         if token and target_id:
             return LineTarget(token, target_id, "saved")
+        return self.env_target()
+
+    def env_target(self) -> LineTarget | None:
         token = settings.STAFF_LINE_OA_CHANNEL_ACCESS_TOKEN.strip()
         target_id = settings.STAFF_LINE_OA_TARGET_ID.strip()
         if settings.STAFF_LINE_OA_ENABLED and token and target_id:

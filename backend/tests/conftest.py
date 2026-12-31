@@ -39,6 +39,9 @@ def _configure_test_environment() -> None:
     os.environ.setdefault("ADMIN_URL", "http://localhost:3000")
     os.environ.setdefault("BACKEND_CORS_ORIGINS", '["http://localhost:3000"]')
     os.environ.setdefault("ENV_FILE", str(BACKEND_DIR / "app" / ".env"))
+    # A TestClient that lives past one interval would start real health cycles:
+    # they can alert a real channel and leave its loop's connection in the pool.
+    os.environ.setdefault("HEALTH_WATCHDOG_ENABLED", "false")
 
 
 _configure_test_environment()

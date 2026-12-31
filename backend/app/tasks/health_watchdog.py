@@ -14,37 +14,20 @@ import asyncio
 import hashlib
 import logging
 import time
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Dict, List, Optional
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 from app.core.redis_client import redis_client
-from app.services.staff_line_oa_service import staff_line_oa_service
+from app.db.session import AsyncSessionLocal
+from app.services.notify_settlement import dispatch_with_settlement
+from app.services.staff_line_oa_service import LineTarget, staff_line_oa_service
 from app.services.telegram_service import telegram_service
 
 logger = logging.getLogger(__name__)
-
-
-@asynccontextmanager
-async def _own_session():
-    """Session on a throwaway engine.
-
-    The watchdog runs on a background loop that outlives one request loop and
-    differs from the next one. A connection parked in the shared app pool would
-    later be handed to a loop it was never created on, which surfaces as
-    "Event loop is closed" in an unrelated request.
-    """
-    engine = create_async_engine(str(settings.DATABASE_URL), poolclass=NullPool)
-    try:
-        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
-            yield db
-    finally:
-        await engine.dispose()
 
 
 @dataclass
@@ -59,6 +42,7 @@ class HealthWatchdog:
 
     alert_cooldown_seconds: int = 900
     _states: Dict[str, _ComponentState] = field(default_factory=dict)
+    _line_target: Optional[LineTarget] = None
 
     def evaluate(self, components: Dict[str, bool], now: Optional[float] = None) -> List[str]:
         """Compare current component health to tracked state; return alert texts."""
@@ -87,7 +71,7 @@ class HealthWatchdog:
         """Probe the same components as the /health endpoint."""
         db_ok = False
         try:
-            async with _own_session() as db:
+            async with AsyncSessionLocal() as db:
                 await db.execute(text("SELECT 1"))
             db_ok = True
         except Exception as e:
@@ -106,6 +90,8 @@ class HealthWatchdog:
     async def run_once(self) -> None:
         """One probe + alert cycle."""
         components = await self.check_components()
+        if components["database"]:
+            await self._remember_channels()
         alerts = self.evaluate(components)
         if not alerts:
             return
@@ -125,16 +111,35 @@ class HealthWatchdog:
             logger.info("Health alert already sent by another worker; skipping")
             return
 
+        await self._deliver(message)
+
+    async def _remember_channels(self) -> None:
+        """Read the saved channels while the database answers.
+
+        They live in the database, so an outage alert that looked them up at
+        send time could never be delivered.
+        """
         try:
-            async with _own_session() as db:
+            async with AsyncSessionLocal() as db:
                 if settings.HEALTH_ALERT_TELEGRAM_ENABLED:
-                    await telegram_service.send_alert_message(text=message, db=db)
-                line_config = await staff_line_oa_service.load_config(db)
-                if line_config is not None:
-                    await staff_line_oa_service.send_alert(text=message, config=line_config)
+                    await telegram_service.load_credentials(db)
+                line_target = await staff_line_oa_service.load_config(db)
+                # load_config reports a failed read as "not configured". After a
+                # failed read this raises, which keeps the last good target.
+                await db.execute(text("SELECT 1"))
+            self._line_target = line_target
         except Exception as e:
-            # Alerting must never take the app down with it.
-            logger.error(f"Health watchdog: failed to send health alert: {e}")
+            logger.error("Health watchdog: could not refresh alert channels: %s", type(e).__name__)
+
+    async def _deliver(self, message: str) -> None:
+        """Send on every configured channel without touching the database."""
+        senders = {}
+        if settings.HEALTH_ALERT_TELEGRAM_ENABLED:
+            senders["telegram"] = partial(telegram_service.send_alert_message, text=message, db=None)
+        line_target = self._line_target or staff_line_oa_service.env_target()
+        if line_target is not None:
+            senders["staff_line_oa"] = partial(staff_line_oa_service.send_alert, text=message, config=line_target)
+        await dispatch_with_settlement(senders)
 
 
 health_watchdog = HealthWatchdog(
