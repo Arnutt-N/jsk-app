@@ -21,6 +21,7 @@ from app.services.delivery_outcome import DeliveryOutcome
 
 def _booking(**overrides):
     values = {
+        "id": 42,
         "queue_number": "261019-002",
         "service_type": "ปรึกษากฎหมาย",
         "service_topic": None,

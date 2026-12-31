@@ -11,6 +11,7 @@ from app.services import booking_notifications
 
 def _booking():
     return SimpleNamespace(
+        id=42,
         queue_number="A1",
         service_type="svc",
         service_topic=None,

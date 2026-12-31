@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_admin, get_current_staff, get_current_staff_or_viewer
 from app.core.audit import create_audit_log
+from app.core.logging_utils import correlation_ref, describe_error
 from app.core.permissions import can_assign, can_self_assign
 from app.core.pii_masking import is_readonly_viewer, mask_viewer_contacts, viewer_search_columns
 from app.core.query_utils import escape_ilike
@@ -308,11 +309,11 @@ async def create_walkin_booking(
         raise HTTPException(status_code=409, detail="ช่วงเวลานี้เต็มแล้ว กรุณาเลือกเวลาอื่น")
     except DuplicateBookingError:
         raise HTTPException(status_code=409, detail="ช่วงเวลานี้ถูกจองแล้ว")
-    except IntegrityError:
+    except IntegrityError as exc:
         logger.warning(
-            "walkin booking integrity failure (key=%r)",
-            payload.idempotency_key,
-            exc_info=True,
+            "booking.walkin.integrity_failure corr=%s err=%s",
+            correlation_ref(payload.idempotency_key),
+            describe_error(exc),
         )
         await db.rollback()
         if payload.idempotency_key:

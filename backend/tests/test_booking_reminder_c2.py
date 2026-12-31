@@ -405,7 +405,7 @@ async def test_email_and_line_reminder_batches_channel_upserts_to_seven_sql():
 
 
 @pytest.mark.asyncio
-async def test_mixed_finalize_outcomes_keep_distinct_channel_semantics():
+async def test_mixed_finalize_outcomes_keep_distinct_channel_semantics(caplog):
     engine = _fresh_engine()
     Session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     now = datetime(2026, 12, 20, 9, 0)
@@ -455,6 +455,11 @@ async def test_mixed_finalize_outcomes_keep_distinct_channel_semantics():
                 assert by_ch[CHANNEL_LINE].delivered_at is None
                 assert by_ch[CHANNEL_LINE].attempt_id is not None
                 assert by_ch[CHANNEL_LINE].last_error == "timeout"
+                events = [r.getMessage() for r in caplog.records if "booking.reminder." in r.getMessage()]
+                assert events == [
+                    f"booking.reminder.channel_failed booking={booking_id} channel={CHANNEL_LINE} "
+                    "outcome=UNKNOWN err=timeout"
+                ]
     finally:
         await _cleanup(Session, booking_id, user_id)
         await engine.dispose()
