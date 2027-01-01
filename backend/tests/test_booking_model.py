@@ -8,8 +8,8 @@ Index names are asserted explicitly because Alembic compares indexes **by name**
 the lesson of PR #183 was that a model declaring ``index=True`` generates
 ``ix_<table>_<col>``, and when a hand-written migration used a different name,
 autogenerate proposed dropping the production index and recreating it. Anything
-a migration creates must be declared in ``__table_args__`` under the name the
-live schema actually uses.
+a migration creates must be declared on the model under the name the live
+schema actually uses.
 """
 import pytest
 from sqlalchemy import Date, DateTime, Integer, String, Text, Time
@@ -127,3 +127,10 @@ def test_reminder_due_index_supports_the_scheduler_poll():
 def test_queue_number_index_keeps_its_production_name():
     """`ix_bookings_queue_number` was created by the initial migration."""
     assert _index_by_name("ix_bookings_queue_number") is not None
+
+
+def test_user_index_supports_the_queue_limit_and_own_list():
+    idx = _index_by_name("ix_bookings_user_id")
+    assert idx is not None, "every booking counts the citizen's upcoming queues first"
+    assert [c.name for c in idx.columns] == ["user_id"]
+    assert idx.unique is False

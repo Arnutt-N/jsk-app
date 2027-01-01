@@ -32,7 +32,7 @@ class Booking(Base):
 
     id = Column(Integer, primary_key=True, index=True)
 
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     user = relationship("User", back_populates="bookings", foreign_keys=[user_id])
 
     # The shared topic type and the detail under it, as named when booked.
@@ -90,12 +90,11 @@ class Booking(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
-    # Declared here under explicit names rather than via `index=True`: Alembic
+    # Multi-column indexes are declared here under explicit names: Alembic
     # compares indexes by name, so a name that drifts from the one the migration
     # created makes autogenerate propose dropping the production index (PR #183).
-    # `ix_bookings_id` and `ix_bookings_queue_number` above keep their
-    # `index=True` form because that already matches the names the initial
-    # migration created via op.f().
+    # The `index=True` columns above generate `ix_bookings_<column>`, which is
+    # the name their migrations created.
     __table_args__ = (
         # Availability lookups filter a slot by service + date + time.
         Index("ix_bookings_slot", "service_type", "booking_date", "booking_time"),
