@@ -56,24 +56,6 @@ pytestmark = pytest.mark.skipif(
 # and is unnecessary with NullPool sessions.)
 
 
-@pytest.fixture(autouse=True, scope="module")
-def _silence_background_scheduler():
-    """The session-scoped TestClient boots the app lifespan, which starts the
-    real 60s display-scheduler loop on its own event loop against the SAME
-    database. If a tick lands inside one of these tests' patch windows it
-    calls the same set_default_on_line/cancel mocks (extra awaits → flaky
-    assert_awaited_once) — observed once locally. The loop resolves
-    _process_due_rich_menus from module globals on every tick, so patching it
-    here turns the already-running background loop into a no-op for the rest
-    of the pytest session. These tests drive _activate_due/_expire_due
-    directly and never call _process_due_rich_menus themselves."""
-    with patch(
-        "app.tasks.rich_menu_display_scheduler._process_due_rich_menus",
-        new=AsyncMock(return_value=None),
-    ):
-        yield
-
-
 def _menu(**overrides):
     from types import SimpleNamespace  # noqa: F401 — rows are real ORM objects
 

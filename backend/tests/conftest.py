@@ -5,6 +5,7 @@ import asyncio
 import os
 import socket
 from pathlib import Path
+from unittest.mock import DEFAULT, patch
 from urllib.parse import urlparse
 
 import pytest
@@ -106,8 +107,22 @@ def app():
 
 @pytest.fixture(scope="session")
 def test_client(app):
-    """Create a test client for API tests"""
-    with TestClient(app) as client:
+    """Create a test client for API tests.
+
+    The client lives until the session ends, so a background loop started here
+    would claim rows that later tests create.
+    """
+    with (
+        patch.multiple(
+            "app.main",
+            start_cleanup_task=DEFAULT,
+            start_broadcast_scheduler=DEFAULT,
+            start_booking_reminder_scheduler=DEFAULT,
+            start_rich_menu_display_scheduler=DEFAULT,
+            start_webhook_recovery=DEFAULT,
+        ),
+        TestClient(app) as client,
+    ):
         yield client
 
 
