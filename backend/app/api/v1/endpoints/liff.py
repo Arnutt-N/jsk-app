@@ -2,16 +2,18 @@ import hashlib
 import json
 import logging
 import uuid
-from typing import Any, Optional
+from typing import Annotated, Any, Optional, TypeVar
 
 import httpx
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.http_rate_limit import http_rate_limit
+from app.core.logging_utils import describe_error
 from app.db.session import get_db
 from app.models.debt_mediation import (
     DebtMediationDebtType,
@@ -39,6 +41,7 @@ from app.utils.mime_sniff import sniff_mime
 logger = logging.getLogger(__name__)
 
 SUBMISSION_CONFLICT_CODE = "SUBMISSION_PAYLOAD_CONFLICT"
+_Submission = TypeVar("_Submission", ServiceRequest, DebtMediationRequest)
 
 router = APIRouter()
 
@@ -92,13 +95,6 @@ async def require_liff_identity(x_liff_id_token: Optional[str]) -> str:
 _LIFF_MEDIA_ALLOWED_MIMES = {"image/jpeg", "image/png", "application/pdf"}
 _LIFF_MEDIA_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
 
-async def _find_by_submission_id(db: AsyncSession, submission_id: str) -> ServiceRequest | None:
-    result = await db.execute(
-        select(ServiceRequest).where(ServiceRequest.submission_id == submission_id)
-    )
-    return result.scalar_one_or_none()
-
-
 def _service_request_response(
     db_obj: ServiceRequest, line_user_id: str
 ) -> ServiceRequestResponse:
@@ -127,7 +123,7 @@ def _service_request_response(
     )
 
 
-def _payload_hash(request: ServiceRequestCreate) -> str:
+def _payload_hash(request: BaseModel) -> str:
     """Canonical digest of citizen-supplied details for replay-drift detection.
 
     `line_user_id` is transport identity. The verified LIFF token, not this body
@@ -145,13 +141,30 @@ def _payload_hash(request: ServiceRequestCreate) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _replay_service_request(
-    found: ServiceRequest,
+def _source_details(source: str, payload_hash: str | None, consent_version: str | None) -> dict[str, Any]:
+    """`details` of a new LIFF case. `_find_replay` compares submission_hash on a retry."""
+    details: dict[str, Any] = {"source": source}
+    if payload_hash:
+        details["submission_hash"] = payload_hash
+    if consent_version:
+        details["consent"] = liff_consent(consent_version)
+    return details
+
+
+async def _find_replay(
+    db: AsyncSession,
+    model: type[_Submission],
+    submission_id: str | None,
     caller_user_id: int | None,
-    line_user_id: str,
-    payload_hash: str | None = None,
-) -> ServiceRequestResponse:
-    """Return the original case only for its owner and unchanged payload."""
+    payload_hash: str | None,
+) -> _Submission | None:
+    """Return the case already saved under this id, only to its owner and for an unchanged payload."""
+    if not submission_id:
+        return None
+    result = await db.execute(select(model).where(model.submission_id == submission_id))
+    found = result.scalar_one_or_none()
+    if found is None:
+        return None
     if found.user_id != caller_user_id:
         raise HTTPException(
             status_code=409,
@@ -170,7 +183,24 @@ def _replay_service_request(
                 "message": "รหัสการส่งนี้ถูกใช้กับข้อมูลที่ต่างจากเดิม กรุณาส่งใหม่ด้วยรหัสใหม่",
             },
         )
-    return _service_request_response(found, line_user_id)
+    return found
+
+
+async def _save_once(db: AsyncSession, row: _Submission) -> _Submission:
+    """Insert the case, or return the one a concurrent retry with the same id saved first."""
+    replay_key = (row.submission_id, row.user_id, row.details.get("submission_hash"))
+    db.add(row)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        winner = await _find_replay(db, type(row), *replay_key)
+        if winner is None:
+            logger.error("liff submission not saved: %s", describe_error(exc))
+            raise HTTPException(status_code=409, detail="บันทึกคำร้องล้มเหลว กรุณาลองใหม่")
+        return winner
+    await db.refresh(row)
+    return row
 
 
 @router.get("/consent", summary="PDPA sentence shown by LIFF forms")
@@ -266,11 +296,7 @@ async def create_service_request(
     """
     line_user_id = await require_liff_identity(x_liff_id_token)
     payload_hash = _payload_hash(request) if x_submission_id else None
-    source_details = {"source": "LIFF v2"}
-    if payload_hash:
-        source_details["submission_hash"] = payload_hash
-    if request.consent_version:
-        source_details["consent"] = liff_consent(request.consent_version)
+    source_details = _source_details("LIFF v2", payload_hash, request.consent_version)
 
     # Resolve the LINE identity to a user row. LIFF submissions may precede the
     # follow event that normally creates the user, so create on miss. An
@@ -284,10 +310,9 @@ async def create_service_request(
 
     # Replay an already-saved submission before doing any more work. A lost
     # first response must return the original case, not mint a second row.
-    if x_submission_id:
-        found = await _find_by_submission_id(db, x_submission_id)
-        if found is not None:
-            return _replay_service_request(found, caller_user_id, line_user_id, payload_hash)
+    replay = await _find_replay(db, ServiceRequest, x_submission_id, caller_user_id, payload_hash)
+    if replay is not None:
+        return _service_request_response(replay, line_user_id)
 
     # Resolve attachment ids server-side (mirrors the admin create path).
     # The client-supplied url is never persisted — staff open these links
@@ -322,22 +347,8 @@ async def create_service_request(
         details=source_details,
         attachments=attachments,
     )
-    
-    db.add(db_obj)
-    try:
-        await db.commit()
-    except IntegrityError:
-        # Two concurrent retries with one id: the unique index lets one win.
-        # Roll back the loser, then replay the winner - never mint a second row.
-        await db.rollback()
-        if x_submission_id:
-            found = await _find_by_submission_id(db, x_submission_id)
-            if found is not None:
-                return _replay_service_request(found, caller_user_id, line_user_id, payload_hash)
-        raise HTTPException(status_code=409, detail="บันทึกคำร้องล้มเหลว กรุณาลองใหม่")
-    await db.refresh(db_obj)
 
-    return _service_request_response(db_obj, line_user_id)
+    return _service_request_response(await _save_once(db, db_obj), line_user_id)
 
 
 @router.post(
@@ -361,21 +372,31 @@ async def create_debt_mediation_request(
     request: DebtMediationCreate,
     db: AsyncSession = Depends(get_db),
     x_liff_id_token: Optional[str] = Header(None),
+    x_submission_id: Annotated[Optional[str], Header(max_length=SUBMISSION_ID_MAX_LENGTH)] = None,
 ) -> DebtMediationResponse:
-    """Create a new debt mediation request from LIFF (ขอแก้หนี้)."""
+    """
+    Create a new debt mediation request from LIFF (ขอแก้หนี้).
+
+    Retries with one x-submission-id return the saved case, as for service requests.
+    """
     line_user_id = await require_liff_identity(x_liff_id_token)
-    source_details = {"source": "LIFF"}
-    if request.consent_version:
-        source_details["consent"] = liff_consent(request.consent_version)
+    payload_hash = _payload_hash(request) if x_submission_id else None
+    source_details = _source_details("LIFF", payload_hash, request.consent_version)
 
     user = None
     if line_user_id:
         user = await resolve_by_line_id(db, line_user_id)
         if user is None:
             user = await friend_service.get_or_create_user(line_user_id, db, commit=False)
+    caller_user_id = user.id if user else None
+
+    replay = await _find_replay(db, DebtMediationRequest, x_submission_id, caller_user_id, payload_hash)
+    if replay is not None:
+        return DebtMediationResponse.model_validate(replay)
 
     db_obj = DebtMediationRequest(
-        user_id=user.id if user else None,
+        submission_id=x_submission_id,
+        user_id=caller_user_id,
         status=RequestStatus.PENDING,
         submitter_type=DebtMediationParty(request.submitter_type.value),
         full_name=(request.full_name or "").strip(),
@@ -391,23 +412,4 @@ async def create_debt_mediation_request(
         details=source_details,
     )
 
-    db.add(db_obj)
-    await db.commit()
-    await db.refresh(db_obj)
-
-    return DebtMediationResponse(
-        id=db_obj.id,
-        submitter_type=db_obj.submitter_type,
-        full_name=db_obj.full_name,
-        phone_number=db_obj.phone_number,
-        province=db_obj.province,
-        sub_district=db_obj.sub_district,
-        debt_amount=db_obj.debt_amount,
-        debt_type=db_obj.debt_type,
-        counterparty_name=db_obj.counterparty_name,
-        interest_rate=db_obj.interest_rate,
-        issue_category=db_obj.issue_category,
-        issue_other=db_obj.issue_other,
-        status=db_obj.status.value if hasattr(db_obj.status, "value") else db_obj.status,
-        created_at=db_obj.created_at,
-    )
+    return DebtMediationResponse.model_validate(await _save_once(db, db_obj))
