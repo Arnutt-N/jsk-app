@@ -129,7 +129,7 @@ async def test_walkin_replay_with_changed_slot_is_rejected():
     with patch.object(
         admin_bookings, "load_booking_config", new=AsyncMock(return_value=_config())
     ), patch.object(
-        admin_bookings, "_find_by_idempotency_key", new=AsyncMock(return_value=stored)
+        admin_bookings.booking_service, "find_by_idempotency_key", new=AsyncMock(return_value=stored)
     ), patch.object(
         admin_bookings.booking_service, "create_booking", new=AsyncMock()
     ) as create:

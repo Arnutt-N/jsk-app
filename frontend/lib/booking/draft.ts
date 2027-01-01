@@ -12,6 +12,8 @@ export interface BookingDraft {
   phoneNumber: string
   note: string
   email: string
+  /** Sent with every try of this booking. Cleared once the server returns a booking. */
+  attemptKey?: string
   savedAt: number
 }
 
@@ -40,6 +42,7 @@ export type DraftAction =
       type: 'contact/set'
       contact: { prefix?: string; firstname?: string; lastname?: string; phoneNumber?: string; note?: string; email?: string }
     }
+  | { type: 'attempt/set'; attemptKey: string | undefined }
   | { type: 'section/clear'; section: DraftSection }
   | { type: 'draft/reset' }
 
@@ -95,6 +98,10 @@ export function draftReducer(state: BookingDraft, action: DraftAction): BookingD
         return state
       }
       return next
+    }
+    case 'attempt/set': {
+      if (action.attemptKey === state.attemptKey) return state
+      return { ...state, attemptKey: action.attemptKey }
     }
     case 'section/clear': {
       const next = clearSection(state, action.section)
@@ -156,6 +163,7 @@ function isBookingDraft(value: unknown): value is BookingDraft {
     typeof value.phoneNumber === 'string' &&
     typeof value.note === 'string' &&
     typeof value.email === 'string' &&
+    (value.attemptKey === undefined || typeof value.attemptKey === 'string') &&
     typeof value.savedAt === 'number'
   )
 }

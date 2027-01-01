@@ -218,11 +218,6 @@ async def counter_availability_range(
     )
 
 
-async def _find_by_idempotency_key(db: AsyncSession, key: str) -> Booking | None:
-    result = await db.execute(select(Booking).where(Booking.idempotency_key == key))
-    return result.scalar_one_or_none()
-
-
 def _same_booking_request(booking: Booking, payload: BookingCreate) -> bool:
     return (
         booking.service_type == payload.service_type
@@ -271,7 +266,7 @@ async def create_walkin_booking(
     day_hours = await booking_service.load_day_hours(db, payload.booking_date.weekday())
 
     if payload.idempotency_key:
-        found = await _find_by_idempotency_key(db, payload.idempotency_key)
+        found = await booking_service.find_by_idempotency_key(db, payload.idempotency_key)
         if found is not None:
             return _replay_booking(found, payload)
 
@@ -319,7 +314,7 @@ async def create_walkin_booking(
         if payload.idempotency_key:
             # Deliberately any integrity failure, not only the key: a counter
             # double-submit must replay-or-retry, never mint a second row.
-            found = await _find_by_idempotency_key(db, payload.idempotency_key)
+            found = await booking_service.find_by_idempotency_key(db, payload.idempotency_key)
             if found is not None:
                 return _replay_booking(found, payload)
         raise HTTPException(status_code=409, detail="บันทึกล้มเหลว กรุณารีเฟรชแล้วลองใหม่")

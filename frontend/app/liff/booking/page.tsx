@@ -51,6 +51,9 @@ const STEP = {
   SUMMARY: 3,
 } as const
 
+/** Slot not open, slot taken, and date outside the booking window. */
+const TIME_REFUSED_STATUSES = [400, 409, 422]
+
 const STEPS: { label: string; icon: React.ReactNode }[] = [
   { label: 'บริการ', icon: <Users className="h-4 w-4" aria-hidden="true" /> },
   { label: 'วันเวลา', icon: <CalendarDays className="h-4 w-4" aria-hidden="true" /> },
@@ -306,7 +309,7 @@ export default function LiffBookingPage() {
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null)
   const { leaveOpen, requestLeave, cancelLeave, confirmLeave, closeWindow } = useLiffLeave()
   const consent = useConsentText()
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ variant: 'success' | 'warning'; text: string } | null>(null)
   const { toast } = useToast()
   const [showContactErrors, setShowContactErrors] = useState(false)
   const [showServiceErrors, setShowServiceErrors] = useState(false)
@@ -441,13 +444,28 @@ export default function LiffBookingPage() {
     setError(null)
     setNotice(null)
     try {
-      const booking = await submitBooking(idToken, {
+      // Kept in the draft, so a page opened again still asks about the same queue.
+      const attemptKey = draft.attemptKey ?? crypto.randomUUID()
+      dispatch({ type: 'attempt/set', attemptKey })
+      const { booking, isConflict } = await submitBooking(idToken, {
+        idempotency_key: attemptKey,
         service_type: serviceType,
         service_topic: serviceTopic || null,
         booking_date: selectedDate,
         booking_time: selectedSlot.time,
         ...contactPayload(prefix, firstname, lastname, phoneNumber, note, effectiveEmail),
       })
+      dispatch({ type: 'attempt/set', attemptKey: undefined })
+      if (isConflict && booking.status !== 'CONFIRMED') {
+        setError('คิวที่จองก่อนหน้านี้ถูกยกเลิกหรือปิดรายการแล้ว หากต้องการจองใหม่ กรุณากดยืนยันการจองอีกครั้ง')
+        return
+      }
+      if (isConflict) {
+        setNotice({
+          variant: 'warning',
+          text: 'ท่านจองคิวนี้ไว้ก่อนแล้ว สิ่งที่เลือกหรือแก้หลังจากนั้นยังไม่ได้บันทึก หากต้องการแก้ข้อมูลผู้จอง กดแก้ไขข้อมูล หากต้องการอีกคิว กรุณาปิดหน้านี้แล้วเปิดใหม่',
+        })
+      }
       setConfirmed(booking)
       myQueues.refresh()
     } catch (err) {
@@ -460,16 +478,19 @@ export default function LiffBookingPage() {
         setWizardStep(STEP.SERVICE)
         return
       }
-      setError(err instanceof Error ? err.message : 'จองคิวไม่สำเร็จ')
-      // Too many upcoming bookings already, or an expired session: another time
-      // would be refused too, and the refreshed list says what to do.
-      if (err instanceof BookingApiError && (err.status === 403 || err.status === 401)) {
+      const message = err instanceof Error ? err.message : 'จองคิวไม่สำเร็จ'
+      // Only a refused time is solved by choosing another one. For the rest stay
+      // on the review, and let the refreshed list show what is already booked.
+      if (!(err instanceof BookingApiError && TIME_REFUSED_STATUSES.includes(err.status))) {
+        setError(message)
         myQueues.refresh()
         return
       }
       // The slot may have filled while the form was open — refresh it so the
       // citizen sees the real state instead of a stale "available" button.
-      if (serviceType && selectedDate) void loadSlots(serviceType, selectedDate, { force: true })
+      // Loading clears the error, so the reason is set after it.
+      void loadSlots(serviceType, selectedDate, { force: true })
+      setError(message)
       dispatch({ type: 'slot/set', slotId: null })
       setWizardStep(STEP.DATETIME)
     } finally {
@@ -496,7 +517,7 @@ export default function LiffBookingPage() {
     try {
       await cancelBooking(idToken, cancelTarget.id)
       if (cancelTarget.id === confirmed?.id) resetFlow()
-      setNotice('ยกเลิกการจองแล้ว')
+      setNotice({ variant: 'success', text: 'ยกเลิกการจองแล้ว' })
       myQueues.applyOptimistic(myQueues.bookings.filter((b) => b.id !== cancelTarget.id))
     } catch (err) {
       logger.error('Cancel booking failed:', err)
@@ -528,7 +549,7 @@ export default function LiffBookingPage() {
       )
       setConfirmed(updated)
       setEditing(false)
-      setNotice('แก้ไขข้อมูลเรียบร้อย')
+      setNotice({ variant: 'success', text: 'แก้ไขข้อมูลเรียบร้อย' })
     } catch (err) {
       logger.error('Update booking failed:', err)
       setError(err instanceof Error ? err.message : 'แก้ไขข้อมูลไม่สำเร็จ')
@@ -592,8 +613,8 @@ export default function LiffBookingPage() {
             </Alert>
           )}
           {notice && (
-            <Alert variant="success" className="mb-4">
-              {notice}
+            <Alert variant={notice.variant} className="mb-4">
+              {notice.text}
             </Alert>
           )}
 

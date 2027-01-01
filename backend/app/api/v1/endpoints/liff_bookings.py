@@ -17,7 +17,7 @@ from app.api.v1.endpoints.liff import verify_liff_token
 from app.core.config import settings
 from app.core.http_rate_limit import http_rate_limit
 from app.db.session import get_db
-from app.models.booking import Booking
+from app.models.booking import Booking, BookingStatus
 from app.schemas.booking import (
     AvailabilityOut,
     AvailabilityRangeOut,
@@ -35,6 +35,7 @@ from app.services.booking_notifications import (
 )
 from app.services.booking_service import (
     MAX_AVAILABILITY_RANGE_DAYS,
+    BookingConfig,
     BookingNotCancellableError,
     BookingWindowError,
     DuplicateBookingError,
@@ -48,6 +49,19 @@ from app.services.friend_service import friend_service
 from app.services.user_identity_service import resolve_by_line_id
 
 logger = logging.getLogger(__name__)
+
+# The page reads this code to show the booking an earlier try saved.
+ALREADY_SAVED_CODE = "BOOKING_ALREADY_SAVED"
+_REQUESTED_FIELDS = (
+    "service_type",
+    "service_topic",
+    "booking_date",
+    "booking_time",
+    "contact_name",
+    "phone_number",
+    "note",
+    "email",
+)
 
 router = APIRouter()
 
@@ -74,10 +88,14 @@ async def require_line_user_id(x_liff_id_token: Optional[str] = Header(None)) ->
     return await verify_liff_token(x_liff_id_token)
 
 
-async def _require_booking_enabled(db: AsyncSession):
-    config = await load_booking_config(db)
+def _reject_if_closed(config: BookingConfig) -> None:
     if not config.enabled:
         raise HTTPException(status_code=503, detail="ระบบจองคิวยังไม่เปิดให้บริการ")
+
+
+async def _require_booking_enabled(db: AsyncSession) -> BookingConfig:
+    config = await load_booking_config(db)
+    _reject_if_closed(config)
     return config
 
 
@@ -181,6 +199,26 @@ async def get_availability_range(
     )
 
 
+def _replay_booking(saved: Booking, payload: BookingCreate, user_id: int) -> BookingOut:
+    """Answer a retry with the booking its first try saved, and only to its owner."""
+    if saved.user_id != user_id:
+        raise HTTPException(status_code=409, detail="จองคิวไม่สำเร็จ กรุณาปิดหน้านี้แล้วเปิดใหม่")
+    receipt = BookingOut.model_validate(saved)
+    is_same_request = all(
+        (getattr(saved, field) or None) == (getattr(payload, field) or None) for field in _REQUESTED_FIELDS
+    )
+    if saved.status != BookingStatus.CONFIRMED or not is_same_request:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": ALREADY_SAVED_CODE,
+                "message": "คำขอก่อนหน้านี้บันทึกแล้ว",
+                "booking": receipt.model_dump(mode="json"),
+            },
+        )
+    return receipt
+
+
 @router.post(
     "",
     response_model=BookingOut,
@@ -193,10 +231,17 @@ async def create_booking(
     db: AsyncSession = Depends(get_db),
     line_user_id: str = Depends(require_line_user_id),
 ):
-    config = await _require_booking_enabled(db)
+    # Read before the citizen lock, which then is not held during a settings lookup.
+    config = await load_booking_config(db)
+    user = await friend_service.get_or_create_user(line_user_id, db, commit=False)
+    # Before any check on what is open now: an earlier try may be saved already.
+    if payload.idempotency_key:
+        saved = await booking_service.find_saved_attempt(db, user.id, payload.idempotency_key)
+        if saved is not None:
+            return _replay_booking(saved, payload, user.id)
+    _reject_if_closed(config)
     if payload.email and not config.email_enabled:
         raise HTTPException(status_code=422, detail="ปิดรับอีเมลไว้ในการตั้งค่า")
-    user = await friend_service.get_or_create_user(line_user_id, db, commit=False)
     day_hours = await booking_service.load_day_hours(db, payload.booking_date.weekday())
 
     try:
@@ -211,6 +256,7 @@ async def create_booking(
             phone_number=payload.phone_number,
             note=payload.note,
             email=payload.email,
+            idempotency_key=payload.idempotency_key,
             config=config,
             day_hours=day_hours,
         )

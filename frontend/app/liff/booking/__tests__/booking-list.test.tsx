@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -50,6 +50,8 @@ interface MockConfig {
   meHang?: Promise<Response>
   /** Staff got there first: the queue is gone and the cancel is refused. */
   cancelRefused?: boolean
+  /** Answers to the first booking requests, in order. Later ones succeed. */
+  bookReplies?: (() => Promise<Response>)[]
 }
 
 function installMock(config: MockConfig) {
@@ -101,6 +103,8 @@ function installMock(config: MockConfig) {
       return jsonResponse(target ?? makeBooking(id, { status: 'CANCELLED' }))
     }
     if (init?.method === 'POST' && url.endsWith('/liff/bookings')) {
+      const reply = config.bookReplies?.shift()
+      if (reply) return reply()
       const created = makeBooking(900 + meCalls, {
         queue_number: `NEW-${meCalls}`,
         email: 'citizen@example.com',
@@ -396,5 +400,96 @@ describe('R3 honest receipt', () => {
       screen.getByText('จองคิวสำเร็จ กรุณาเก็บหมายเลขคิวและมาก่อนเวลานัด 15 นาที'),
     ).toBeInTheDocument()
     expect(screen.queryByText(/ระบบได้ส่งรายละเอียด/)).not.toBeInTheDocument()
+  })
+})
+
+describe('a booking whose reply was lost', () => {
+  const lost = async (): Promise<Response> => {
+    throw new TypeError('Failed to fetch')
+  }
+  const savedEarlier = (booking: Booking) => async () =>
+    jsonResponse({ detail: { code: 'BOOKING_ALREADY_SAVED', message: 'saved', booking } }, 409)
+
+  /** Opens the review and confirms. Returns the keys sent so far. */
+  async function confirmOnce(bookReplies: MockConfig['bookReplies']) {
+    seedDraft('09:30:00')
+    const { fn } = installMock({ bookReplies })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'ถัดไป' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'ยืนยันการจอง' }))
+    return () =>
+      fn.mock.calls
+        .filter(([url, init]) => String(url).endsWith('/liff/bookings') && init?.method === 'POST')
+        .map(([, init]) => JSON.parse(String(init?.body)).idempotency_key as string)
+  }
+
+  it.each([
+    ['the connection drops', lost],
+    ['a gateway answers with a page', async () => new Response('<html>504</html>', { status: 504 })],
+    ['the server fails after saving', async () => jsonResponse({ detail: 'Internal Server Error' }, 500)],
+  ])('keeps the review and the same key when %s', async (_name, reply) => {
+    const keys = await confirmOnce([reply])
+
+    expect(await screen.findByText(/ยังไม่ทราบว่าจองสำเร็จหรือไม่/)).toBeInTheDocument()
+    expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'ยืนยันการจอง' }))
+
+    expect(await screen.findByText('หมายเลขคิวของท่าน')).toBeInTheDocument()
+    expect(screen.queryByText(/ยังไม่ทราบว่าจองสำเร็จหรือไม่/)).not.toBeInTheDocument()
+    expect(keys()).toHaveLength(2)
+    expect(keys()[0]).toBeTruthy()
+    expect(keys()[1]).toBe(keys()[0])
+  })
+
+  it.each([
+    [429, 'Too many requests, please try again later', /ส่งคำขอบ่อยเกินไป/],
+    [502, 'ยืนยันตัวตนกับ LINE ไม่สำเร็จ กรุณาลองใหม่', /ยืนยันตัวตนกับ LINE ไม่สำเร็จ/],
+  ])('stays on the review with the reason when a retry gets a %i', async (status, detail, shown) => {
+    const keys = await confirmOnce([lost, async () => jsonResponse({ detail }, status)])
+    await screen.findByText(/ยังไม่ทราบว่าจองสำเร็จหรือไม่/)
+    await userEvent.click(screen.getByRole('button', { name: 'ยืนยันการจอง' }))
+
+    expect(await screen.findByText(shown)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'ยืนยันการจอง' }))
+    expect(await screen.findByText('หมายเลขคิวของท่าน')).toBeInTheDocument()
+    expect(new Set(keys()).size).toBe(1)
+  })
+
+  it('says why when the chosen time is taken and asks for another one', async () => {
+    await confirmOnce([async () => jsonResponse({ detail: 'ช่วงเวลานี้เต็มแล้ว กรุณาเลือกเวลาอื่น' }, 409)])
+
+    expect(await screen.findByRole('heading', { name: 'เลือกวันที่' })).toBeInTheDocument()
+    expect(await screen.findByText('ช่วงเวลานี้เต็มแล้ว กรุณาเลือกเวลาอื่น')).toBeInTheDocument()
+  })
+
+  it('still sends the same key after the page is closed and opened again', async () => {
+    const keys = await confirmOnce([lost])
+    await screen.findByText(/ยังไม่ทราบว่าจองสำเร็จหรือไม่/)
+    cleanup()
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'ถัดไป' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'ยืนยันการจอง' }))
+
+    expect(await screen.findByText('หมายเลขคิวของท่าน')).toBeInTheDocument()
+    expect(keys()).toHaveLength(2)
+    expect(keys()[1]).toBe(keys()[0])
+  })
+
+  it('shows the queue saved earlier when the details have changed since', async () => {
+    await confirmOnce([savedEarlier(makeBooking(7, { queue_number: 'Q-SAVED', booking_time: '13:00:00' }))])
+
+    expect(await screen.findByText('Q-SAVED')).toBeInTheDocument()
+    expect(screen.getByText('13:00 น.')).toBeInTheDocument()
+    expect(screen.getByText(/ท่านจองคิวนี้ไว้ก่อนแล้ว/)).toBeInTheDocument()
+  })
+
+  it('says the earlier queue was cancelled and books again under a new key', async () => {
+    const keys = await confirmOnce([savedEarlier(makeBooking(7, { status: 'CANCELLED' }))])
+
+    expect(await screen.findByText(/คิวที่จองก่อนหน้านี้ถูกยกเลิก/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'ยืนยันการจอง' }))
+
+    expect(await screen.findByText('หมายเลขคิวของท่าน')).toBeInTheDocument()
+    expect(keys()[1]).not.toBe(keys()[0])
   })
 })

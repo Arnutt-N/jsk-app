@@ -335,6 +335,21 @@ async def _has_active_booking(
     return result.scalar_one_or_none() is not None
 
 
+async def find_by_idempotency_key(db: AsyncSession, idempotency_key: str) -> Optional[Booking]:
+    result = await db.execute(select(Booking).where(Booking.idempotency_key == idempotency_key))
+    return result.scalar_one_or_none()
+
+
+async def find_saved_attempt(db: AsyncSession, user_id: int, idempotency_key: str) -> Optional[Booking]:
+    """The booking already saved under this key. The caller checks whose it is.
+
+    Takes the citizen lock first, so a try that is still running is saved or
+    gone by the time this looks.
+    """
+    await _acquire_citizen_lock(db, user_id)
+    return await find_by_idempotency_key(db, idempotency_key)
+
+
 async def _next_queue_number(db: AsyncSession, booking_date: date) -> str:
     """Allocate the next running number for the day, e.g. ``260819-001``.
 
