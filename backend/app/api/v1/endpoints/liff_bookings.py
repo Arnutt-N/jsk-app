@@ -98,6 +98,7 @@ async def get_booking_options(
         advance_days=config.advance_days,
         blackout_dates=sorted(config.blackout_dates),
         max_range_days=MAX_AVAILABILITY_RANGE_DAYS,
+        max_upcoming_bookings=booking_service.MAX_UPCOMING_BOOKINGS,
         email_enabled=config.email_enabled,
         line_enabled=config.line_enabled,
     )
@@ -232,7 +233,7 @@ async def create_booking(
             status_code=403,
             detail=(
                 f"ท่านมีคิวล่วงหน้าครบ {booking_service.MAX_UPCOMING_BOOKINGS} คิวแล้ว จึงจองเพิ่มไม่ได้ "
-                "หากต้องการยกเลิกคิวเดิม กรุณาติดต่อเจ้าหน้าที่"
+                "หากต้องการยกเลิกคิวเดิม กรุณายกเลิกจากรายการคิวล่วงหน้าของฉัน หรือติดต่อเจ้าหน้าที่ในแชท LINE"
             ),
         )
 

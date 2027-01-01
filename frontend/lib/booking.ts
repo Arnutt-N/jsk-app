@@ -400,7 +400,7 @@ export async function submitBooking(
 
 export async function fetchMyBookings(idToken: string): Promise<Booking[]> {
   const res = await fetch(`${LIFF_BASE}/me`, { headers: liffHeaders(idToken) })
-  if (!res.ok) throw new Error(await readError(res, 'ไม่สามารถโหลดคิวของคุณได้'))
+  if (!res.ok) throw new BookingApiError(await readError(res, 'ไม่สามารถโหลดคิวของคุณได้'), res.status)
   return res.json()
 }
 

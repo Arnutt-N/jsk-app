@@ -41,6 +41,9 @@ class BookingOptionsOut(BaseModel):
     advance_days: int
     blackout_dates: List[date]
     max_range_days: int
+    # The server keeps enforcing this transactionally; advertising it lets the
+    # app show the limit before it starts collecting details.
+    max_upcoming_bookings: int
     email_enabled: bool
     line_enabled: bool
 

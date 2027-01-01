@@ -22,6 +22,8 @@ export interface BookingOptions {
   blackout_dates: string[]
   /** Range cap the backend advertises; the local 62 is only the fallback. */
   max_range_days?: number
+  /** Upcoming-queue cap the backend enforces; missing falls back to 3. */
+  max_upcoming_bookings?: number
   /** Email channel advertised; missing means OFF (fail-closed). */
   email_enabled?: boolean
 }
