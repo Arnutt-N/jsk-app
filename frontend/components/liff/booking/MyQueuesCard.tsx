@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card'
 import { topicLabel } from '@/lib/taxonomy'
 import { formatThaiDate, formatTime, type Booking } from '@/lib/booking'
 import type { MyBookingsViewStatus } from '@/lib/booking/use-my-bookings'
+import { SESSION_EXPIRED_MESSAGE } from '@/lib/liff/session-expired'
 
 interface MyQueuesCardProps {
   bookings: Booking[]
@@ -11,6 +12,7 @@ interface MyQueuesCardProps {
   cap: number
   cancelling: boolean
   onRefresh: () => void
+  onClose: () => void
   onRequestCancel: (booking: Booking) => void
 }
 
@@ -20,6 +22,7 @@ export default function MyQueuesCard({
   cap,
   cancelling,
   onRefresh,
+  onClose,
   onRequestCancel,
 }: MyQueuesCardProps) {
   const atCap = status === 'ready' && bookings.length >= cap
@@ -48,9 +51,10 @@ export default function MyQueuesCard({
         {status === 'expired' && (
           <Alert variant="warning" className="text-sm">
             <div className="space-y-2">
-              <p>เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้งเพื่อดูคิวของคุณ</p>
-              <Button size="sm" variant="secondary" onClick={onRefresh}>
-                เข้าสู่ระบบอีกครั้ง
+              {/* Asking again from here would send the same expired token. */}
+              <p>{SESSION_EXPIRED_MESSAGE}</p>
+              <Button size="sm" variant="secondary" onClick={onClose}>
+                ปิดหน้าต่าง
               </Button>
             </div>
           </Alert>

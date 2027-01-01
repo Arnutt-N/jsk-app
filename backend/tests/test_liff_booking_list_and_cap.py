@@ -5,6 +5,7 @@ a response model and FastAPI's own query defaults, and a mocked session or a
 direct handler call exercises neither. Rows carry a marker service_type and
 marker usernames, and are removed again.
 """
+
 import uuid
 from datetime import time, timedelta
 from unittest.mock import AsyncMock, patch
@@ -22,7 +23,7 @@ from app.core.config import settings
 from app.main import app
 from app.models.booking import Booking, BookingStatus
 from app.models.user import User, UserRole
-from app.services import booking_service
+from app.services import booking_notifications, booking_service
 from app.services.booking_service import BookingConfig, ReminderUnit, local_now
 from app.services.user_identity_service import populate_surrogate
 
@@ -136,9 +137,19 @@ async def test_me_lists_every_channel_of_this_citizen_soonest_first(sessions, ci
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("notify_result", [False, True])
-async def test_failed_or_succeeded_notification_keeps_the_queue_once(sessions, citizen, notify_result):
-    """R3: commit happens before notifications; a False outcome never loses the booking."""
+@pytest.mark.parametrize(
+    ("email_on", "line_on", "failing"),
+    [
+        pytest.param(False, False, set(), id="channels-off"),
+        pytest.param(True, False, set(), id="mail-only"),
+        pytest.param(False, True, set(), id="line-only"),
+        pytest.param(True, True, {"email"}, id="mail-fails"),
+        pytest.param(True, True, {"line"}, id="line-fails"),
+        pytest.param(True, True, {"email", "line"}, id="both-fail"),
+    ],
+)
+async def test_booking_is_kept_once_whatever_the_channels_do(sessions, citizen, email_on, line_on, failing):
+    """R3: commit happens before notifications, so a failed one never loses the booking."""
     client, ids = citizen
     self_id = ids[0]
     day = local_now().date() + timedelta(days=10)
@@ -152,37 +163,45 @@ async def test_failed_or_succeeded_notification_keeps_the_queue_once(sessions, c
         reminder_enabled=False,
         reminder_lead_value=1,
         reminder_lead_unit=ReminderUnit.DAY,
-        email_enabled=True,
-        line_enabled=True,
+        email_enabled=email_on,
+        line_enabled=line_on,
     )
-    notify = AsyncMock(return_value=notify_result)
+    send_email = AsyncMock(return_value=True, side_effect=RuntimeError("smtp") if "email" in failing else None)
+    push_line = AsyncMock(return_value=True, side_effect=RuntimeError("line") if "line" in failing else None)
     payload = {
         "service_type": SERVICE,
         "booking_date": day.isoformat(),
         "booking_time": "14:00:00",
         "contact_name": "ผู้ทดสอบ",
         "phone_number": "0812345678",
+        **({"email": "citizen@example.com"} if email_on else {}),
     }
     with (
         patch.object(liff_bookings, "load_booking_config", new=AsyncMock(return_value=config)),
-        patch.object(liff_bookings, "notify_booking_confirmed", new=notify),
+        patch.object(booking_notifications, "load_booking_config", new=AsyncMock(return_value=config)),
+        patch.object(booking_notifications, "send_booking_email", new=send_email),
+        patch.object(booking_notifications, "_push_flex", new=push_line),
         patch.object(liff_bookings, "notify_staff_new_booking", new=AsyncMock(return_value=False)),
     ):
         created = client.post("/api/v1/liff/bookings", json=payload)
         listed = client.get("/api/v1/liff/bookings/me")
 
     assert created.status_code == 201, created.text
-    assert notify.await_count == 1
+    assert (send_email.await_count, push_line.await_count) == (int(email_on), int(line_on))
     assert created.json()["id"] in [row["id"] for row in listed.json()]
     async with sessions() as db:
         rows = (
-            await db.execute(
-                select(Booking).where(
-                    Booking.user_id == self_id,
-                    Booking.status == BookingStatus.CONFIRMED,
+            (
+                await db.execute(
+                    select(Booking).where(
+                        Booking.user_id == self_id,
+                        Booking.status == BookingStatus.CONFIRMED,
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert len(rows) == 1
 
 

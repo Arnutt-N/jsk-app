@@ -258,6 +258,11 @@ export default function LiffBookingPage() {
   } = useBookingStore({ idToken, confirmed: confirmed !== null })
   const maxUpcoming = options?.max_upcoming_bookings ?? 3
   const atCap = myQueues.status === 'ready' && myQueues.bookings.length >= maxUpcoming
+  const sessionExpired = !confirmed && myQueues.status === 'expired'
+  // Nobody fills in what the cap or an expired token would refuse, so the form
+  // waits for the first answer. A failed load still opens it: the server
+  // enforces the cap.
+  const formOpen = !confirmed && !atCap && !sessionExpired && myQueues.status !== 'loading'
 
   const offered = options?.service_topics ?? {}
   const serviceType = draft.service
@@ -453,8 +458,9 @@ export default function LiffBookingPage() {
         return
       }
       setError(err instanceof Error ? err.message : 'จองคิวไม่สำเร็จ')
-      // Too many upcoming bookings already: another time would be refused too.
-      if (err instanceof BookingApiError && err.status === 403) {
+      // Too many upcoming bookings already, or an expired session: another time
+      // would be refused too, and the refreshed list says what to do.
+      if (err instanceof BookingApiError && (err.status === 403 || err.status === 401)) {
         myQueues.refresh()
         return
       }
@@ -483,18 +489,22 @@ export default function LiffBookingPage() {
     if (!idToken || !cancelTarget) return
     setCancelling(true)
     setError(null)
+    setNotice(null)
     try {
       await cancelBooking(idToken, cancelTarget.id)
-      setCancelOpen(false)
       if (cancelTarget.id === confirmed?.id) resetFlow()
       setNotice('ยกเลิกการจองแล้ว')
       myQueues.applyOptimistic(myQueues.bookings.filter((b) => b.id !== cancelTarget.id))
-      myQueues.refresh()
     } catch (err) {
       logger.error('Cancel booking failed:', err)
       setError(err instanceof Error ? err.message : 'ยกเลิกไม่สำเร็จ')
     } finally {
+      // After a refusal too: staff may have changed this queue already, and the
+      // dialog and the scroll position would both hide the message.
+      setCancelOpen(false)
       setCancelling(false)
+      myQueues.refresh()
+      window.scrollTo(0, 0)
     }
   }
 
@@ -526,6 +536,23 @@ export default function LiffBookingPage() {
 
   const { morning, afternoon } = groupSlotsByPeriod(availability?.slots ?? [])
   const booting = !initDone || (!options && !error)
+  const queuesCard = !confirmed && idToken && (
+    <MyQueuesCard
+      bookings={myQueues.bookings}
+      status={myQueues.status}
+      cap={maxUpcoming}
+      cancelling={cancelling}
+      onRefresh={myQueues.refresh}
+      onClose={() => closeWindow()}
+      onRequestCancel={(b) => {
+        setCancelTarget(b)
+        setCancelOpen(true)
+      }}
+    />
+  )
+  // Once the citizen is filling in the form, the list must not push it off a
+  // phone screen. A warning about the list stays on top, where it is seen.
+  const queuesBelowForm = formOpen && myQueues.status === 'ready' && wizardStep !== STEP.SERVICE
 
   return (
     <main className="mx-auto min-h-screen w-full max-w-lg bg-bg px-4 py-6">
@@ -549,25 +576,14 @@ export default function LiffBookingPage() {
           </header>
           <p className="mb-5 text-sm text-text-secondary">เลือกบริการ วันที่ และช่วงเวลาที่สะดวก</p>
 
-          {!confirmed && (
-            <MyQueuesCard
-              bookings={myQueues.bookings}
-              status={myQueues.status}
-              cap={maxUpcoming}
-              cancelling={cancelling}
-              onRefresh={myQueues.refresh}
-              onRequestCancel={(b) => {
-                setCancelTarget(b)
-                setCancelOpen(true)
-              }}
-            />
-          )}
+          {!queuesBelowForm && queuesCard}
 
-          {!confirmed && !atCap && (
+          {formOpen && (
             <LiffStepper steps={STEPS} currentIndex={wizardStep} ariaLabel="ขั้นตอนการจอง" />
           )}
 
-          {error && (
+          {/* With an expired session every error has that one cause, and the list card explains it. */}
+          {error && !sessionExpired && (
             <Alert variant="danger" className="mb-4">
               {error}
             </Alert>
@@ -694,7 +710,7 @@ export default function LiffBookingPage() {
             </Card>
           )}
 
-          {!confirmed && !atCap && wizardStep === STEP.SERVICE && (
+          {formOpen && wizardStep === STEP.SERVICE && (
             <div className="space-y-4">
               <LiffStepCard
                 icon={<Users className="h-4 w-4" />}
@@ -729,7 +745,7 @@ export default function LiffBookingPage() {
             </div>
           )}
 
-          {!confirmed && wizardStep === STEP.DATETIME && (
+          {formOpen && wizardStep === STEP.DATETIME && (
             <div className="space-y-4">
               {serviceType && (
                 <LiffStepCard
@@ -824,7 +840,7 @@ export default function LiffBookingPage() {
             </div>
           )}
 
-          {!confirmed && wizardStep === STEP.CONTACT && (
+          {formOpen && wizardStep === STEP.CONTACT && (
             <div className="space-y-4">
               <LiffStepCard
                 icon={<Users className="h-4 w-4" />}
@@ -855,7 +871,7 @@ export default function LiffBookingPage() {
             </div>
           )}
 
-          {!confirmed && wizardStep === STEP.SUMMARY && selectedSlot && (
+          {formOpen && wizardStep === STEP.SUMMARY && selectedSlot && (
             <div className="space-y-4">
               <LiffStepCard
                 icon={<CheckCircle2 className="h-4 w-4" />}
@@ -929,6 +945,8 @@ export default function LiffBookingPage() {
               <LiffWizardNav onCancel={requestLeave} back={{ label: 'กลับ', onClick: goBack }} />
             </div>
           )}
+
+          {queuesBelowForm && <div className="mt-6">{queuesCard}</div>}
         </>
       )}
 

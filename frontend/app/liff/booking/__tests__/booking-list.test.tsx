@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { toISODate, type Booking } from '@/lib/booking'
+import { EMPTY_DRAFT, saveDraft } from '@/lib/booking/draft'
+import { SESSION_EXPIRED_MESSAGE } from '@/lib/liff/session-expired'
 import { ToastProvider } from '@/components/ui/Toast'
 
 import LiffBookingPage from '../page'
@@ -42,10 +44,12 @@ function makeBooking(id: number, overrides: Partial<Booking> = {}): Booking {
 interface MockConfig {
   myBookings?: Booking[]
   maxCap?: number
-  myStatus?: number
+  /** Every route checks the same token, so an expired one fails them all. */
+  expired?: boolean
   myFailOnce?: boolean
   meHang?: Promise<Response>
-  onCancel?: (b: Booking) => Booking
+  /** Staff got there first: the queue is gone and the cancel is refused. */
+  cancelRefused?: boolean
 }
 
 function installMock(config: MockConfig) {
@@ -55,10 +59,10 @@ function installMock(config: MockConfig) {
 
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input)
+    if (url.endsWith('/me')) meCalls += 1
+    if (config.expired) return jsonResponse({ detail: 'Invalid LIFF ID token' }, 401)
     if (url.endsWith('/me')) {
-      meCalls += 1
       if (config.meHang && meCalls === 1) return config.meHang
-      if (config.myStatus) return jsonResponse({ detail: 'auth' }, config.myStatus)
       if (config.myFailOnce && meCalls === 1) return jsonResponse({ detail: 'offline' }, 503)
       meBodies.push([...queue])
       return jsonResponse([...queue])
@@ -93,8 +97,8 @@ function installMock(config: MockConfig) {
       const id = Number(url.split('/').slice(-2)[0])
       const target = queue.find((b) => b.id === id)
       if (target) target.status = 'CANCELLED'
-      const cancelled = target ?? makeBooking(id, { status: 'CANCELLED' })
-      return jsonResponse(config.onCancel?.(cancelled) ?? cancelled)
+      if (config.cancelRefused) return jsonResponse({ detail: 'การจองนี้ยกเลิกไม่ได้แล้ว' }, 409)
+      return jsonResponse(target ?? makeBooking(id, { status: 'CANCELLED' }))
     }
     if (init?.method === 'POST' && url.endsWith('/liff/bookings')) {
       const created = makeBooking(900 + meCalls, {
@@ -111,6 +115,31 @@ function installMock(config: MockConfig) {
   vi.stubGlobal('fetch', fn)
   return { fn, queue, getMeCalls: () => meCalls }
 }
+
+function renderPage() {
+  return render(
+    <ToastProvider>
+      <LiffBookingPage />
+    </ToastProvider>,
+  )
+}
+
+/** Reopen the page where the citizen left it: a slot puts them on the contact step. */
+function seedDraft(slotId: string | null) {
+  saveDraft({
+    ...EMPTY_DRAFT,
+    service: 'ปรึกษากฎหมาย',
+    topic: 'แพ่ง',
+    date: futureDate(1),
+    slotId,
+    prefix: 'นาย',
+    firstname: 'สมชาย',
+    lastname: 'ใจดี',
+    phoneNumber: '0812345678',
+  })
+}
+
+const queueList = () => screen.findByRole('list', { name: 'คิวล่วงหน้าของฉัน' })
 
 beforeEach(() => {
   window.sessionStorage.clear()
@@ -136,45 +165,48 @@ describe('my bookings on open and resume', () => {
     const liff = makeBooking(1, { booking_date: futureDate(2), booking_time: '09:30:00', queue_number: 'LIFF-1' })
     installMock({ myBookings: [chat, liff] })
 
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
-    )
+    renderPage()
 
-    const list = await screen.findByRole('list', { name: 'คิวล่วงหน้าของฉัน' })
+    const list = await queueList()
     const items = within(list).getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(items[0]).toHaveTextContent('LIFF-1')
     expect(items[1]).toHaveTextContent('CHAT-1')
   })
 
-  it('distinguishes loading, empty and fetch error states', async () => {
+  it('shows loading, then empty, and opens the form only after the answer', async () => {
     let resolveMe!: (r: Response) => void
     const hanging = new Promise<Response>((res) => {
       resolveMe = res
     })
     installMock({ meHang: hanging })
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
-    )
+    renderPage()
 
     await screen.findByText('กำลังโหลดคิวของคุณ...')
+    // Nobody may start filling in a form that the answer could take away again.
+    expect(screen.queryByRole('button', { name: 'ถัดไป' })).not.toBeInTheDocument()
     await act(async () => {
       resolveMe(jsonResponse([]))
     })
     expect(await screen.findByText('คุณยังไม่มีคิวล่วงหน้า')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'ถัดไป' })).toBeEnabled()
   })
 
-  it('shows an error with retry when loading my bookings fails, and refreshes on resume', async () => {
+  it('loads again from the retry button, and keeps the form open meanwhile', async () => {
     const { getMeCalls } = installMock({ myFailOnce: true, myBookings: [makeBooking(7)] })
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
-    )
+    renderPage()
+
+    await screen.findByText(/โหลดคิวของคุณไม่สำเร็จ/)
+    expect(screen.getByRole('button', { name: 'ถัดไป' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: 'ลองโหลดคิวอีกครั้ง' }))
+
+    expect(await screen.findByText('Q-7')).toBeInTheDocument()
+    expect(getMeCalls()).toBe(2)
+  })
+
+  it('loads again when the citizen comes back to the page after a failed load', async () => {
+    const { getMeCalls } = installMock({ myFailOnce: true, myBookings: [makeBooking(7)] })
+    renderPage()
 
     expect(await screen.findByText(/โหลดคิวของคุณไม่สำเร็จ/)).toBeInTheDocument()
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
@@ -184,14 +216,69 @@ describe('my bookings on open and resume', () => {
     expect(getMeCalls()).toBe(2)
   })
 
-  it('distinguishes an expired session (401)', async () => {
-    installMock({ myStatus: 401 })
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
+  it('closes the page on an expired session, because asking again sends the same token', async () => {
+    const { getMeCalls } = installMock({ expired: true })
+    renderPage()
+
+    await screen.findByText(SESSION_EXPIRED_MESSAGE)
+    expect(screen.queryByText('Invalid LIFF ID token')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'ถัดไป' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }))
+
+    expect(window.liff!.closeWindow).toHaveBeenCalled()
+    expect(getMeCalls()).toBe(1)
+  })
+
+  it('explains an expired session that only shows up when the booking is confirmed', async () => {
+    seedDraft('09:30:00')
+    const config: MockConfig = {}
+    installMock(config)
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'ถัดไป' }))
+    config.expired = true
+    await userEvent.click(await screen.findByRole('button', { name: 'ยืนยันการจอง' }))
+
+    expect(await screen.findByText(SESSION_EXPIRED_MESSAGE)).toBeInTheDocument()
+    expect(screen.queryByText('Invalid LIFF ID token')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'เลือกวันที่' })).not.toBeInTheDocument()
+  })
+
+  it('keeps a failed-load warning above the form while the citizen is filling it in', async () => {
+    seedDraft('09:30:00')
+    installMock({ myFailOnce: true })
+    renderPage()
+
+    const warning = await screen.findByText(/โหลดคิวของคุณไม่สำเร็จ/)
+    const next = screen.getByRole('button', { name: 'ถัดไป' })
+    expect(warning.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows only the connection error when LINE cannot start', async () => {
+    installMock({})
+    vi.mocked(window.liff!.init).mockRejectedValue(new Error('init failed'))
+    renderPage()
+
+    await screen.findByText(/ไม่สามารถเชื่อมต่อ LINE ได้/)
+    expect(screen.queryByText('กำลังโหลดคิวของคุณ...')).not.toBeInTheDocument()
+  })
+
+  it('keeps the newest list when an older answer arrives late', async () => {
+    const { fn } = installMock({})
+    const answers: Array<(r: Response) => void> = []
+    const other = fn.getMockImplementation()!
+    fn.mockImplementation((input, init) =>
+      String(input).endsWith('/me') ? new Promise<Response>((res) => answers.push(res)) : other(input, init),
     )
-    expect(await screen.findByText(/เซสชันหมดอายุ/)).toBeInTheDocument()
+    renderPage()
+    await waitFor(() => expect(answers).toHaveLength(1))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(answers).toHaveLength(2))
+
+    await act(async () => answers[1](jsonResponse([makeBooking(2)])))
+    await act(async () => answers[0](jsonResponse([makeBooking(1)])))
+
+    expect(screen.getByText('Q-2')).toBeInTheDocument()
+    expect(screen.queryByText('Q-1')).not.toBeInTheDocument()
   })
 })
 
@@ -201,38 +288,78 @@ describe('three-queue cap before entry', () => {
       myBookings: [makeBooking(1), makeBooking(2), makeBooking(3)],
       maxCap: 3,
     })
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
-    )
+    renderPage()
 
     const alerts = await screen.findAllByRole('alert')
     const capAlert = alerts.find((el) => el.textContent?.includes('3 คิว'))
     expect(capAlert).toBeTruthy()
     expect(capAlert!).toHaveTextContent(/ติดต่อเจ้าหน้าที่/)
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: 'ถัดไป' })).not.toBeInTheDocument()
-    })
+    expect(await queueList()).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'ถัดไป' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'ขั้นตอนการจอง' })).not.toBeInTheDocument()
   })
 
-  it('lets two active queues proceed and hides the stepper once the cap is hit', async () => {
+  it.each([
+    ['date', null],
+    ['contact', '09:30:00'],
+  ])('shows no form at the cap when the saved draft stops at the %s step', async (_step, slotId) => {
+    seedDraft(slotId)
+    installMock({ myBookings: [makeBooking(1), makeBooking(2), makeBooking(3)] })
+    renderPage()
+
+    await queueList()
+    expect(screen.queryByRole('button', { name: 'ถัดไป' })).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('ชื่อจริง')).not.toBeInTheDocument()
+  })
+
+  it('shows no form when the page is opened again after booking the third queue', async () => {
+    seedDraft('09:30:00')
+    installMock({ myBookings: [makeBooking(1), makeBooking(2)] })
+    const firstVisit = renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'ถัดไป' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'ยืนยันการจอง' }))
+    await screen.findByText('จองคิวสำเร็จ')
+    firstVisit.unmount()
+    renderPage()
+
+    await queueList()
+    expect(screen.queryByPlaceholderText('ชื่อจริง')).not.toBeInTheDocument()
+  })
+
+  it('lets two active queues proceed, with the steps on show', async () => {
     installMock({ myBookings: [makeBooking(1), makeBooking(2)], maxCap: 3 })
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
-    )
+    renderPage()
     expect(await screen.findByRole('button', { name: 'ถัดไป' })).toBeEnabled()
+    expect(screen.getByRole('list', { name: 'ขั้นตอนการจอง' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['above the form on the first step', null, Node.DOCUMENT_POSITION_FOLLOWING],
+    ['below the form once the citizen is filling it in', '09:30:00', Node.DOCUMENT_POSITION_PRECEDING],
+  ])('puts the list %s', async (_where, slotId, formIs) => {
+    if (slotId) seedDraft(slotId)
+    installMock({ myBookings: [makeBooking(1), makeBooking(2)] })
+    renderPage()
+
+    const list = await queueList()
+    const next = screen.getByRole('button', { name: 'ถัดไป' })
+    expect(list.compareDocumentPosition(next) & formIs).toBeTruthy()
+  })
+
+  it('updates the list and shows why when staff already cancelled that queue', async () => {
+    installMock({ myBookings: [makeBooking(1), makeBooking(2)], cancelRefused: true })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'ยกเลิกคิว Q-1' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'ยืนยันยกเลิก' }))
+
+    expect(await screen.findByText('การจองนี้ยกเลิกไม่ได้แล้ว')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Q-1')).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'ยืนยันยกเลิก' })).not.toBeInTheDocument()
   })
 
   it('refreshes the list after cancelling and allows booking again', async () => {
     installMock({ myBookings: [makeBooking(1), makeBooking(2), makeBooking(3)] })
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
-    )
+    renderPage()
     await screen.findByRole('button', { name: 'ยกเลิกคิว Q-1' })
     await userEvent.click(screen.getByRole('button', { name: 'ยกเลิกคิว Q-1' }))
     await userEvent.click(await screen.findByRole('button', { name: 'ยืนยันยกเลิก' }))
@@ -245,11 +372,7 @@ describe('three-queue cap before entry', () => {
 describe('R3 honest receipt', () => {
   async function bookToDoneWithEmail() {
     const user = userEvent.setup()
-    render(
-      <ToastProvider>
-        <LiffBookingPage />
-      </ToastProvider>,
-    )
+    renderPage()
     await user.selectOptions(await screen.findByRole('combobox', { name: 'เรื่องที่ขอรับความช่วยเหลือ' }), 'ปรึกษากฎหมาย')
     await user.selectOptions(await screen.findByRole('combobox', { name: 'รายละเอียดเรื่อง' }), 'แพ่ง')
     await user.click(await screen.findByRole('button', { name: 'ถัดไป' }))
