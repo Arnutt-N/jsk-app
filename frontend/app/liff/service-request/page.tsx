@@ -41,7 +41,8 @@ import { useLocationCascade } from '@/hooks/useLocationCascade'
 import { submitServiceRequest } from '@/lib/liff/submit-service-request'
 import { uploadLiffMedia, attachmentCapMessage, readErrorDetail } from '@/lib/liff/upload-media'
 import { SESSION_EXPIRED_MESSAGE, isSessionExpired } from '@/lib/liff/session-expired'
-import { nextSubmissionAttempt, parseSubmitError, type SubmissionAttempt } from '@/lib/liff/submission-retry'
+import { useSubmitCase } from '@/hooks/useSubmitCase'
+import { SUBMIT_FAILED_MESSAGE } from '@/lib/liff/submission-retry'
 import SubmitConflictNotice from '@/components/liff/SubmitConflictNotice'
 
 // --- CONSTANTS ---
@@ -58,7 +59,7 @@ export default function LiffServiceRequestV2() {
     const consent = useConsentText()
     const [submitting, setSubmitting] = useState(false)
     const [error, setError] = useState<string | null>(null)
-    const [submitConflict, setSubmitConflict] = useState(false)
+    const { hasConflict, submitCase, startNewCase } = useSubmitCase()
     const [success, setSuccess] = useState(false)
     const [showConfirm, setShowConfirm] = useState(false)
     const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
@@ -127,7 +128,6 @@ export default function LiffServiceRequestV2() {
     // Uploads started but not yet resolved — counted toward the attachment
     // cap so rapid file picks cannot exceed the shared rate-limit budget.
     const inflightUploadsRef = useRef(0)
-    const submissionRef = useRef<SubmissionAttempt<Record<string, unknown>> | null>(null)
 
     // Location Data State
     const [provinces, setProvinces] = useState<Province[]>([])
@@ -311,49 +311,22 @@ export default function LiffServiceRequestV2() {
         }
         setSubmitting(true)
         setError(null)
-        setSubmitConflict(false)
 
         try {
             const payload: Record<string, unknown> = {
                 ...formData,
-                line_user_id: profile?.userId || null
+                line_user_id: profile?.userId || null,
+                consent_version: consent.version
             }
 
-            // Bind the id to the exact payload sent, not to the live form.
-            // An edit after a lost reply gets a new id; an unchanged retry
-            // replays the original case.
-            const attempt = nextSubmissionAttempt(submissionRef.current, payload)
-            submissionRef.current = attempt
-            const res = await submitServiceRequest(
-                { ...payload, consent_version: consent.version },
-                idToken,
-                attempt.submissionId
-            )
-
-            const resText = await res.text()
-            let data
-            try {
-                data = JSON.parse(resText)
-            } catch {
-                // If response is not JSON (e.g. 500 HTML or text)
-                throw new Error(resText || `Server Error: ${res.status} ${res.statusText}`)
-            }
-
-            if (!res.ok) {
-                const parsed = parseSubmitError(data)
-                if (parsed.isSubmissionConflict) setSubmitConflict(true)
-                throw new Error(parsed.message)
-            }
-
-            setSuccess(true)
+            setSuccess(await submitCase((submissionId) => submitServiceRequest(payload, idToken, submissionId)))
             setShowConfirm(false)
             window.scrollTo(0, 0)
             // Re-sync in-client status when success shows so the auto-close
             // below fires reliably even if liff.init() lagged on mobile.
             try { const sdk = window.liff; if (sdk) setIsInLineApp(sdk.isInClient()) } catch { /* not in LINE */ }
         } catch (err: unknown) {
-            logger.error("Submit Error:", err)
-            setError(err instanceof Error ? err.message : 'Failed to submit')
+            setError(err instanceof Error ? err.message : SUBMIT_FAILED_MESSAGE)
             setShowConfirm(false)
             window.scrollTo(0, 0)
         } finally {
@@ -386,7 +359,7 @@ export default function LiffServiceRequestV2() {
         setError(null)
         setShowConfirm(false)
         setSuccess(false)
-        submissionRef.current = null
+        startNewCase()
         resetCountdown()
         window.scrollTo(0, 0)
     }
@@ -501,22 +474,8 @@ export default function LiffServiceRequestV2() {
                             {error}
                         </Alert>
                     )}
-                    {submitConflict && (
-                        <SubmitConflictNotice
-                            message="ข้อมูลที่ส่งไม่ตรงกับคำร้องที่บันทึกไว้ กดตรวจสอบคำร้องเดิมเพื่อดูผลการส่ง หรือส่งคำร้องใหม่หากต้องการสร้างเรื่องใหม่"
-                            onRecover={() => {
-                                submissionRef.current = null
-                                setSubmitConflict(false)
-                                setError(null)
-                                setSuccess(true)
-                                window.scrollTo(0, 0)
-                            }}
-                            onNewCase={() => {
-                                submissionRef.current = null
-                                setSubmitConflict(false)
-                                setError(null)
-                            }}
-                        />
+                    {hasConflict && (
+                        <SubmitConflictNotice onRecover={() => setSuccess(true)} onNewCase={startNewCase} />
                     )}
 
                     <LiffStepCard

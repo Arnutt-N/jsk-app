@@ -36,7 +36,8 @@ import { useLocationCascade } from '@/hooks/useLocationCascade'
 import { submitServiceRequest } from '@/lib/liff/submit-service-request'
 import { uploadLiffMedia, attachmentCapMessage, readErrorDetail } from '@/lib/liff/upload-media'
 import { SESSION_EXPIRED_MESSAGE, isSessionExpired } from '@/lib/liff/session-expired'
-import { nextSubmissionAttempt, parseSubmitError, type SubmissionAttempt } from '@/lib/liff/submission-retry'
+import { useSubmitCase } from '@/hooks/useSubmitCase'
+import { SUBMIT_FAILED_MESSAGE } from '@/lib/liff/submission-retry'
 import SubmitConflictNotice from '@/components/liff/SubmitConflictNotice'
 import { PrivacyNotice } from '@/components/liff/PrivacyNotice'
 import { useConsentText } from '@/hooks/useConsentText'
@@ -48,7 +49,7 @@ export default function LiffServiceRequestSingle() {
     const [submitting, setSubmitting] = useState(false)
     const consent = useConsentText()
     const [error, setError] = useState<string | null>(null)
-    const [submitConflict, setSubmitConflict] = useState(false)
+    const { hasConflict, submitCase, startNewCase } = useSubmitCase()
     const [success, setSuccess] = useState(false)
     const [showConfirm, setShowConfirm] = useState(false)
     const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
@@ -66,7 +67,6 @@ export default function LiffServiceRequestSingle() {
     // Uploads started but not yet resolved — counted toward the attachment
     // cap so rapid file picks cannot exceed the shared rate-limit budget.
     const inflightUploadsRef = useRef(0)
-    const submissionRef = useRef<SubmissionAttempt<Record<string, unknown>> | null>(null)
 
     // Location Data State
     const [provinces, setProvinces] = useState<Province[]>([])
@@ -265,44 +265,21 @@ export default function LiffServiceRequestSingle() {
         }
         setSubmitting(true)
         setError(null)
-        setSubmitConflict(false)
 
         try {
             const { phone, ...formFields } = formData
             const payload: Record<string, unknown> = {
                 ...formFields,
                 phone_number: phone,
-                line_user_id: profile?.userId || 'GUEST'
+                line_user_id: profile?.userId || 'GUEST',
+                consent_version: consent.version
             }
 
-            // Bind the id to the exact payload sent, not to the live form.
-            const attempt = nextSubmissionAttempt(submissionRef.current, payload)
-            submissionRef.current = attempt
-            const res = await submitServiceRequest(
-                { ...payload, consent_version: consent.version },
-                idToken,
-                attempt.submissionId
-            )
-
-            const resText = await res.text()
-            let data
-            try {
-                data = JSON.parse(resText)
-            } catch {
-                throw new Error(resText || `Server Error: ${res.status}`)
-            }
-
-            if (!res.ok) {
-                const parsed = parseSubmitError(data)
-                if (parsed.isSubmissionConflict) setSubmitConflict(true)
-                throw new Error(parsed.message)
-            }
-
-            setSuccess(true)
+            setSuccess(await submitCase((submissionId) => submitServiceRequest(payload, idToken, submissionId)))
             setShowConfirm(false)
             window.scrollTo(0, 0)
         } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : 'Failed to submit')
+            setError(err instanceof Error ? err.message : SUBMIT_FAILED_MESSAGE)
             setShowConfirm(false)
             window.scrollTo(0, 0)
         } finally {
@@ -373,22 +350,8 @@ export default function LiffServiceRequestSingle() {
             <main className="px-4 max-w-lg mx-auto">
                 <form onSubmit={handleSubmit} className="space-y-6">
                     {error && <Alert variant="danger" title="เกิดข้อผิดพลาด">{error}</Alert>}
-                    {submitConflict && (
-                        <SubmitConflictNotice
-                            message="ข้อมูลที่ส่งไม่ตรงกับคำร้องที่บันทึกไว้ กดตรวจสอบคำร้องเดิมเพื่อดูผลการส่ง หรือส่งคำร้องใหม่หากต้องการสร้างเรื่องใหม่"
-                            onRecover={() => {
-                                submissionRef.current = null
-                                setSubmitConflict(false)
-                                setError(null)
-                                setSuccess(true)
-                                window.scrollTo(0, 0)
-                            }}
-                            onNewCase={() => {
-                                submissionRef.current = null
-                                setSubmitConflict(false)
-                                setError(null)
-                            }}
-                        />
+                    {hasConflict && (
+                        <SubmitConflictNotice onRecover={() => setSuccess(true)} onNewCase={startNewCase} />
                     )}
 
                     {/* Section 1: Personal Info */}

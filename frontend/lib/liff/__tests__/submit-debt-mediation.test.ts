@@ -6,7 +6,6 @@ import {
   isSessionExpired,
 } from '../session-expired'
 import {
-  formatLiffSubmitError,
   isValidPhone,
   normalizePhone,
   submitDebtMediation,
@@ -109,19 +108,5 @@ describe('phone helpers', () => {
     expect(isValidPhone('081-234-5678')).toBe(true)
     expect(isValidPhone('+66812345678')).toBe(true)
     expect(isValidPhone('๐๘๑๒๓๔๕๖๗๘')).toBe(false)
-  })
-})
-
-describe('formatLiffSubmitError', () => {
-  it('surfaces a string detail', () => {
-    expect(formatLiffSubmitError({ detail: 'ข้อมูลไม่ถูกต้อง' })).toBe('ข้อมูลไม่ถูกต้อง')
-  })
-
-  it('does not dump FastAPI 422 arrays as JSON', () => {
-    expect(
-      formatLiffSubmitError({
-        detail: [{ loc: ['body', 'phone_number'], msg: 'Value error', type: 'value_error' }],
-      })
-    ).toBe('ไม่สามารถส่งคำขอได้ กรุณาตรวจสอบข้อมูลแล้วลองอีกครั้ง')
   })
 })
