@@ -21,10 +21,13 @@ import { uploadLiffMedia, attachmentCapMessage, readErrorDetail } from '@/lib/li
 import { SESSION_EXPIRED_MESSAGE, isSessionExpired } from '@/lib/liff/session-expired'
 import { nextSubmissionAttempt, parseSubmitError, type SubmissionAttempt } from '@/lib/liff/submission-retry'
 import SubmitConflictNotice from '@/components/liff/SubmitConflictNotice'
+import { PrivacyNotice } from '@/components/liff/PrivacyNotice'
+import { useConsentText } from '@/hooks/useConsentText'
 
 export default function LiffServiceRequestV2() {
     // --- STATE ---
     const [submitting, setSubmitting] = useState(false)
+    const consent = useConsentText()
     const [error, setError] = useState<string | null>(null)
     const [submitConflict, setSubmitConflict] = useState(false)
     const [success, setSuccess] = useState(false)
@@ -254,7 +257,11 @@ export default function LiffServiceRequestV2() {
             // replays the original case.
             const attempt = nextSubmissionAttempt(submissionRef.current, payload)
             submissionRef.current = attempt
-            const res = await submitServiceRequest(payload, idToken, attempt.submissionId)
+            const res = await submitServiceRequest(
+                { ...payload, consent_version: consent.version },
+                idToken,
+                attempt.submissionId
+            )
 
             if (!res.ok) {
                 const parsed = parseSubmitError(await res.json())
@@ -601,10 +608,7 @@ export default function LiffServiceRequestV2() {
                     {submitting ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
                 </button>
 
-                <p className="text-center text-xs text-gray-400 pb-8">
-                    ข้อมูลของท่านจะถูกเก็บเป็นความลับ <br />
-                    และใช้เพื่อการดำเนินการให้ความช่วยเหลือเท่านั้น
-                </p>
+                <PrivacyNotice text={consent.text} />
             </form>
         </div>
     )

@@ -12,6 +12,7 @@ from app.models.media_file import MediaFile
 from app.models.service_request import ServiceRequest
 from app.models.taxonomy import TaxonomyTopic
 from app.services.chat_intake import routing
+from app.services.consent_text import DEFAULT_TEXT
 from app.services.consent_text import DEFAULT_VERSION as CONSENT_VERSION
 from tests.test_chat_intake_cards import _buttons, _tap
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
@@ -40,7 +41,7 @@ async def test_confirm_saves_one_request_and_repeats_the_same_reference(chat):  
     await _send(chat, media_id)
     review = await chat("เสร็จแล้ว")
     confirm = _buttons(review)["ยืนยันส่งเรื่อง"]
-    assert "PDPA" in review and await _requests(chat) == []
+    assert DEFAULT_TEXT in review and await _requests(chat) == []
 
     _, first = await _tap(chat, confirm)
     _, again = await _tap(chat, confirm)

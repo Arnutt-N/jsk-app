@@ -252,9 +252,9 @@ export default function SettingsOverviewPage() {
                                                 <FileCheck className="w-5 h-5 text-brand-500" />
                                             </div>
                                             <div>
-                                                <CardTitle>ข้อความยินยอม PDPA</CardTitle>
+                                                <CardTitle>ข้อความแจ้งให้ทราบ PDPA</CardTitle>
                                                 <CardDescription>
-                                                    แก้ข้อความที่ประชาชนเห็นก่อนส่งเรื่อง
+                                                    แก้ข้อความที่ประชาชนเห็นเมื่อยื่นเรื่องหรือจองคิว
                                                 </CardDescription>
                                             </div>
                                         </div>

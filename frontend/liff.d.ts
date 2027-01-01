@@ -13,7 +13,7 @@ declare global {
             isInClient: () => boolean;
             isApiAvailable: (name: string) => boolean;
             scanCodeV2: () => Promise<unknown>;
-            openWindow: (url: string) => void;
+            openWindow: (params: { url: string; external?: boolean }) => void;
             getProfile: () => Promise<{
                 userId: string;
                 displayName: string;

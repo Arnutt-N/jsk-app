@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toISODate, parseISODate, type Booking } from '@/lib/booking'
 import { THAI_MONTHS_LONG } from '@/lib/format-date'
 import { toBE } from '@/lib/utils'
+import { PRIVACY_NOTICE_URL } from '@/components/liff/PrivacyNotice'
 import { ToastProvider } from '@/components/ui/Toast'
+import { DEFAULT_CONSENT } from '@/hooks/useConsentText'
 
 import LiffBookingPage from '../page'
 
@@ -212,6 +214,30 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_LIFF_ID = 'test-liff-id'
   stubLiff()
   stubFetch({ emailEnabled: true })
+})
+
+describe('privacy notice', () => {
+  it('shows the sentence and its link from the first step until the queue is booked', async () => {
+    renderPage()
+    const expectNotice = () => {
+      expect(screen.getByText(DEFAULT_CONSENT.text)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'ประกาศความเป็นส่วนตัว' })).toHaveAttribute('href', PRIVACY_NOTICE_URL)
+    }
+
+    await chooseService()
+    expectNotice()
+    await goNext()
+    await userEvent.click(await screen.findByRole('button', { name: /09:30/ }))
+    await goNext()
+    await screen.findByPlaceholderText('ชื่อจริง')
+    expectNotice()
+  })
+
+  it('is gone once the queue is booked', async () => {
+    await bookToDone()
+
+    expect(screen.queryByText(DEFAULT_CONSENT.text)).not.toBeInTheDocument()
+  })
 })
 
 describe('date selection', () => {

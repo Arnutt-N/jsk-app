@@ -2,6 +2,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffServiceRequestSingle from '../page';
+import { DEFAULT_CONSENT } from '@/hooks/useConsentText';
 import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
@@ -104,12 +105,16 @@ describe('F02: single-page submission id follows the sent payload', () => {
       target: { value: standardIntake.email },
     });
 
+    expect(screen.getByText(DEFAULT_CONSENT.text)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'ประกาศความเป็นส่วนตัว' })).toBeTruthy();
+
     await confirmSubmit(container);
 
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
     expect(submitMock.mock.calls[0][0]).toMatchObject({
       ...standardIntake,
       line_user_id: 'GUEST',
+      consent_version: DEFAULT_CONSENT.version,
     });
     expect(submitMock.mock.calls[0][0]).not.toHaveProperty('phone');
   });

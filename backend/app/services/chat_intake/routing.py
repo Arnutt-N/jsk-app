@@ -24,6 +24,7 @@ from app.services.chat_intake.cards import (
     FAQ_BUTTON,
     NO_COMMANDS,
     POSTBACK_PREFIX,
+    PRIVACY_LINK,
     REMOVE_PHOTO_COMMAND,
     RESUME_COMMAND,
     STAFF_BUTTON,
@@ -33,6 +34,7 @@ from app.services.chat_intake.cards import (
     bubble,
     edit_row,
     is_add_command,
+    notice_line,
     paragraph,
     quick_reply,
     with_lead,
@@ -76,10 +78,8 @@ from app.services.chat_intake.storage import (
     recently_submitted_draft_id,
 )
 from app.services.chat_intake.submission import (
-    CONSENT_CHANGED_TEXT,
     SUBMIT_COMMAND,
     consent_to_show,
-    shown_version,
     submit_draft,
     submitted_request,
     surviving_photos,
@@ -95,7 +95,6 @@ from app.services.chat_intake.transitions import (
     ResumeIntake,
     merge_answer,
 )
-from app.services.consent_text import load_consent
 from app.services.line_service import MAX_LINE_MEDIA_BYTES
 
 _CHANNEL = "line"
@@ -548,7 +547,7 @@ async def _ask(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
 
 async def _review(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     rows = await review_rows(db, dict(draft.answers))
-    consent, draft = await consent_to_show(db, draft)
+    notice = await consent_to_show(db, draft)
     token = cards.token_of(draft)
     card = bubble(
         token,
@@ -556,16 +555,17 @@ async def _review(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         "ก่อนยืนยันส่งเรื่อง",
         body=[
             *(edit_row(token, number, title, short_value(value)) for number, title, value in rows),
-            paragraph(consent),
+            paragraph(notice),
         ],
         buttons=[
             Button(SUBMIT_COMMAND, "submit", style="primary"),
             Button("ดูรายละเอียด", "details", "1"),
+            PRIVACY_LINK,
             Button("ยกเลิก", "cancel", style="link"),
         ],
         rows=True,
     )
-    text = f"{review_text(rows)}\n\n{consent}\nพิมพ์ “{SUBMIT_COMMAND}” เพื่อส่งค่ะ"
+    text = f"{review_text(rows)}\n\n{notice_line(notice)}\nพิมพ์ “{SUBMIT_COMMAND}” เพื่อส่งค่ะ"
     return IntakeReply(text, bubble=card, alt="ตรวจสอบข้อมูล")
 
 
@@ -587,10 +587,6 @@ async def _submit(
     now: datetime,
     event_id: str,
 ) -> str:
-    if shown_version(draft) != (await load_consent(db)).version:
-        # A new draft version: the old button goes stale and a redelivery does nothing.
-        moved = await apply(AskField(None, complete=True))
-        return with_lead(CONSENT_CHANGED_TEXT, await _ask(db, moved)) if moved else ""
     try:
         sent = await submit_draft(
             db, owner_id=user.id, channel=_CHANNEL, draft=draft, now=now, event_id=event_id

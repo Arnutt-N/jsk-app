@@ -173,7 +173,7 @@ def _replay_service_request(
     return _service_request_response(found, line_user_id)
 
 
-@router.get("/consent", summary="PDPA consent sentence shown by LIFF forms")
+@router.get("/consent", summary="PDPA sentence shown by LIFF forms")
 async def get_consent(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
     consent = await load_consent(db)
     return {"text": consent.text, "version": consent.version}

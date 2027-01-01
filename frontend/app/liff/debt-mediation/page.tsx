@@ -20,6 +20,7 @@ import { useLiffLeave } from '@/hooks/useLiffLeave'
 import { LeaveConfirmDialog } from '@/components/liff/LeaveConfirmDialog'
 import { LiffClearButton } from '@/components/liff/LiffClearButton'
 import { LiffWizardNav } from '@/components/liff/LiffWizardNav'
+import { PrivacyNotice } from '@/components/liff/PrivacyNotice'
 import { LiffStepCard } from '@/components/liff/LiffStepCard'
 import LiffStepper from '@/components/liff/LiffStepper'
 import { useAutoCloseCountdown } from '@/hooks/useAutoCloseCountdown'
@@ -764,9 +765,7 @@ export default function LiffDebtMediation() {
                             submit={step === STEPS.length - 1 ? { label: 'ยื่นคำขอ', onClick: () => { if (validateStep(step)) setShowConfirm(true) }, disabled: submitting } : undefined}
                         />
 
-                        <p className="text-center text-[10px] text-gray-600 dark:text-gray-400 mt-4 px-4 leading-relaxed">
-                            {consent.text}
-                        </p>
+                        <PrivacyNotice text={consent.text} />
                     </div>
                 </form>
 

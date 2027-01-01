@@ -27,6 +27,8 @@ import { PREFIX_OPTIONS } from '@/lib/constants/prefixes'
 import { topicErrors, topicLabel, topicsOf, type TopicChoice } from '@/lib/taxonomy'
 import { LiffClearButton } from '@/components/liff/LiffClearButton'
 import { LiffWizardNav } from '@/components/liff/LiffWizardNav'
+import { PrivacyNotice } from '@/components/liff/PrivacyNotice'
+import { useConsentText } from '@/hooks/useConsentText'
 import { LiffStepCard } from '@/components/liff/LiffStepCard'
 import { useToast } from '@/components/ui/Toast'
 import {
@@ -303,6 +305,7 @@ export default function LiffBookingPage() {
   const [cancelOpen, setCancelOpen] = useState(false)
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null)
   const { leaveOpen, requestLeave, cancelLeave, confirmLeave, closeWindow } = useLiffLeave()
+  const consent = useConsentText()
   const [notice, setNotice] = useState<string | null>(null)
   const { toast } = useToast()
   const [showContactErrors, setShowContactErrors] = useState(false)
@@ -945,6 +948,8 @@ export default function LiffBookingPage() {
               <LiffWizardNav onCancel={requestLeave} back={{ label: 'กลับ', onClick: goBack }} />
             </div>
           )}
+
+          {formOpen && <PrivacyNotice text={consent.text} />}
 
           {queuesBelowForm && <div className="mt-6">{queuesCard}</div>}
         </>

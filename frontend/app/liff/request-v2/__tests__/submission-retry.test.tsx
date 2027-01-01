@@ -2,6 +2,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffRequestV2 from '../page';
+import { DEFAULT_CONSENT } from '@/hooks/useConsentText';
 import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
@@ -90,7 +91,10 @@ describe('F02: request-v2 submission id follows the sent payload', () => {
       topic_subcategory: 'ปัญหายาเสพติด',
       line_user_id: 'GUEST',
       attachments: [],
+      consent_version: DEFAULT_CONSENT.version,
     });
+    expect(screen.getByText(DEFAULT_CONSENT.text)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'ประกาศความเป็นส่วนตัว' })).toBeTruthy();
 
     // Lost reply: unchanged retry must send the same id.
     fireEvent.submit(container.querySelector('form')!);

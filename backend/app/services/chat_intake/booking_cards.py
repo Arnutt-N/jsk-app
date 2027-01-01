@@ -20,15 +20,15 @@ from app.services.chat_intake.cards import (
     BACK_COMMAND,
     CANCEL_COMMAND,
     CONTINUE_COMMAND,
-    PRIVACY_NOTICE_URL,
+    PRIVACY_LINK,
     STAFF_BUTTON,
     Button,
     IntakeReply,
-    LinkButton,
     Token,
     bubble,
     edit_row,
     message_quick_reply,
+    notice_line,
     paragraph,
     quick_reply,
     tile_rows,
@@ -115,29 +115,38 @@ def _typed_question(token: Token, field: str) -> IntakeReply:
     return IntakeReply(text, quick=quick_reply(token, *_nav(field)))
 
 
-def _prefix_question(token: Token, choices: Sequence[Choice]) -> IntakeReply:
+def _prefix_question(token: Token, choices: Sequence[Choice], notice: str) -> IntakeReply:
     card = bubble(
         token,
         TITLES["prefix"],
         _CONTACT_STEP,
-        body=[paragraph(polite(_PROMPTS["prefix"])), paragraph(_HINTS["prefix"])],
-        buttons=[LinkButton("ประกาศความเป็นส่วนตัว", PRIVACY_NOTICE_URL)],
+        body=[paragraph(polite(_PROMPTS["prefix"])), paragraph(_HINTS["prefix"]), paragraph(notice)],
+        buttons=[PRIVACY_LINK],
     )
     picks = [Button(choice.label, "pick", choice.value) for choice in choices]
     text = "\n".join(
-        [_CONTACT_STEP, polite(_PROMPTS["prefix"]), " / ".join(choice.label for choice in choices), _HINTS["prefix"]]
+        [
+            _CONTACT_STEP,
+            polite(_PROMPTS["prefix"]),
+            " / ".join(choice.label for choice in choices),
+            _HINTS["prefix"],
+            notice_line(notice),
+        ]
     )
     return IntakeReply(text, bubble=card, alt=TITLES["prefix"], quick=quick_reply(token, *picks, *_nav("prefix")))
 
 
 def question(
-    token: Token, field: str, held: Mapping[str, str], choices: Sequence[Choice], page: int
+    token: Token, field: str, held: Mapping[str, str], choices: Sequence[Choice], page: int, notice: str
 ) -> IntakeReply:
-    """One question. ``choices`` may hold full days and times, which are not offered."""
+    """One question. ``choices`` may hold full days and times, which are not offered.
+
+    ``notice`` is the privacy sentence, shown where the contact details start.
+    """
     if not is_choice(field):
         return _typed_question(token, field)
     if field == "prefix":
-        return _prefix_question(token, choices)
+        return _prefix_question(token, choices, notice)
     available = [choice for choice in choices if choice.is_open]
     if not available:
         text = f"{_NONE_LEFT.get(field, 'ขณะนี้ไม่มีตัวเลือกให้เลือกค่ะ')}\nพิมพ์ “{BACK_COMMAND}” เพื่อเลือกใหม่ หรือ “{CANCEL_COMMAND}” ค่ะ"

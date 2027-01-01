@@ -355,7 +355,7 @@ def _is_secret_setting_key(key: str) -> bool:
 
 # Keys that only their own page may write, with the message that says where to go.
 _KEYS_WITH_OWN_PAGE = {
-    consent_text.SETTING_KEY: "แก้ข้อความยินยอมได้ที่หน้าข้อความยินยอม PDPA เท่านั้น",
+    consent_text.SETTING_KEY: "แก้ข้อความแจ้งให้ทราบได้ที่หน้าข้อความแจ้งให้ทราบ PDPA เท่านั้น",
     access.SWITCH_KEY: "เปิดปิดแชทแจ้งเรื่องได้ที่หน้าแชทแจ้งเรื่องเท่านั้น",
 }
 

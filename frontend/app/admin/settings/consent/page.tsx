@@ -71,12 +71,12 @@ export default function ConsentSettingsPage() {
     return (
         <div className="thai-text space-y-6">
             <PageHeader
-                title="ข้อความยินยอม PDPA"
-                subtitle="ข้อความที่ประชาชนเห็นก่อนส่งเรื่องทาง LINE และแบบฟอร์ม LIFF"
+                title="ข้อความแจ้งให้ทราบ PDPA"
+                subtitle="ข้อความที่ประชาชนเห็นเมื่อยื่นเรื่องหรือจองคิว ระบบแสดงลิงก์ประกาศความเป็นส่วนตัวต่อท้ายให้เอง"
             />
             <form onSubmit={save} className="bg-surface rounded-2xl border border-border-default shadow-sm p-6 space-y-4">
                 <label className="block text-sm font-semibold text-text-secondary">
-                    ข้อความยินยอม
+                    ข้อความแจ้งให้ทราบ
                     <Textarea
                         rows={5}
                         maxLength={MAX_LENGTH}

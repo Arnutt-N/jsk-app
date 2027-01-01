@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 15_000 })
 
 import LiffDebtMediationPage from '../page'
+import { PRIVACY_NOTICE_URL } from '@/components/liff/PrivacyNotice'
 import { SESSION_EXPIRED_MESSAGE } from '@/lib/liff/session-expired'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -42,7 +43,7 @@ function stubFetch(overrides: { submitStatus?: number; submitBody?: unknown; pro
       ])
     }
     if (u.includes('/liff/consent')) {
-      return jsonResponse({ text: 'ข้อความยินยอมที่แอดมินแก้', version: 'pdpa-0123456789ab' })
+      return jsonResponse({ text: 'ข้อความแจ้งให้ทราบที่แอดมินแก้', version: 'pdpa-0123456789ab' })
     }
     if (u.includes('/liff/debt-mediation') && init?.method === 'POST') {
       const status = overrides.submitStatus ?? 201
@@ -125,7 +126,8 @@ describe('debt mediation wizard', () => {
     await chooseDebtorIssue(user)
     await user.click(screen.getByRole('button', { name: 'ยื่นคำขอ' }))
 
-    expect(screen.getByText('ข้อความยินยอมที่แอดมินแก้')).toBeInTheDocument()
+    expect(screen.getByText('ข้อความแจ้งให้ทราบที่แอดมินแก้')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'ประกาศความเป็นส่วนตัว' })).toHaveAttribute('href', PRIVACY_NOTICE_URL)
 
     // Confirm modal
     await user.click(screen.getByRole('button', { name: 'ยืนยันคำขอ' }))

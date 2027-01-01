@@ -54,6 +54,18 @@ def test_backend_choices_match_frontend_constants() -> None:
     assert frozenset(PREFIXES) == prefixes
 
 
+@pytest.mark.skipif(not _FRONTEND_ROOT.exists(), reason="frontend sources not present in this checkout")
+def test_privacy_sentence_and_link_match_frontend() -> None:
+    from app.services.chat_intake.cards import PRIVACY_NOTICE_URL
+    from app.services.consent_text import DEFAULT_TEXT, DEFAULT_VERSION
+
+    notice = (_FRONTEND_ROOT / "components" / "liff" / "PrivacyNotice.tsx").read_text(encoding="utf-8")
+    hook = (_FRONTEND_ROOT / "hooks" / "useConsentText.ts").read_text(encoding="utf-8")
+
+    assert f"PRIVACY_NOTICE_URL = '{PRIVACY_NOTICE_URL}'" in notice
+    assert f"text: '{DEFAULT_TEXT}'" in hook and f"version: '{DEFAULT_VERSION}'" in hook
+
+
 @pytest.mark.asyncio
 async def test_shared_standard_form_fixture_resolves_to_liff_payload() -> None:
     if not _SHARED_FORM_FIXTURE.exists():

@@ -21,7 +21,9 @@ from app.services import booking_notifications, booking_settings
 from app.services.booking_service import BookingConfig, ReminderUnit, get_booked_counts, local_now
 from app.services.chat_intake import booking, routing, supplement
 from app.services.chat_intake.booking_steps import thai_day
+from app.services.chat_intake.cards import PRIVACY_NOTICE_URL
 from app.services.chat_intake.storage import pause_open_draft
+from app.services.consent_text import DEFAULT_TEXT
 from app.services.flex_messages import build_booking_list
 from app.services.handoff_service import handoff_service
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
@@ -449,6 +451,8 @@ async def test_a_booking_can_be_made_by_tapping(desk):
 async def test_the_name_and_phone_can_be_skipped(desk):
     contact = await _walk(desk, until="prefix")
     assert "ประกาศความเป็นส่วนตัว" in contact.visible()
+    assert DEFAULT_TEXT in contact.visible() and DEFAULT_TEXT in contact.text
+    assert PRIVACY_NOTICE_URL in contact.text
 
     assert "เบอร์โทรศัพท์" in (await desk.send("ข้าม")).text
     review = await desk.send("ข้าม")

@@ -1,7 +1,8 @@
-"""The editable PDPA sentence: every consent records the version the citizen saw."""
+"""The editable privacy sentence: every submission records the version the citizen saw."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from app.models.service_request import ServiceRequest
 from app.models.system_setting import SystemSetting
 from app.models.user import UserRole
 from app.services import consent_text
+from app.services.chat_intake.cards import PRIVACY_NOTICE_URL
 from app.services.chat_intake.submission import CONSENT_FIELD
 from tests.test_chat_intake_cards import _buttons, _tap
 from tests.test_chat_intake_flow import _fill, chat  # noqa: F401
@@ -30,7 +32,7 @@ from tests.test_chat_intake_submission import _media
 from tests.test_chat_intake_supplement import CONFIRM, _get, _no_leftover_media, _request  # noqa: F401
 
 SUBMIT = "ยืนยันส่งเรื่อง"
-EDITED = "ข้อความยินยอมฉบับแก้ไข สำหรับทดสอบ"
+EDITED = "ข้อความแจ้งให้ทราบฉบับแก้ไข สำหรับทดสอบ"
 EDITED_VERSION = consent_text.consent_for(EDITED).version
 
 
@@ -78,69 +80,59 @@ async def test_review_shows_the_saved_text_and_the_request_records_its_version(c
 
 
 @pytest.mark.asyncio
-async def test_text_changed_after_review_shows_it_again_before_saving(chat):  # noqa: F811
-    old_review = await _fill(chat)
-    old_button = _buttons(old_review)[SUBMIT]
+async def test_text_changed_after_review_still_saves_with_the_version_shown(chat):  # noqa: F811
+    review = await _fill(chat)
     await _edit(chat, EDITED)
 
-    again = await chat(SUBMIT)
+    _, receipt = await _tap(chat, _buttons(review)[SUBMIT])
 
-    assert EDITED in again and "เลขติดตาม" not in again
-    assert await _requests(chat) == []
-    assert (await _tap(chat, old_button))[0] == "กดปุ่มเดิม"
-    assert await _requests(chat) == []
-
-    assert "เลขติดตาม" in await chat(SUBMIT)
-    [saved] = await _requests(chat)
-    assert saved.details["consent"]["version"] == EDITED_VERSION
-
-
-@pytest.mark.asyncio
-async def test_reverting_to_the_default_also_shows_the_review_again(chat):  # noqa: F811
-    await _edit(chat, EDITED)
-    await _fill(chat)
-    await _edit(chat, consent_text.DEFAULT_TEXT)
-
-    again = await chat(SUBMIT)
-    assert consent_text.DEFAULT_TEXT in again and await _requests(chat) == []
-
-    await chat(SUBMIT)
+    assert "เลขติดตาม" in receipt
     [saved] = await _requests(chat)
     assert saved.details["consent"]["version"] == consent_text.DEFAULT_VERSION
 
 
 @pytest.mark.asyncio
-async def test_a_draft_that_saw_the_earlier_default_is_asked_again(chat):  # noqa: F811
+async def test_a_draft_with_no_version_noted_is_still_accepted(chat):  # noqa: F811
     await _fill(chat)
     async with chat.sessions() as db:
         row = await db.get(ChatIntakeDraft, (await chat.row()).id)
         row.answers = [pair for pair in row.answers if pair[0] != CONSENT_FIELD]
         await db.commit()
 
-    again = await chat(SUBMIT)
+    assert "เลขติดตาม" in await chat(SUBMIT)
 
-    assert consent_text.DEFAULT_TEXT in again and await _requests(chat) == []
-    await chat(SUBMIT)
     [saved] = await _requests(chat)
-    assert saved.details["consent"]["version"] == consent_text.DEFAULT_VERSION
+    assert saved.details["consent"]["version"] == consent_text.FIRST_VERSION
 
 
 @pytest.mark.asyncio
-async def test_adding_photos_shows_changed_text_again_and_records_it(chat):  # noqa: F811
+async def test_photos_are_added_even_when_the_text_changed_meanwhile(chat):  # noqa: F811
     request_id = await _request(chat)
     await chat(f"เพิ่มรูป {request_id}")
     card = await _send(chat, await _media(chat))
     assert consent_text.DEFAULT_TEXT in card
     await _edit(chat, EDITED)
 
-    again = await chat(CONFIRM)
-
-    assert EDITED in again
-    assert (await _get(chat, request_id)).attachments == []
-
     await chat(CONFIRM)
+
     stored = await _get(chat, request_id)
-    assert stored.details["supplements"][0]["consent"]["version"] == EDITED_VERSION
+    assert len(stored.attachments) == 1
+    assert stored.details["supplements"][0]["consent"]["version"] == consent_text.DEFAULT_VERSION
+
+
+@pytest.mark.asyncio
+async def test_every_chat_screen_with_the_notice_links_to_it(chat):  # noqa: F811
+    review = await _fill(chat)
+    await chat(SUBMIT)
+    request_id = await _request(chat)
+    await chat(f"เพิ่มรูป {request_id}")
+    photos = await _send(chat, await _media(chat))
+
+    for reply in (review, photos):
+        shown = json.dumps(reply.bubble, ensure_ascii=False)
+        assert consent_text.DEFAULT_TEXT in reply and consent_text.DEFAULT_TEXT in shown
+        assert PRIVACY_NOTICE_URL in reply and PRIVACY_NOTICE_URL in shown
+        assert "ยินยอม" not in reply + shown
 
 
 @pytest_asyncio.fixture
@@ -289,61 +281,37 @@ async def test_the_generic_settings_endpoint_cannot_bypass_the_audit(api):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("redraw", ["แก้ไข", "แจ้งเรื่อง"])
-async def test_a_redrawn_review_with_new_text_expires_the_old_card(chat, redraw):  # noqa: F811
+async def test_the_earlier_card_still_submits_after_a_redraw_with_new_text(chat, redraw):  # noqa: F811
     old_card = await _fill(chat)
     await _edit(chat, EDITED)
-    new_card = await chat(redraw)
-    assert EDITED in new_card
+    assert EDITED in await chat(redraw)
 
-    said, _ = await _tap(chat, _buttons(old_card)[SUBMIT])
+    _, receipt = await _tap(chat, _buttons(old_card)[SUBMIT])
 
-    assert said == "กดปุ่มเดิม"
-    assert await _requests(chat) == []
-
-    _, receipt = await _tap(chat, _buttons(new_card)[SUBMIT])
     assert "เลขติดตาม" in receipt
     [saved] = await _requests(chat)
     assert saved.details["consent"]["version"] == EDITED_VERSION
 
 
 @pytest.mark.asyncio
-async def test_the_old_card_stays_expired_when_the_new_review_never_arrives(chat):  # noqa: F811
-    old_card = await _fill(chat)
-    await _edit(chat, EDITED)
-    await chat("แก้ไข")  # Committed, but the reply is lost.
-
-    _, shown_again = await _tap(chat, _buttons(old_card)[SUBMIT])
-
-    assert EDITED in shown_again and await _requests(chat) == []
-    await _tap(chat, _buttons(shown_again)[SUBMIT])
-    [saved] = await _requests(chat)
-    assert saved.details["consent"]["version"] == EDITED_VERSION
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("delivered", [True, False])
-async def test_a_redrawn_photo_card_with_new_text_expires_the_old_card(chat, delivered):  # noqa: F811
+async def test_the_earlier_photo_card_still_confirms_after_a_redraw_with_new_text(chat):  # noqa: F811
     request_id = await _request(chat)
     await chat(f"เพิ่มรูป {request_id}")
     old_card = await _send(chat, await _media(chat))
     await _edit(chat, EDITED)
-    new_card = await chat("แจ้งเรื่อง")
-    assert EDITED in new_card
+    assert EDITED in await chat("แจ้งเรื่อง")
 
-    said, shown_again = await _tap(chat, _buttons(old_card)[CONFIRM])
+    await _tap(chat, _buttons(old_card)[CONFIRM])
 
-    assert said == "กดปุ่มเดิม"
-    assert (await _get(chat, request_id)).attachments == []
-
-    await _tap(chat, _buttons(new_card if delivered else shown_again)[CONFIRM])
     stored = await _get(chat, request_id)
+    assert len(stored.attachments) == 1
     assert stored.details["supplements"][0]["consent"]["version"] == EDITED_VERSION
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "text",
-    ["ยินยอม\x00", "\u200b\u200b", "\u2060 \ufeff\u200d\u00ad", "\u3164\u115f\u2800", "\ufe0f\u034f"],
+    ["ข้อความ\x00", "\u200b\u200b", "\u2060 \ufeff\u200d\u00ad", "\u3164\u115f\u2800", "\ufe0f\u034f"],
 )
 async def test_text_that_cannot_be_stored_or_seen_is_refused(api, text):
     assert (await api.put("/admin/settings/pdpa-consent", json={"text": text})).status_code == 422

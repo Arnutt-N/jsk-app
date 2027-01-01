@@ -6,11 +6,11 @@ import re
 
 from app.services.chat_intake.cards import (
     ADD_COMMAND,
+    PRIVACY_LINK,
     PRIVACY_NOTICE_URL,
     REMOVE_PHOTO_COMMAND,
     Button,
     IntakeReply,
-    LinkButton,
     Token,
     bubble,
     message_quick_reply,
@@ -43,7 +43,7 @@ def consent(draft: DraftSnapshot, text: str | None = None) -> IntakeReply:
         "ก่อนเริ่ม",
         body=[paragraph("ระบบจะใช้บัญชี LINE ของท่านเพื่อบันทึกคำตอบค่ะ")],
         buttons=[
-            LinkButton("ประกาศความเป็นส่วนตัว", PRIVACY_NOTICE_URL),
+            PRIVACY_LINK,
             Button("เริ่มแจ้งเรื่อง", "start", style="primary"),
             Button("ยกเลิก", "cancel"),
         ],
