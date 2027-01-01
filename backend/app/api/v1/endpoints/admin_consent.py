@@ -1,4 +1,4 @@
-"""Edit the PDPA consent sentence."""
+"""Edit the PDPA sentence citizens are shown."""
 
 import unicodedata
 

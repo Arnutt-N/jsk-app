@@ -20,9 +20,8 @@ from app.services.chat_intake.transitions import DraftSnapshot, SubmitDraft
 from app.services.consent_text import FIRST_VERSION, load_consent
 from app.services.service_request_intake import build_service_request, media_attachment
 
-# The draft answer naming the consent version on the citizen's screen.
+# The draft answer naming the privacy sentence last shown to the citizen.
 CONSENT_FIELD = "consent_version"
-CONSENT_CHANGED_TEXT = "ข้อความยินยอมมีการปรับปรุง กรุณาอ่านและยืนยันอีกครั้งค่ะ"
 SUBMIT_COMMAND = "ยืนยันส่งเรื่อง"
 _ID_FIELDS = ("topic_category_id", "topic_subcategory_id", "province_id", "district_id", "sub_district_id")
 
@@ -32,15 +31,12 @@ def shown_version(draft: DraftSnapshot) -> str:
     return dict(draft.answers).get(CONSENT_FIELD, FIRST_VERSION)
 
 
-async def consent_to_show(db: AsyncSession, draft: DraftSnapshot) -> tuple[str, DraftSnapshot]:
-    """The current sentence, noted on the draft as the one this screen shows.
-
-    Bind the screen's buttons to the returned draft: a changed sentence is a new version.
-    """
+async def consent_to_show(db: AsyncSession, draft: DraftSnapshot) -> str:
+    """The current sentence, noted on the draft as the last one shown."""
     consent = await load_consent(db)
     if shown_version(draft) != consent.version:
-        draft = await note_answer(db, draft, CONSENT_FIELD, consent.version)
-    return consent.text, draft
+        await note_answer(db, draft, CONSENT_FIELD, consent.version)
+    return consent.text
 
 
 def _submission_id(owner_id: int, draft_id: str) -> str:

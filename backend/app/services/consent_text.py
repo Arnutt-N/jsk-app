@@ -1,4 +1,7 @@
-"""The PDPA sentence citizens agree to, and the version each consent records."""
+"""The PDPA sentence citizens are shown, and the version each submission records.
+
+The office collects on a legal basis, so this informs and never asks: no version, old or missing, blocks anyone.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -11,11 +14,11 @@ from app.services.settings_service import SettingsService
 
 SETTING_KEY = "PDPA_CONSENT_TEXT"
 DEFAULT_TEXT = (
-    "ข้อมูลของท่านจะถูกนำไปใช้เพื่อการให้ความช่วยเหลือเท่านั้น "
-    "ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคล (PDPA)"
+    "ข้อมูลของท่านใช้เพื่อดำเนินการตามเรื่องที่ยื่น "
+    "อ่านรายละเอียดและสิทธิของท่านได้ในประกาศความเป็นส่วนตัว"
 )
 # Every default sentence shipped, oldest first. Append, never remove: open LIFF pages still send old ones.
-BUILTIN_VERSIONS = ("liff-pdpa-1", "liff-pdpa-2")
+BUILTIN_VERSIONS = ("liff-pdpa-1", "liff-pdpa-2", "liff-pdpa-3")
 FIRST_VERSION, DEFAULT_VERSION = BUILTIN_VERSIONS[0], BUILTIN_VERSIONS[-1]
 VERSION_PATTERN = rf"^({'|'.join(BUILTIN_VERSIONS)}|pdpa-[0-9a-f]{{12}})$"
 MAX_LENGTH = 1000

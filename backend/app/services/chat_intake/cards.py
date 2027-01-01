@@ -66,6 +66,14 @@ class LinkButton:
     url: str
 
 
+PRIVACY_LINK = LinkButton("ประกาศความเป็นส่วนตัว", PRIVACY_NOTICE_URL)
+
+
+def notice_line(sentence: str) -> str:
+    """The privacy sentence with its link, for the plain-text form of a card."""
+    return f"{sentence} {PRIVACY_NOTICE_URL}"
+
+
 @dataclass(frozen=True, slots=True)
 class Token:
     """What a button is bound to. A newer draft version makes it stale."""

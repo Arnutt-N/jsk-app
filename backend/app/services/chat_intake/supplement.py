@@ -22,6 +22,7 @@ from app.services.chat_intake.cards import (
     ADD_PATTERN,
     CANCEL_COMMAND,
     ENTRY_COMMANDS,
+    PRIVACY_LINK,
     REMOVE_PHOTO_COMMAND,
     RESUME_COMMAND,
     Button,
@@ -29,6 +30,7 @@ from app.services.chat_intake.cards import (
     bubble,
     is_add_command,
     message_quick_reply,
+    notice_line,
     paragraph,
     photo_quick_reply,
     token_of,
@@ -43,14 +45,12 @@ from app.services.chat_intake.storage import (
     photo_ids,
 )
 from app.services.chat_intake.submission import (
-    CONSENT_CHANGED_TEXT,
     consent_to_show,
     shown_version,
     stored_images,
     submitted_request,
 )
 from app.services.chat_intake.transitions import (
-    AskField,
     CancelDraft,
     DraftSnapshot,
     DraftState,
@@ -58,7 +58,6 @@ from app.services.chat_intake.transitions import (
     ResumeIntake,
     SubmitDraft,
 )
-from app.services.consent_text import load_consent
 from app.services.service_request_intake import media_attachment
 
 TARGET_FIELD = "supplement_target"
@@ -209,10 +208,9 @@ async def start(
 async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
     request_id = target_of(draft)
     count = len(photo_ids(dict(draft.answers)))
-    consent = []
+    notice = []
     if count and draft.state is not DraftState.PAUSED:
-        text, draft = await consent_to_show(db, draft)
-        consent = [text]
+        notice = [await consent_to_show(db, draft)]
     token = token_of(draft)
     title = f"เพิ่มรูปในเรื่อง #{request_id}"
     cancel = Button(CANCEL_COMMAND, "cancel", style="link")
@@ -232,6 +230,7 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         buttons = [
             Button(CONFIRM_COMMAND, "attach", style="primary"),
             Button(REMOVE_PHOTO_COMMAND, "remove", style="link"),
+            PRIVACY_LINK,
             cancel,
         ]
     summary = f"รูปใหม่ {count} รูป เพิ่มได้สูงสุด {free} รูปค่ะ"
@@ -241,8 +240,8 @@ async def render(db: AsyncSession, draft: DraftSnapshot) -> IntakeReply:
         else f"ส่งรูปได้เลย หรือพิมพ์ “{CANCEL_COMMAND}” ค่ะ"
     )
     return IntakeReply(
-        "\n".join([title, summary, *consent, ask]),
-        bubble=bubble(token, title, summary, body=[paragraph(line) for line in consent], buttons=buttons),
+        "\n".join([title, summary, *map(notice_line, notice), ask]),
+        bubble=bubble(token, title, summary, body=[paragraph(line) for line in notice], buttons=buttons),
         alt=title,
         quick=photo_quick_reply() if count < free else (),
     )
@@ -349,9 +348,6 @@ async def _attach(
         kept = ",".join(media_id for media_id in media_ids if media_id in names)
         moved = await apply(RecordAnswer("media_ids", kept, complete=True))
         return with_lead(GONE_TEXT, await render(db, moved)) if moved else ""
-    if shown_version(draft) != (await load_consent(db)).version:
-        moved = await apply(AskField(None, complete=True))
-        return with_lead(CONSENT_CHANGED_TEXT, await render(db, moved)) if moved else ""
     if not await apply(SubmitDraft(confirmed=True)):
         return ""
     request.attachments = [*existing, *(media_attachment(media_id, names[media_id]) for media_id in media_ids)]

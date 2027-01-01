@@ -2,6 +2,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffServiceRequest from '../page';
+import { PRIVACY_NOTICE_URL } from '@/components/liff/PrivacyNotice';
 import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
@@ -133,7 +134,7 @@ describe('F02: wizard submission id follows the sent payload', () => {
   });
 });
 
-describe('PDPA consent', () => {
+describe('privacy notice', () => {
   beforeEach(() => {
     submitMock.mockReset();
     submitMock.mockResolvedValue(jsonResponse(201, {}));
@@ -142,7 +143,7 @@ describe('PDPA consent', () => {
         return jsonResponse(200, [{ PROVINCE_ID: 1, PROVINCE_THAI: 'กทม' }]);
       }
       if (String(url).includes('/api/v1/liff/consent')) {
-        return jsonResponse(200, { text: 'ข้อความยินยอมที่แอดมินแก้', version: 'pdpa-0123456789ab' });
+        return jsonResponse(200, { text: 'ข้อความแจ้งให้ทราบที่แอดมินแก้', version: 'pdpa-0123456789ab' });
       }
       return originalFetch(url);
     }) as unknown as typeof fetch;
@@ -153,7 +154,8 @@ describe('PDPA consent', () => {
   it('sends the version of the sentence shown on the submit step', { timeout: 25000 }, async () => {
     const { container } = render(<LiffServiceRequest />);
     await reachSubmitStep(container);
-    expect(screen.getByText('ข้อความยินยอมที่แอดมินแก้')).toBeTruthy();
+    expect(screen.getByText('ข้อความแจ้งให้ทราบที่แอดมินแก้')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'ประกาศความเป็นส่วนตัว' }).getAttribute('href')).toBe(PRIVACY_NOTICE_URL);
 
     await confirmSubmit();
 

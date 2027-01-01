@@ -393,7 +393,7 @@ async def test_the_submission_receipt_offers_more_photos(chat):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_the_confirmation_shows_the_consent_sentence(chat):  # noqa: F811
+async def test_the_confirmation_shows_the_privacy_sentence(chat):  # noqa: F811
     target = await _request(chat)
     await chat(f"เพิ่มรูป {target}")
 

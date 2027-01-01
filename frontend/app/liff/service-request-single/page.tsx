@@ -38,12 +38,15 @@ import { uploadLiffMedia, attachmentCapMessage, readErrorDetail } from '@/lib/li
 import { SESSION_EXPIRED_MESSAGE, isSessionExpired } from '@/lib/liff/session-expired'
 import { nextSubmissionAttempt, parseSubmitError, type SubmissionAttempt } from '@/lib/liff/submission-retry'
 import SubmitConflictNotice from '@/components/liff/SubmitConflictNotice'
+import { PrivacyNotice } from '@/components/liff/PrivacyNotice'
+import { useConsentText } from '@/hooks/useConsentText'
 
 // --- CONSTANTS ---
 
 export default function LiffServiceRequestSingle() {
     // --- STATE ---
     const [submitting, setSubmitting] = useState(false)
+    const consent = useConsentText()
     const [error, setError] = useState<string | null>(null)
     const [submitConflict, setSubmitConflict] = useState(false)
     const [success, setSuccess] = useState(false)
@@ -275,7 +278,11 @@ export default function LiffServiceRequestSingle() {
             // Bind the id to the exact payload sent, not to the live form.
             const attempt = nextSubmissionAttempt(submissionRef.current, payload)
             submissionRef.current = attempt
-            const res = await submitServiceRequest(payload, idToken, attempt.submissionId)
+            const res = await submitServiceRequest(
+                { ...payload, consent_version: consent.version },
+                idToken,
+                attempt.submissionId
+            )
 
             const resText = await res.text()
             let data
@@ -628,6 +635,8 @@ export default function LiffServiceRequestSingle() {
                             </div>
                         </CardContent>
                     </Card>
+
+                    <PrivacyNotice text={consent.text} />
 
                     {/* Actions */}
                     <div className="flex gap-4 pt-4 pb-12">

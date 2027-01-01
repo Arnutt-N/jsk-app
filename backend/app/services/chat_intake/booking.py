@@ -75,6 +75,7 @@ from app.services.chat_intake.transitions import (
     SubmitDraft,
     merge_answer,
 )
+from app.services.consent_text import load_consent
 
 _RESUME_COMMANDS = frozenset({RESUME_COMMAND, CONTINUE_COMMAND})
 
@@ -152,7 +153,8 @@ async def render(
         return cards.review(token, held, config)
     if choices is None:
         choices = await load_choices(db, field, held, config) if is_choice(field) else []
-    reply = cards.question(token, field, held, choices, page)
+    notice = (await load_consent(db)).text if field == "prefix" else ""
+    reply = cards.question(token, field, held, choices, page, notice)
     was_dropped = field in ("service_type", "service_topic") and field in dict(draft.answers) and field not in held
     return with_lead(CHOICE_GONE_TEXT, reply) if was_dropped else reply
 
