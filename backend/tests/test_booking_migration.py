@@ -9,6 +9,7 @@ exactly that. These tests compare the two sides directly.
 import importlib.util
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,13 +19,13 @@ VERSIONS_DIR = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 MIGRATION_PATH = VERSIONS_DIR / "e6f7g8h9i0j1_add_booking_appointment_fields.py"
 
 
-def _load_migration():
+def _load_migration(path=MIGRATION_PATH):
     """Load the revision by path.
 
     `alembic/versions/` is not an importable package, and `import alembic` would
     resolve to the installed library instead.
     """
-    spec = importlib.util.spec_from_file_location("_booking_migration", MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("_booking_migration", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -124,3 +125,14 @@ def test_downgrade_removes_everything_upgrade_adds():
     assert "drop_column" in downgrade_body
     assert "IX_REMINDER_DUE" in downgrade_body
     assert "IX_SLOT" in downgrade_body
+
+
+def test_user_index_migration_matches_the_model(monkeypatch):
+    user_index = _load_migration(VERSIONS_DIR / "20270101_02_booking_user_idx.py")
+    created = []
+    monkeypatch.setattr(user_index, "op", SimpleNamespace(create_index=lambda *args: created.append(args)))
+
+    user_index.upgrade()
+
+    [declared] = [i for i in Booking.__table__.indexes if [c.name for c in i.columns] == ["user_id"]]
+    assert created == [(declared.name, "bookings", ["user_id"])]
