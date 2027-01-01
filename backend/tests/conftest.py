@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROBE_TIMEOUT_SECONDS = 3
@@ -40,12 +42,26 @@ def _configure_test_environment() -> None:
     os.environ.setdefault("ADMIN_URL", "http://localhost:3000")
     os.environ.setdefault("BACKEND_CORS_ORIGINS", '["http://localhost:3000"]')
     os.environ.setdefault("ENV_FILE", str(BACKEND_DIR / "app" / ".env"))
-    # A TestClient that lives past one interval would start real health cycles:
-    # they can alert a real channel and leave its loop's connection in the pool.
+    # A TestClient that lives past one interval would start real health cycles,
+    # and they can alert a real channel.
     os.environ.setdefault("HEALTH_WATCHDOG_ENABLED", "false")
 
 
+def _stop_pooling_connections() -> None:
+    """Give the app a new database connection for every session.
+
+    A connection belongs to the event loop that opened it. Tests and the shared
+    TestClient run on different loops, so a pooled connection that one test left
+    behind breaks the next test that picks it up.
+    """
+    from app.db import session
+
+    session.engine = create_async_engine(session.engine.url, poolclass=NullPool)
+    session.AsyncSessionLocal.configure(bind=session.engine)
+
+
 _configure_test_environment()
+_stop_pooling_connections()
 
 
 def _probe_tcp(host: str, port: int, timeout: float = PROBE_TIMEOUT_SECONDS) -> bool:
