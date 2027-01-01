@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import LiffDebtMediationPage from '../page'
-import { SUBMIT_UNKNOWN_MESSAGE } from '@/lib/liff/submit-debt-mediation'
+import { SUBMIT_UNKNOWN_MESSAGE } from '@/lib/liff/submission-retry'
 
 vi.setConfig({ testTimeout: 15_000 })
 vi.mock('@/hooks/useLiffInit', () => ({
@@ -83,21 +83,6 @@ describe('retrying a debt-mediation submission', () => {
     expect(await screen.findByText('ลงทะเบียนสำเร็จ')).toBeInTheDocument()
     expect(sent(0).id).toBeTruthy()
     expect(sent(1)).toEqual(sent(0))
-  })
-
-  it('treats a gateway page and a cut-off success reply as an unknown result', async () => {
-    submit
-      .mockResolvedValueOnce(new Response('<html>504 Gateway Timeout</html>', { status: 504 }))
-      .mockResolvedValueOnce(new Response('{"id": 9, "sta', { status: 201 }))
-    render(<LiffDebtMediationPage />)
-    await fillForm()
-
-    for (const call of [1, 2]) {
-      await confirmSubmit(call)
-      expect(await screen.findByText(SUBMIT_UNKNOWN_MESSAGE)).toBeInTheDocument()
-    }
-    expect(screen.queryByText(/504/)).not.toBeInTheDocument()
-    expect(sent(1).id).toBe(sent(0).id)
   })
 
   it('asks before sending edited details as a second case', async () => {

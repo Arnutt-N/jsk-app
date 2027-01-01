@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffServiceRequest from '../page';
 import { PRIVACY_NOTICE_URL } from '@/components/liff/PrivacyNotice';
+import { SUBMIT_UNKNOWN_MESSAGE } from '@/lib/liff/submission-retry';
 import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
@@ -81,7 +82,7 @@ async function confirmSubmit() {
   fireEvent.click(screen.getByRole('button', { name: 'ยืนยันคำขอ' }));
 }
 
-describe('F02: wizard submission id follows the sent payload', () => {
+describe('retrying a service-request submission', () => {
   beforeEach(() => {
     submitMock.mockReset();
     global.fetch = (async (url: string) => {
@@ -94,7 +95,7 @@ describe('F02: wizard submission id follows the sent payload', () => {
   });
   afterEach(() => { global.fetch = originalFetch; });
 
-  it('keeps one id for unchanged retry, rotates on edit, and offers explicit new case', { timeout: 25000 }, async () => {
+  it('keeps one id through edits and asks before filing edited details as a new case', { timeout: 25000 }, async () => {
     submitMock
       .mockRejectedValueOnce(new Error('network lost'))
       .mockRejectedValueOnce(new Error('network lost'))
@@ -114,6 +115,7 @@ describe('F02: wizard submission id follows the sent payload', () => {
       attachments: [],
     });
 
+    expect(await screen.findByText(SUBMIT_UNKNOWN_MESSAGE)).toBeTruthy();
     await confirmSubmit();
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
     expect(submitMock.mock.calls[1][2]).toBe(firstId);
@@ -125,12 +127,16 @@ describe('F02: wizard submission id follows the sent payload', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'ยื่นคำขอ' })).toBeTruthy());
     await confirmSubmit();
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(3));
-    const conflictId = submitMock.mock.calls[2][2] as string;
-    expect(conflictId).not.toBe(firstId);
+    expect(submitMock.mock.calls[2][2]).toBe(firstId);
 
     expect(await screen.findByText(/พบคำร้องที่ส่งไปแล้ว/)).toBeTruthy();
+    expect(screen.queryByText('เกิดข้อผิดพลาด')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'ส่งคำร้องใหม่' }));
     expect(screen.queryByText(/พบคำร้องที่ส่งไปแล้ว/)).toBeNull();
+    await confirmSubmit();
+    await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(4));
+    expect(submitMock.mock.calls[3][2]).not.toBe(firstId);
+    expect(submitMock.mock.calls[3][0]).toMatchObject({ description: 'รายละเอียดที่แก้ไขแล้ว' });
   });
 });
 

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffServiceRequestSingle from '../page';
 import { DEFAULT_CONSENT } from '@/hooks/useConsentText';
+import { SUBMIT_UNKNOWN_MESSAGE } from '@/lib/liff/submission-retry';
 import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
@@ -70,7 +71,7 @@ async function confirmSubmit(container: HTMLElement) {
   fireEvent.click(screen.getByRole('button', { name: 'ยืนยันและส่งข้อมูล' }));
 }
 
-describe('F02: single-page submission id follows the sent payload', () => {
+describe('retrying a single-page submission', () => {
   beforeEach(() => {
     submitMock.mockReset();
     global.fetch = (async (url: string) => {
@@ -119,7 +120,7 @@ describe('F02: single-page submission id follows the sent payload', () => {
     expect(submitMock.mock.calls[0][0]).not.toHaveProperty('phone');
   });
 
-  it('keeps one id for an unchanged retry, rotates on edit, and offers explicit new case', { timeout: 20000 }, async () => {
+  it('keeps one id through edits and lets the citizen settle for the saved case', { timeout: 20000 }, async () => {
     submitMock
       .mockRejectedValueOnce(new Error('network lost'))
       .mockRejectedValueOnce(new Error('network lost'))
@@ -134,6 +135,7 @@ describe('F02: single-page submission id follows the sent payload', () => {
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(1));
     const firstId = submitMock.mock.calls[0][2] as string;
 
+    expect(await screen.findByText(SUBMIT_UNKNOWN_MESSAGE)).toBeTruthy();
     await confirmSubmit(container);
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
     expect(submitMock.mock.calls[1][2]).toBe(firstId);
@@ -141,11 +143,11 @@ describe('F02: single-page submission id follows the sent payload', () => {
     fireEvent.change(container.querySelector('[name="description"]')!, { target: { value: 'รายละเอียดที่แก้ไขแล้ว' } });
     await confirmSubmit(container);
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(3));
-    const conflictId = submitMock.mock.calls[2][2] as string;
-    expect(conflictId).not.toBe(firstId);
+    expect(submitMock.mock.calls[2][2]).toBe(firstId);
 
     expect(await screen.findByText(/พบคำร้องที่ส่งไปแล้ว/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ตรวจสอบคำร้องเดิม' }));
-    expect(screen.queryByText(/พบคำร้องที่ส่งไปแล้ว/)).toBeNull();
+    expect(await screen.findByText('บันทึกข้อมูลสำเร็จ')).toBeTruthy();
+    expect(submitMock).toHaveBeenCalledTimes(3);
   });
 });

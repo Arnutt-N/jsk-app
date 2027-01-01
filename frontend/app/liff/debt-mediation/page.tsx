@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import Head from 'next/head'
 import { Province } from '../../../types/location'
 import { Button } from '@/components/ui/Button'
@@ -24,9 +24,9 @@ import { PrivacyNotice } from '@/components/liff/PrivacyNotice'
 import { LiffStepCard } from '@/components/liff/LiffStepCard'
 import LiffStepper from '@/components/liff/LiffStepper'
 import { useAutoCloseCountdown } from '@/hooks/useAutoCloseCountdown'
-import { submitDebtMediation, DebtMediationPayload, formatLiffSubmitError, isValidPhone, normalizePhone, SUBMIT_UNKNOWN_MESSAGE } from '@/lib/liff/submit-debt-mediation'
-import { isSessionExpired } from '@/lib/liff/session-expired'
-import { parseSubmitError } from '@/lib/liff/submission-retry'
+import { submitDebtMediation, DebtMediationPayload, isValidPhone, normalizePhone } from '@/lib/liff/submit-debt-mediation'
+import { useSubmitCase } from '@/hooks/useSubmitCase'
+import { SUBMIT_FAILED_MESSAGE } from '@/lib/liff/submission-retry'
 import SubmitConflictNotice from '@/components/liff/SubmitConflictNotice'
 import { useConsentText } from '@/hooks/useConsentText'
 import { composeContactName } from '@/lib/liff/validation'
@@ -104,9 +104,7 @@ export default function LiffDebtMediation() {
     const consent = useConsentText()
     const [submitting, setSubmitting] = useState(false)
     const [error, setError] = useState<string | null>(null)
-    const [submitConflict, setSubmitConflict] = useState(false)
-    // One id per case, kept through edits and lost replies until the citizen starts another case.
-    const submissionIdRef = useRef<string | null>(null)
+    const { hasConflict, submitCase, startNewCase } = useSubmitCase()
     const [success, setSuccess] = useState(false)
     const [showConfirm, setShowConfirm] = useState(false)
     const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
@@ -259,41 +257,18 @@ export default function LiffDebtMediation() {
         line_user_id: profile?.userId || null,
     })
 
-    const sendCase = async (): Promise<'saved' | 'conflict'> => {
-        submissionIdRef.current ??= crypto.randomUUID()
-        let res: Response
-        let data: unknown
-        try {
-            res = await submitDebtMediation(
-                { ...buildPayload(), consent_version: consent.version },
-                idToken,
-                submissionIdRef.current
-            )
-            data = await res.json()
-        } catch (err: unknown) {
-            if (isSessionExpired(err)) throw err
-            logger.error('Submit reply lost:', err)
-            throw new Error(SUBMIT_UNKNOWN_MESSAGE)
-        }
-        if (res.ok) return 'saved'
-        if (parseSubmitError(data).isSubmissionConflict) return 'conflict'
-        throw new Error(formatLiffSubmitError(data))
-    }
-
     const submitData = async () => {
         setSubmitting(true)
         setError(null)
-        setSubmitConflict(false)
 
         try {
-            if (await sendCase() === 'saved') setSuccess(true)
-            else setSubmitConflict(true)
+            const payload = { ...buildPayload(), consent_version: consent.version }
+            setSuccess(await submitCase((submissionId) => submitDebtMediation(payload, idToken, submissionId)))
             setShowConfirm(false)
             window.scrollTo(0, 0)
             try { setIsInLineApp(getLiff()?.isInClient() ?? false) } catch { /* not in LINE */ }
         } catch (err: unknown) {
-            logger.error('Submit Error:', err)
-            setError(err instanceof Error ? err.message : 'ไม่สามารถส่งคำขอได้ กรุณาลองอีกครั้ง')
+            setError(err instanceof Error ? err.message : SUBMIT_FAILED_MESSAGE)
             setShowConfirm(false)
             window.scrollTo(0, 0)
         } finally {
@@ -320,8 +295,7 @@ export default function LiffDebtMediation() {
         setError(null)
         setShowConfirm(false)
         setSuccess(false)
-        setSubmitConflict(false)
-        submissionIdRef.current = null
+        startNewCase()
         resetCountdown()
         window.scrollTo(0, 0)
     }
@@ -440,15 +414,8 @@ export default function LiffDebtMediation() {
                             {error}
                         </Alert>
                     )}
-                    {submitConflict && (
-                        <SubmitConflictNotice
-                            message="เรื่องที่ท่านส่งก่อนหน้านี้บันทึกแล้ว แต่ข้อมูลที่แก้หลังจากนั้นยังไม่ได้บันทึก หากใช้ข้อมูลเดิม กดตรวจสอบคำร้องเดิม หากต้องการส่งข้อมูลที่แก้เป็นอีกเรื่อง กดส่งคำร้องใหม่ แล้วกดยื่นคำขออีกครั้ง"
-                            onRecover={() => setSuccess(true)}
-                            onNewCase={() => {
-                                submissionIdRef.current = null
-                                setSubmitConflict(false)
-                            }}
-                        />
+                    {hasConflict && (
+                        <SubmitConflictNotice onRecover={() => setSuccess(true)} onNewCase={startNewCase} />
                     )}
 
                     <LiffStepCard

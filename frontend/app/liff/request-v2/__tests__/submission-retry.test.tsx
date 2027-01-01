@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import LiffRequestV2 from '../page';
 import { DEFAULT_CONSENT } from '@/hooks/useConsentText';
+import { SUBMIT_UNKNOWN_MESSAGE } from '@/lib/liff/submission-retry';
 import standardIntake from '@/lib/liff/__tests__/standard-intake.json';
 
 vi.mock('@/hooks/useLiffInit', () => ({
@@ -63,7 +64,7 @@ async function fillValidForm(container: HTMLElement) {
   changeByName(container, 'description', 'รายละเอียดคำร้องทดสอบ');
 }
 
-describe('F02: request-v2 submission id follows the sent payload', () => {
+describe('retrying a request-v2 submission', () => {
   beforeEach(() => {
     submitMock.mockReset();
     global.fetch = (async (url: string) => {
@@ -76,7 +77,7 @@ describe('F02: request-v2 submission id follows the sent payload', () => {
   });
   afterEach(() => { global.fetch = originalFetch; });
 
-  it('replays one case on unchanged retry and stops silently reusing the id after an edit', { timeout: 20000 }, async () => {
+  it('keeps one id when the reply is lost', { timeout: 20000 }, async () => {
     // First reply is lost after the server saved the case.
     submitMock.mockRejectedValue(new Error('network lost'));
     const { container } = render(<LiffRequestV2 />);
@@ -96,17 +97,10 @@ describe('F02: request-v2 submission id follows the sent payload', () => {
     expect(screen.getByText(DEFAULT_CONSENT.text)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'ประกาศความเป็นส่วนตัว' })).toBeTruthy();
 
-    // Lost reply: unchanged retry must send the same id.
+    expect(await screen.findByText(SUBMIT_UNKNOWN_MESSAGE)).toBeTruthy();
     fireEvent.submit(container.querySelector('form')!);
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
     expect(submitMock.mock.calls[1][2]).toBe(firstId);
-
-    // Edit after the lost reply: must not silently reuse the saved id.
-
-    changeByName(container, 'description', 'รายละเอียดที่แก้ไขแล้ว');
-    fireEvent.submit(container.querySelector('form')!);
-    await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(3));
-    expect(submitMock.mock.calls[2][2]).not.toBe(firstId);
   });
 
   it('offers recovery and explicit new case when the server reports a payload conflict', { timeout: 20000 }, async () => {
@@ -125,14 +119,14 @@ describe('F02: request-v2 submission id follows the sent payload', () => {
     changeByName(container, 'description', 'รายละเอียดที่แก้ไขแล้ว');
     fireEvent.submit(container.querySelector('form')!);
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(2));
-    const conflictId = submitMock.mock.calls[1][2] as string;
-    expect(conflictId).not.toBe(firstId);
+    // The same id lets the server notice that the first attempt was saved.
+    expect(submitMock.mock.calls[1][2]).toBe(firstId);
 
     expect(await screen.findByText(/พบคำร้องที่ส่งไปแล้ว/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ส่งคำร้องใหม่' }));
     changeByName(container, 'description', 'เรื่องใหม่ไม่เกี่ยวกับเรื่องเก่า');
     fireEvent.submit(container.querySelector('form')!);
     await waitFor(() => expect(submitMock).toHaveBeenCalledTimes(3));
-    expect(submitMock.mock.calls[2][2]).not.toBe(conflictId);
+    expect(submitMock.mock.calls[2][2]).not.toBe(firstId);
   });
 });
