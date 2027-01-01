@@ -51,7 +51,7 @@ describe('submitDebtMediation', () => {
     const fetchMock = vi.mocked(fetch)
     fetchMock.mockResolvedValueOnce(jsonResponse(201, { id: 1 }))
 
-    await submitDebtMediation(payload, 'tok-123')
+    await submitDebtMediation(payload, 'tok-123', 'sub-1')
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0]
@@ -59,6 +59,7 @@ describe('submitDebtMediation', () => {
     expect(init?.method).toBe('POST')
     const headers = new Headers(init?.headers as HeadersInit)
     expect(headers.get('x-liff-id-token')).toBe('tok-123')
+    expect(headers.get('x-submission-id')).toBe('sub-1')
     expect(headers.get('Content-Type')).toBe('application/json')
   })
 
@@ -66,7 +67,7 @@ describe('submitDebtMediation', () => {
     const fetchMock = vi.mocked(fetch)
     fetchMock.mockResolvedValueOnce(jsonResponse(201, { id: 1 }))
 
-    await submitDebtMediation(payload, null)
+    await submitDebtMediation(payload, null, 'sub-1')
 
     const headers = new Headers(fetchMock.mock.calls[0][1]?.headers as HeadersInit)
     expect(headers.get('x-liff-id-token')).toBeNull()
@@ -76,7 +77,7 @@ describe('submitDebtMediation', () => {
     const fetchMock = vi.mocked(fetch)
     fetchMock.mockResolvedValueOnce(jsonResponse(401))
 
-    const err = await submitDebtMediation(payload, 'tok').then(
+    const err = await submitDebtMediation(payload, 'tok', 'sub-1').then(
       () => null,
       (e: unknown) => e
     )

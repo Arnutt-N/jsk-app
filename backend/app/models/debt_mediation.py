@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
 
 from app.db.base import Base
-from app.models.service_request import RequestStatus
+from app.models.service_request import SUBMISSION_ID_MAX_LENGTH, RequestStatus
 
 
 class DebtMediationParty(str, enum.Enum):
@@ -30,6 +30,11 @@ class DebtMediationRequest(Base):
     __tablename__ = "debt_mediation_requests"
 
     id = Column(Integer, primary_key=True, index=True)
+
+    # Idempotency key for LIFF retries, same contract as ServiceRequest.submission_id.
+    submission_id = Column(
+        String(SUBMISSION_ID_MAX_LENGTH), nullable=True, unique=True, index=True
+    )
 
     # LINE identity (via user_id FK — same pattern as ServiceRequest;
     # SET NULL so deleting a user does not cascade-delete citizen requests)
