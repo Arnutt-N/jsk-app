@@ -6,6 +6,7 @@
  * are easy to get subtly wrong and hard to assert on through rendered DOM.
  */
 import { API_BASE } from '@/lib/constants/api'
+import { logger } from '@/lib/logger'
 import {
   formatThaiDate as baseFormatThaiDate,
   formatThaiDateTime,
@@ -376,9 +377,25 @@ export async function fetchAdminAvailabilityRange(
   return res.json()
 }
 
+export interface SubmittedBooking {
+  booking: Booking
+  /** An earlier try was saved, but the details differ or it is no longer confirmed. */
+  isConflict: boolean
+}
+
+function unknownOutcome(cause: unknown): BookingApiError {
+  logger.error('Booking outcome unknown:', cause)
+  return new BookingApiError(
+    'การเชื่อมต่อขัดข้อง ยังไม่ทราบว่าจองสำเร็จหรือไม่ กรุณาดูรายการคิวของท่านก่อน หากยังไม่มีคิวนี้ ให้กดยืนยันการจองอีกครั้ง ระบบจะไม่จองซ้ำ',
+    0,
+  )
+}
+
+/** Send the same key until a booking comes back: the server then never books twice. */
 export async function submitBooking(
   idToken: string,
   payload: {
+    idempotency_key: string
     service_type: string
     service_topic?: string | null
     booking_date: string
@@ -388,14 +405,30 @@ export async function submitBooking(
     note?: string | null
     email?: string | null
   },
-): Promise<Booking> {
-  const res = await fetch(LIFF_BASE, {
-    method: 'POST',
-    headers: liffHeaders(idToken),
-    body: JSON.stringify(payload),
-  })
-  if (!res.ok) throw new BookingApiError(await readError(res, 'จองคิวไม่สำเร็จ'), res.status)
-  return res.json()
+): Promise<SubmittedBooking> {
+  let res: Response
+  let body: unknown
+  try {
+    res = await fetch(LIFF_BASE, {
+      method: 'POST',
+      headers: liffHeaders(idToken),
+      body: JSON.stringify(payload),
+    })
+    body = await res.json()
+  } catch (err) {
+    throw unknownOutcome(err)
+  }
+  // The server can fail after it saved the booking, so a 500 says nothing either.
+  if (res.status === 500) throw unknownOutcome(res.status)
+  if (res.status === 429) {
+    throw new BookingApiError('ส่งคำขอบ่อยเกินไป กรุณารอสักครู่แล้วกดยืนยันการจองอีกครั้ง', res.status)
+  }
+  if (res.ok) return { booking: body as Booking, isConflict: false }
+  const detail = (body as { detail?: string | { code?: string; booking?: Booking } } | null)?.detail
+  if (typeof detail === 'object' && detail?.code === 'BOOKING_ALREADY_SAVED' && detail.booking) {
+    return { booking: detail.booking, isConflict: true }
+  }
+  throw new BookingApiError(typeof detail === 'string' ? detail : 'จองคิวไม่สำเร็จ', res.status)
 }
 
 export async function fetchMyBookings(idToken: string): Promise<Booking[]> {
