@@ -68,6 +68,18 @@ describe('LIFF service-request-single validation (R3-M28-twin)', () => {
     submitMock.mockClear();
   });
 
+  it('draws a border around every text field and turns it red on an error', async () => {
+    const { container } = render(<LiffServiceRequestSingle />);
+    const fields = [...container.querySelectorAll('input:not([type="file"]), textarea')];
+    expect(fields).toHaveLength(5);
+    for (const field of fields) expect(field).toHaveClass('border', 'border-gray-200');
+
+    fireEvent.submit(container.querySelector('form')!);
+    const firstname = container.querySelector('input[name="firstname"]')!;
+    await waitFor(() => expect(firstname).toHaveClass('border-red-500'));
+    expect(firstname).not.toHaveClass('border-gray-200');
+  });
+
   it('rejects whitespace-only firstname without opening confirm', async () => {
     const { container } = render(<LiffServiceRequestSingle />);
 
