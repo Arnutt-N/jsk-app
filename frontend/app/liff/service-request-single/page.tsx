@@ -22,6 +22,7 @@ import {
     Loader2
 } from 'lucide-react'
 import { logger } from '@/lib/logger';
+import { cn } from '@/lib/utils'
 import { TopicFields } from '@/components/forms/TopicFields'
 import { PREFIX_OPTIONS } from '@/lib/constants/prefixes'
 import { AGENCIES } from '@/lib/constants/agencies'
@@ -43,6 +44,10 @@ import { PrivacyNotice } from '@/components/liff/PrivacyNotice'
 import { useConsentText } from '@/hooks/useConsentText'
 
 // --- CONSTANTS ---
+const LABEL_CLASS = 'block text-xs font-bold text-gray-600 mb-1.5 uppercase tracking-wide'
+const INPUT_CLASS =
+    'w-full bg-white border border-gray-200 text-gray-900 text-sm rounded-lg focus:ring-primary focus:border-primary block p-2.5 outline-none transition-all'
+const INPUT_ERROR_CLASS = 'border-red-500 ring-1 ring-red-500'
 
 export default function LiffServiceRequestSingle() {
     // --- STATE ---
@@ -364,7 +369,7 @@ export default function LiffServiceRequestSingle() {
                         <CardContent className="p-4 space-y-4 pt-6">
                             <div className="grid grid-cols-3 gap-3">
                                 <div className="col-span-1">
-                                    <label htmlFor="prefix" className="label-text">คำนำหน้า <span className="text-red-500">*</span></label>
+                                    <label htmlFor="prefix" className={LABEL_CLASS}>คำนำหน้า <span className="text-red-500">*</span></label>
                                     <Select
                                         id="prefix"
                                         name="prefix"
@@ -378,14 +383,14 @@ export default function LiffServiceRequestSingle() {
                                     {fieldErrors.prefix && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.prefix}</p>}
                                 </div>
                                 <div className="col-span-2">
-                                    <label htmlFor="firstname" className="label-text">ชื่อ <span className="text-red-500">*</span></label>
+                                    <label htmlFor="firstname" className={LABEL_CLASS}>ชื่อ <span className="text-red-500">*</span></label>
                                     <input
                                         id="firstname"
                                         type="text"
                                         name="firstname"
                                         value={formData.firstname}
                                         onChange={handleChange}
-                                        className={`input-field ${fieldErrors.firstname ? 'border-red-500 ring-1 ring-red-500' : ''}`}
+                                        className={cn(INPUT_CLASS, fieldErrors.firstname && INPUT_ERROR_CLASS)}
                                         placeholder="ระบุชื่อจริง"
                                         required
                                     />
@@ -393,14 +398,14 @@ export default function LiffServiceRequestSingle() {
                                 </div>
                             </div>
                             <div>
-                                <label htmlFor="lastname" className="label-text">นามสกุล <span className="text-red-500">*</span></label>
+                                <label htmlFor="lastname" className={LABEL_CLASS}>นามสกุล <span className="text-red-500">*</span></label>
                                 <input
                                     id="lastname"
                                     type="text"
                                     name="lastname"
                                     value={formData.lastname}
                                     onChange={handleChange}
-                                    className={`input-field ${fieldErrors.lastname ? 'border-red-500 ring-1 ring-red-500' : ''}`}
+                                    className={cn(INPUT_CLASS, fieldErrors.lastname && INPUT_ERROR_CLASS)}
                                     placeholder="ระบุนามสกุล"
                                     required
                                 />
@@ -408,14 +413,14 @@ export default function LiffServiceRequestSingle() {
                             </div>
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label htmlFor="phone" className="label-text">หมายเลขโทรศัพท์ <span className="text-red-500">*</span></label>
+                                    <label htmlFor="phone" className={LABEL_CLASS}>หมายเลขโทรศัพท์ <span className="text-red-500">*</span></label>
                                     <input
                                         id="phone"
                                         type="tel"
                                         name="phone"
                                         value={formData.phone}
                                         onChange={handleChange}
-                                        className={`input-field ${fieldErrors.phone ? 'border-red-500 ring-1 ring-red-500' : ''}`}
+                                        className={cn(INPUT_CLASS, fieldErrors.phone && INPUT_ERROR_CLASS)}
                                         placeholder="08xxxxxxxx"
                                         maxLength={12}
                                         required
@@ -423,14 +428,14 @@ export default function LiffServiceRequestSingle() {
                                     {fieldErrors.phone && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.phone}</p>}
                                 </div>
                                 <div>
-                                    <label htmlFor="email" className="label-text">อีเมล (ถ้ามี)</label>
+                                    <label htmlFor="email" className={LABEL_CLASS}>อีเมล (ถ้ามี)</label>
                                     <input
                                         id="email"
                                         type="email"
                                         name="email"
                                         value={formData.email}
                                         onChange={handleChange}
-                                        className="input-field"
+                                        className={INPUT_CLASS}
                                         placeholder="name@example.com"
                                     />
                                 </div>
@@ -447,7 +452,7 @@ export default function LiffServiceRequestSingle() {
                         </CardHeader>
                         <CardContent className="p-4 space-y-4 pt-6">
                             <div>
-                                <label htmlFor="agency" className="label-text">หน่วยงาน <span className="text-red-500">*</span></label>
+                                <label htmlFor="agency" className={LABEL_CLASS}>หน่วยงาน <span className="text-red-500">*</span></label>
                                 <Select
                                     id="agency"
                                     name="agency"
@@ -461,7 +466,7 @@ export default function LiffServiceRequestSingle() {
                                 {fieldErrors.agency && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.agency}</p>}
                             </div>
                             <div>
-                                <label htmlFor="province" className="label-text">จังหวัด <span className="text-red-500">*</span></label>
+                                <label htmlFor="province" className={LABEL_CLASS}>จังหวัด <span className="text-red-500">*</span></label>
                                 <Select
                                     id="province"
                                     value={selectedProvinceId || ''}
@@ -478,7 +483,7 @@ export default function LiffServiceRequestSingle() {
                             </div>
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label htmlFor="district" className="label-text flex items-center gap-1">
+                                    <label htmlFor="district" className={cn(LABEL_CLASS, 'flex items-center gap-1')}>
                                         อำเภอ/เขต <span className="text-red-500">*</span> {loadingDistricts && <Loader2 className="h-4 w-4 animate-spin text-brand-500" />}
                                     </label>
                                     <Select
@@ -503,7 +508,7 @@ export default function LiffServiceRequestSingle() {
                                     {fieldErrors.district && <p className="text-red-500 text-[10px] mt-1">{fieldErrors.district}</p>}
                                 </div>
                                 <div>
-                                    <label htmlFor="sub_district" className="label-text flex items-center gap-1">
+                                    <label htmlFor="sub_district" className={cn(LABEL_CLASS, 'flex items-center gap-1')}>
                                         ตำบล/แขวง <span className="text-red-500">*</span> {loadingSubDistricts && <Loader2 className="h-4 w-4 animate-spin text-brand-500" />}
                                     </label>
                                     <Select
@@ -545,17 +550,17 @@ export default function LiffServiceRequestSingle() {
                                 value={topicChoice}
                                 onChange={handleTopicChange}
                                 errors={{ category: fieldErrors.topic_category, topic: fieldErrors.topic_subcategory }}
-                                labelClassName="label-text"
+                                labelClassName={LABEL_CLASS}
                             />
                             <div>
-                                <label htmlFor="description" className="label-text">รายละเอียดเพิ่มเติม <span className="text-red-500">*</span></label>
+                                <label htmlFor="description" className={LABEL_CLASS}>รายละเอียดเพิ่มเติม <span className="text-red-500">*</span></label>
                                 <textarea
                                     id="description"
                                     name="description"
                                     value={formData.description}
                                     onChange={handleChange}
                                     rows={4}
-                                    className={`input-field resize-none ${fieldErrors.description ? 'border-red-500 ring-1 ring-red-500' : ''}`}
+                                    className={cn(INPUT_CLASS, 'resize-none', fieldErrors.description && INPUT_ERROR_CLASS)}
                                     placeholder="ระบุรายละเอียดเหตุการณ์ หรือความประสงค์..."
                                     required
                                 />
@@ -665,18 +670,6 @@ export default function LiffServiceRequestSingle() {
                     </Card>
                 </div>
             )}
-
-            <style jsx global>{`
-                .label-text {
-                    @apply block text-xs font-bold text-gray-600 mb-1.5 uppercase tracking-wide;
-                }
-                .input-field {
-                    @apply w-full bg-white border border-gray-200 text-gray-900 text-sm rounded-lg focus:ring-primary focus:border-primary block p-2.5 outline-none transition-all;
-                }
-                .shadow-up {
-                    box-shadow: 0 -4px 6px -1px rgba(0, 0, 0, 0.05);
-                }
-            `}</style>
         </div>
     )
 }
