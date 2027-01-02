@@ -7,9 +7,10 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { SessionTimeoutWarning } from '@/components/admin/SessionTimeoutWarning';
 import { hasOpenDialog } from '@/components/ui/Modal';
 import { cn } from '@/lib/utils';
+import { usePendingAccessRequests } from '@/hooks/usePendingAccessRequests';
 import { canOpenPage } from '@/lib/nav-access';
 import { usePermissions } from '@/lib/permissions';
-import { homePathFor, isOffLimits } from '@/lib/route-permissions';
+import { ADMIN_ROUTES, homePathFor, isOffLimits } from '@/lib/route-permissions';
 import {
   Menu, Search, LogOut, ChevronLeft, ChevronRight, X,
   LayoutDashboard, FileText, Bot, MessageCircle,
@@ -30,6 +31,8 @@ import { CommandPalette } from '@/components/admin/CommandPalette';
 import { HelpSheet } from '@/components/admin/HelpSheet';
 import LogoutConfirmDialog from '@/components/admin/LogoutConfirmDialog';
 
+const ACCESS_REQUESTS_PATH = ADMIN_ROUTES.accessRequests.path;
+
 interface MenuItem {
   name: string;
   href: string;
@@ -39,6 +42,7 @@ interface MenuItem {
   // page guards disagree.
   external?: boolean;
   openInNewTab?: boolean;
+  badge?: number;
 }
 
 function AdminAuthGate({ children }: { children: React.ReactNode }) {
@@ -201,6 +205,14 @@ function AdminShell({ children }: { children: React.ReactNode }) {
     };
   }, [isMobileMenuOpen]);
 
+  const isLiveChat = pathname.includes('/admin/live-chat');
+  const permissions = usePermissions();
+  // Live chat has no side menu to show the number in.
+  const pendingAccessRequests = usePendingAccessRequests(
+    !isLiveChat && canOpenPage(ACCESS_REQUESTS_PATH, user?.role, permissions),
+    pathname,
+  );
+
   const menuGroups: { title: string; items: MenuItem[] }[] = [
     {
       title: 'Service Requests',
@@ -228,7 +240,7 @@ function AdminShell({ children }: { children: React.ReactNode }) {
       title: 'System and Utilities',
       items: [
         { name: 'User Management', href: '/admin/users', icon: UserCog },
-        { name: 'Access Requests', href: '/admin/access-requests', icon: UserPlus },
+        { name: 'Access Requests', href: ACCESS_REQUESTS_PATH, icon: UserPlus, badge: pendingAccessRequests },
         { name: 'File Management', href: '/admin/files', icon: FolderOpen },
         { name: 'Image Resize', href: '/admin/image-resize', icon: Scaling },
         { name: 'Reports', href: '/admin/reports', icon: BarChart3 },
@@ -243,8 +255,6 @@ function AdminShell({ children }: { children: React.ReactNode }) {
   // F-033: the role list and the capability key both come from the shared
   // manifest, so the sidebar, `PageAccessGuard`, and `AdminAuthGate`
   // cannot drift apart. Only icon/label/group (presentation) live here.
-  const permissions = usePermissions();
-
   const visibleMenuGroups = menuGroups
     .map((group) => ({
       ...group,
@@ -258,7 +268,6 @@ function AdminShell({ children }: { children: React.ReactNode }) {
   // so the close button sits beside the logo instead of overlapping the
   // narrow w-20 logo tile. Desktop margins still follow isSidebarCollapsed.
   const effectiveCollapsed = isMobileMenuOpen ? false : isSidebarCollapsed;
-  const isLiveChat = pathname.includes('/admin/live-chat');
 
   if (isLiveChat) {
     return <>{children}<SessionTimeoutWarning /></>;
@@ -349,6 +358,7 @@ function AdminShell({ children }: { children: React.ReactNode }) {
                             href={item.href}
                             isActive={isActive}
                             isCollapsed={effectiveCollapsed}
+                            badge={item.badge}
                             target={item.openInNewTab ? '_blank' : undefined}
                           />
                         </li>

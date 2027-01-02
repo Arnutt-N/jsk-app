@@ -37,6 +37,7 @@ from app.models.user import User, UserRole
 from app.schemas.access_request import AccessRequestCreate
 from app.schemas.auth import (
     AuthUserResponse,
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LoginResponse,
@@ -135,7 +136,8 @@ async def _load_admin_user(
         User.role.in_(_ADMIN_AUTH_ROLES),
     )
     if for_update:
-        stmt = stmt.with_for_update(key_share=True)
+        # populate_existing: the caller may hold this row from before the lock.
+        stmt = stmt.with_for_update(key_share=True).execution_options(populate_existing=True)
     result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
@@ -475,6 +477,65 @@ async def reset_password(
     )
     await db.commit()
     return {"detail": "ตั้งรหัสผ่านใหม่แล้ว เข้าสู่ระบบได้เลย"}
+
+
+@router.post("/change-password")
+async def change_password(
+    payload: ChangePasswordRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Let signed-in staff replace their own password. Every session ends, this
+    one too, so whoever knew the old password is out."""
+    if await _auth_rate_limit_exceeded(f"change-password:{current_user.id}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="ลองหลายครั้งเกินไป กรุณาลองใหม่ภายหลัง",
+        )
+    user = await _load_admin_user(db, current_user.id, for_update=True)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions",
+        )
+
+    # 400 and not 401: the browser answers a 401 by ending the session.
+    if not user.hashed_password or not await verify_password_async(
+        payload.current_password, user.hashed_password
+    ):
+        await create_audit_log(
+            db,
+            admin_id=user.id,
+            action="password_change_failed",
+            resource_type="auth",
+            resource_id=str(user.id),
+            details={},
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="รหัสผ่านปัจจุบันไม่ถูกต้อง",
+        )
+    if payload.new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสเดิม",
+        )
+
+    user.hashed_password = await get_password_hash_async(payload.new_password)
+    await invalidate_credentials(db, user.id)
+    await create_audit_log(
+        db,
+        admin_id=user.id,
+        action="password_changed",
+        resource_type="auth",
+        resource_id=str(user.id),
+        details={},
+    )
+    await db.commit()
+    clear_auth_cookies(response)
+    return {"detail": "เปลี่ยนรหัสผ่านแล้ว กรุณาเข้าสู่ระบบด้วยรหัสใหม่"}
 
 
 class StaffRecoveryIssueRequest(BaseModel):

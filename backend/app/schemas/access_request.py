@@ -14,13 +14,16 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 class AccessRequestCreate(BaseModel):
     display_name: str = Field(..., min_length=1, max_length=100)
     username: str = Field(..., min_length=3, max_length=50)
-    email: Optional[str] = Field(None, max_length=255)
+    # Without an address the new account could never use "forgot password".
+    email: str = Field(..., max_length=255)
 
     @field_validator("email")
     @classmethod
-    def _check_email_format(cls, v: Optional[str]) -> Optional[str]:
+    def _check_email_format(cls, v: str) -> str:
         normalized = normalize_email(v)
-        if normalized is not None and not _EMAIL_RE.match(normalized):
+        if normalized is None:
+            raise ValueError("กรุณากรอกอีเมล")
+        if not _EMAIL_RE.match(normalized):
             raise ValueError("รูปแบบอีเมลไม่ถูกต้อง")
         return normalized
     phone_number: Optional[str] = Field(None, max_length=30)
@@ -65,6 +68,10 @@ class AccessRequestOut(BaseModel):
     status: AccessRequestStatus
     review_note: Optional[str] = None
     created_at: Optional[str] = None
+
+
+class PendingAccessRequestCount(BaseModel):
+    count: int
 
 
 class AccessRequestApprove(BaseModel):

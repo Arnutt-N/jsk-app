@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import {
+  KeyRound,
   LogOut,
   User as UserIcon,
   Settings as SettingsIcon,
@@ -33,6 +34,7 @@ const MENU_LINKS: readonly ProfileMenuLink[] = [
   { href: '/admin', label: 'แอดมิน', icon: LayoutDashboard },
   { href: '/admin/live-chat', label: 'ไลฟ์แชท', icon: MessageCircle },
   { href: '/admin/users', label: 'โปรไฟล์', icon: UserIcon },
+  { href: '/admin/change-password', label: 'เปลี่ยนรหัสผ่าน', icon: KeyRound },
   { href: '/admin/settings', label: 'ตั้งค่า', icon: SettingsIcon },
 ];
 

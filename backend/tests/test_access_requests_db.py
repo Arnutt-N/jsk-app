@@ -93,10 +93,12 @@ async def test_approve_creates_user_and_second_approve_conflicts():
     try:
         client = TestClient(app, raise_server_exceptions=False)
         try:
+            waiting_before = client.get("/api/v1/admin/access-requests/pending-count")
             first = client.post(
                 f"/api/v1/admin/access-requests/{request_id}/approve",
                 json={"password": "secret1234"},
             )
+            waiting_after = client.get("/api/v1/admin/access-requests/pending-count")
             second = client.post(
                 f"/api/v1/admin/access-requests/{request_id}/approve",
                 json={"password": "secret1234"},
@@ -109,6 +111,7 @@ async def test_approve_creates_user_and_second_approve_conflicts():
     try:
         assert first.status_code == 200, first.text
         assert first.json()["status"] == "APPROVED"
+        assert waiting_before.json()["count"] - waiting_after.json()["count"] == 1
         assert second.status_code == 409
 
         async with Session() as session:

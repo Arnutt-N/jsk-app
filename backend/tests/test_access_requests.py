@@ -135,10 +135,26 @@ def test_request_access_rejects_admin_role(client):
             json={
                 "display_name": "ใครก็ได้",
                 "username": "someone01",
+                "email": "someone01@example.com",
                 "requested_role": "ADMIN",
             },
         )
     assert res.status_code == 400
+
+
+@pytest.mark.parametrize("email", [{}, {"email": None}, {"email": "  "}], ids=["missing", "null", "blank"])
+def test_request_access_needs_an_email(client, email):
+    db = _FakeDB()
+    _override_db(db)
+    with patch.object(
+        auth_endpoints.redis_client, "fixed_window_allow", return_value=True
+    ):
+        res = client.post(
+            "/api/v1/auth/request-access",
+            json={"display_name": "ใครก็ได้", "username": "someone03", **email},
+        )
+    assert res.status_code == 422
+    assert db.added == []
 
 
 def test_request_access_rate_limited(client):
@@ -152,6 +168,7 @@ def test_request_access_rate_limited(client):
             json={
                 "display_name": "ใครก็ได้",
                 "username": "someone02",
+                "email": "someone02@example.com",
                 "requested_role": "AGENT",
             },
         )
