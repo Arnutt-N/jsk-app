@@ -1,5 +1,6 @@
 import logging
 import secrets
+from collections.abc import Callable
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, status
@@ -13,11 +14,13 @@ from app.core.permissions import (
     KEY_ACCESS_MANAGER_ENDPOINTS,
     KEY_ACCESS_STAFF_ENDPOINTS,
     can,
+    can_work_on_requests,
     refresh_policy_if_stale,
 )
-from app.core.security import verify_token
+from app.core.security import SESSION_FAMILY_CLAIM, verify_token
 from app.db.session import get_db
 from app.models.user import UserRole
+from app.services.auth_session_service import signed_in_user
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +128,7 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"}
         )
 
-    result = await db.execute(select(User).where(User.id == uid))
+    result = await db.execute(signed_in_user(uid, payload.get(SESSION_FAMILY_CLAIM)))
     user = result.scalar_one_or_none()
 
     if user is None:
@@ -194,25 +197,15 @@ async def get_current_admin(
     return current_user
 
 
-async def get_current_manager(
-    current_user = Depends(get_current_user)
-):
-    """
-    Verify current user has access to manager-level endpoints
-    (request workflow: stats, detail, assign, comments).
+async def get_current_request_worker(current_user=Depends(get_current_user)):
+    """Managers, and agents for the requests assigned to them.
 
-    Gate is now DB-configurable via the `access_manager_endpoints`
-    permission key (P1.2a). DEFAULT_POLICY = {SUPER_ADMIN, ADMIN,
-    DIRECTOR, HEAD} mirrors the pre-P1.2a hardcoded set. SUPER_ADMIN
-    is NOT locked into this key (unlike access_admin_endpoints) —
-    removing SUPER_ADMIN here just loses access to request workflow,
-    recoverable via the matrix endpoint (still reachable through
-    access_admin_endpoints).
+    This admits the role only. A handler behind this gate must also check the
+    row, because an agent may not touch a request assigned to somebody else.
     """
-
     await refresh_policy_if_stale()
 
-    if not can(current_user.role, KEY_ACCESS_MANAGER_ENDPOINTS):
+    if not can_work_on_requests(current_user.role):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Insufficient permissions"
@@ -256,18 +249,18 @@ async def get_current_staff(
     return current_user
 
 
-def _gate_or_viewer(key: str):
-    """Shared VIEWER-or-key gate; use ONLY on explicit allow-listed GET routes.
+def _gate_or_viewer(allows: Callable[[UserRole], bool]):
+    """Shared VIEWER-or-rule gate; use ONLY on explicit allow-listed GET routes.
 
     VIEWER is admitted without a permission check; every other role must
-    hold `key`. Write endpoints keep their plain gates, so opting a GET in
+    pass `allows`. Write endpoints keep their plain gates, so opting a GET in
     here never opens a write.
     """
     async def gate(current_user=Depends(get_current_user)):
         await refresh_policy_if_stale()
         if current_user.role == UserRole.VIEWER:
             return current_user
-        if not can(current_user.role, key):
+        if not allows(current_user.role):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Insufficient permissions"
@@ -275,9 +268,10 @@ def _gate_or_viewer(key: str):
         return current_user
     return gate
 
-get_current_admin_or_viewer = _gate_or_viewer(KEY_ACCESS_ADMIN_ENDPOINTS)
-get_current_manager_or_viewer = _gate_or_viewer(KEY_ACCESS_MANAGER_ENDPOINTS)
-get_current_staff_or_viewer = _gate_or_viewer(KEY_ACCESS_STAFF_ENDPOINTS)
+get_current_admin_or_viewer = _gate_or_viewer(lambda role: can(role, KEY_ACCESS_ADMIN_ENDPOINTS))
+get_current_manager_or_viewer = _gate_or_viewer(lambda role: can(role, KEY_ACCESS_MANAGER_ENDPOINTS))
+get_current_staff_or_viewer = _gate_or_viewer(lambda role: can(role, KEY_ACCESS_STAFF_ENDPOINTS))
+get_current_request_worker_or_viewer = _gate_or_viewer(can_work_on_requests)
 
 
 def require_permission(key: str):

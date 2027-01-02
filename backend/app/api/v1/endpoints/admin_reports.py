@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_permission
+from app.core.audit import create_audit_log
 from app.core.permissions import KEY_EXPORT_CHAT, KEY_VIEW_REPORTS
 from app.core.pii_masking import mask_line_id  # D4 — central helper, never re-implement
 from app.models.friend_event import FriendEvent
@@ -159,6 +160,16 @@ async def report_followers(
 # Export endpoints (presentation layer — CSV/PDF stay here)
 # ---------------------------------------------------------------------------
 
+async def _audit_report_export(
+    db: AsyncSession, admin: User, report: str, file_format: str, start: datetime, end: datetime
+) -> None:
+    await create_audit_log(
+        db, admin.id, "export_report", "report", report,
+        details={"format": file_format, "start": start.isoformat(), "end": end.isoformat()},
+    )
+    await db.commit()
+
+
 @router.get("/export")
 async def export_report(
     type: str = Query(..., pattern="^(service-requests|messages|operators|followers)$"),
@@ -227,6 +238,7 @@ async def export_report(
         for r in rows:
             writer.writerow([r.id, _csv_line_id(line_ids.get(r.user_id, ""), current_admin.role.value), r.event_type, str(r.created_at)])
 
+    await _audit_report_export(db, current_admin, type, "csv", start, end)
     buf.seek(0)
     inclusive_end = end - timedelta(microseconds=1)
     filename = f"report-{type}-{start.strftime('%Y%m%d')}-{inclusive_end.strftime('%Y%m%d')}.csv"
@@ -283,6 +295,7 @@ async def export_report_pdf(
     service = PDFReportService()
     # ReportLab build is CPU-bound sync — offload to a thread.
     pdf_buffer = await asyncio.to_thread(service.generate, report_type, data, period)
+    await _audit_report_export(db, current_admin, report_type, "pdf", start, end)
     filename = f"report_{report_type}_{datetime.now(timezone.utc).strftime('%Y%m%d')}.pdf"
     return StreamingResponse(
         pdf_buffer, media_type="application/pdf",

@@ -346,6 +346,23 @@ class TestTransferSession:
             invalidate_cache()
 
     @pytest.mark.asyncio
+    async def test_transfer_session_rejects_a_disabled_account(self, live_chat_service):
+        """Nobody would answer the citizen: a disabled account cannot sign in."""
+        from app.core.permissions import invalidate_cache
+        from app.services.live_chat_service import TRANSFER_ERR_INVALID_TARGET
+
+        invalidate_cache()  # ensure DEFAULT_POLICY applies
+        session = MagicMock(id=99, status=SessionStatus.ACTIVE, operator_id=1)
+        db = AsyncMock()
+        db.get.return_value = MagicMock(role=UserRole.AGENT, is_active=False)
+
+        with patch.object(live_chat_service, 'get_active_session', new=AsyncMock(return_value=session)):
+            with pytest.raises(ValueError, match=TRANSFER_ERR_INVALID_TARGET):
+                await live_chat_service.transfer_session(
+                    "Utest", from_operator_id=1, to_operator_id=7, reason="handoff", db=db,
+                )
+
+    @pytest.mark.asyncio
     async def test_transfer_session_accepts_director_target_when_db_grants(self, live_chat_service):
         """After a DB grant, DIRECTOR target passes the transfer gate."""
         from app.core import permissions as perms_module

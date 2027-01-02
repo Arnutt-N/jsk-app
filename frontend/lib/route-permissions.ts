@@ -12,7 +12,7 @@
  *   - `/admin/taxonomy` admitted AGENT at the page guard while its backend gate
  *     (KEY_MANAGE_TAXONOMY) grants SUPER_ADMIN/ADMIN only, so every call 403'd.
  *
- * The sidebar, `PageAccessGuard`, and the viewer allow-list all read this file
+ * The sidebar, `PageAccessGuard`, and `AdminAuthGate` all read this file
  * now. `capability` names a backend permission key from
  * `backend/app/core/permissions.py`; when present the served matrix must also
  * grant it (F-031), and the role list stays as the pre-load fallback.
@@ -58,6 +58,9 @@ export interface AdminRouteMeta {
 // The workflow surfaces DIRECTOR/HEAD share with agents of the request pipeline.
 const WORKFLOW_ROLES = ['SUPER_ADMIN', 'ADMIN', 'DIRECTOR', 'HEAD'] as const
 const WORKFLOW_AND_VIEWER = [...WORKFLOW_ROLES, 'VIEWER'] as const
+// An agent opens the request pages too; the backend serves them only the
+// requests assigned to them (owner decision 2027-01-02).
+const REQUEST_ROLES = [...WORKFLOW_ROLES, 'AGENT', 'VIEWER'] as const
 const ADMIN_ONLY = ['SUPER_ADMIN', 'ADMIN'] as const
 const ADMIN_AND_VIEWER = ['SUPER_ADMIN', 'ADMIN', 'VIEWER'] as const
 
@@ -73,7 +76,7 @@ export const ADMIN_ROUTES = {
   },
   requests: {
     path: '/admin/requests',
-    allowedRoles: WORKFLOW_AND_VIEWER,
+    allowedRoles: REQUEST_ROLES,
   },
   requestsKanban: {
     path: '/admin/requests/kanban',
@@ -82,13 +85,14 @@ export const ADMIN_ROUTES = {
   },
   requestsDetail: {
     path: '/admin/requests/:id',
-    allowedRoles: WORKFLOW_AND_VIEWER,
+    allowedRoles: REQUEST_ROLES,
     nav: false,
   },
   requestsCreate: {
-    // A form whose submit would 403 for VIEWER — never reachable by URL.
+    // POST /admin/requests takes this key, so nobody else gets the form.
     path: '/admin/requests/create',
-    allowedRoles: WORKFLOW_ROLES,
+    allowedRoles: ADMIN_ONLY,
+    capability: 'access_admin_endpoints',
     nav: false,
   },
   bookings: {
@@ -250,9 +254,20 @@ export function routeFor(pathname: string): AdminRouteMeta | undefined {
  */
 export function canAccessRoute(pathname: string, role: string | null | undefined): boolean {
   if (!role || role === 'USER') return false
-  const route = routeFor(pathname)
-  if (!route) return role === 'SUPER_ADMIN' || role === 'ADMIN'
-  return (route.allowedRoles as readonly string[]).includes(role)
+  return (requiredRolesFor(pathname) as readonly string[]).includes(role)
+}
+
+/** Where a role lands after sign-in, and where a page it may not open sends it. */
+export function homePathFor(role: string | null | undefined): string {
+  return role === 'AGENT' ? ADMIN_ROUTES.liveChat.path : ADMIN_ROUTES.dashboard.path
+}
+
+/**
+ * Whether the admin shell turns `role` away from `pathname`. Agents and viewers
+ * stay on the pages that list them: a right granted in Settings opens no more.
+ */
+export function isOffLimits(pathname: string, role: string | null | undefined): boolean {
+  return (role === 'AGENT' || role === 'VIEWER') && !canAccessRoute(pathname, role)
 }
 
 /** The role list that gates `pathname` (unlisted routes: SUPER_ADMIN/ADMIN). */

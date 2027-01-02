@@ -481,6 +481,81 @@ async def test_case7_logout_clears_cookies_revokes_family_idempotent(test_client
         await _delete_user_and_sessions(user_id)
 
 
+@pytest.mark.asyncio
+async def test_case7b_a_copied_access_cookie_stops_at_logout(test_client):
+    """The access token used to stay good until its own expiry (30 minutes)."""
+    username = f"cookie-t7b-{uuid.uuid4().hex[:10]}"
+    user_id = await _create_admin_user(username)
+    try:
+        copied = dict(_login(test_client, username).cookies)
+        other_browser = dict(_login(test_client, username).cookies)
+
+        def me(cookies: dict) -> int:
+            _clear(test_client)
+            return test_client.get("/api/v1/auth/me", cookies=cookies).status_code
+
+        assert (me(copied), me(other_browser)) == (200, 200)
+
+        _clear(test_client)
+        assert test_client.post("/api/v1/auth/logout", cookies=copied).status_code == 204
+
+        # Only the session that signed out ends; the same person elsewhere stays in.
+        assert (me(copied), me(other_browser)) == (401, 200)
+
+        # Nor can the copied token be traded for a new session.
+        _clear(test_client)
+        traded = test_client.post(
+            "/api/v1/auth/migrate-session",
+            headers={"Authorization": f"Bearer {copied[ACCESS_COOKIE]}"},
+        )
+        assert traded.status_code == 401
+    finally:
+        await _delete_user_and_sessions(user_id)
+
+
+@pytest.mark.asyncio
+async def test_case7c_refreshing_keeps_requests_already_on_their_way(test_client):
+    """A page sends calls with the old access cookie while another call refreshes."""
+    username = f"cookie-t7c-{uuid.uuid4().hex[:10]}"
+    user_id = await _create_admin_user(username)
+    try:
+        before = dict(_login(test_client, username).cookies)
+        _clear(test_client)
+        refreshed = test_client.post("/api/v1/auth/refresh", cookies=before)
+        assert refreshed.status_code == 200
+
+        for cookies in (before, dict(refreshed.cookies)):
+            _clear(test_client)
+            assert test_client.get("/api/v1/auth/me", cookies=cookies).status_code == 200
+    finally:
+        await _delete_user_and_sessions(user_id)
+
+
+@pytest.mark.asyncio
+async def test_case7d_a_copied_access_token_cannot_open_a_socket_after_logout(test_client):
+    from app.services.ws_session.auth import authenticate_ws_user
+
+    username = f"cookie-t7d-{uuid.uuid4().hex[:10]}"
+    user_id = await _create_admin_user(username)
+    frames: list[dict] = []
+
+    class Socket:
+        client_state = application_state = None
+
+        async def send_json(self, data: dict) -> None:
+            frames.append(data)
+
+    try:
+        cookies = dict(_login(test_client, username).cookies)
+        assert await authenticate_ws_user(Socket(), cookies[ACCESS_COOKIE]) == str(user_id)
+
+        _clear(test_client)
+        test_client.post("/api/v1/auth/logout", cookies=cookies)
+        assert await authenticate_ws_user(Socket(), cookies[ACCESS_COOKIE]) is None
+    finally:
+        await _delete_user_and_sessions(user_id)
+
+
 # --- FR8 test 8: migrate-session ----------------------------------------------
 
 

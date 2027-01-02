@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_admin, get_current_admin_or_viewer, get_db
+from app.api.deps import get_current_admin, get_current_staff_or_viewer, get_db
 from app.models.user import User
 from app.services.canned_response_service import canned_response_service, normalize_text
 
@@ -33,7 +33,8 @@ async def list_canned_responses(
     category: str | None = Query(None, description="Filter by category"),
     include_inactive: bool = Query(False, description="Admin toggle view also needs disabled rows"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_admin_or_viewer)
+    # The chat box offers these to every operator; only admins write them.
+    current_user: User = Depends(get_current_staff_or_viewer)
 ):
     """List canned responses (active only by default; admin passes include_inactive)."""
     items = await canned_response_service.get_all(db, category=category, active_only=not include_inactive)

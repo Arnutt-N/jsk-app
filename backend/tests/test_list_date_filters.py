@@ -77,9 +77,9 @@ def _patch_admin_overrides(fake_db: _FakeDB):
 
     app.dependency_overrides[session_get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_admin] = _override_get_current_admin
-    app.dependency_overrides[deps.get_current_manager] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_admin_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_manager_or_viewer] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_staff_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_user] = _override_get_current_admin

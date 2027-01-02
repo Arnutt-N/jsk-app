@@ -55,12 +55,13 @@ import {
     getStatusLabelForRequest,
     STATUS_CHIP_COLORS,
     PRIORITY_CHIP_COLORS,
+    canSetStatus,
 } from '@/lib/constants/request-status';
 import { CATEGORIES, DRUG_REPORTING_SUBCATEGORIES, isValidCategory, isValidDrugReportingSubcategory } from '@/lib/constants/categories';
 import { AGENCIES } from '@/lib/constants/agencies';
 import { ThaiAddressCascade } from '@/components/forms/ThaiAddressCascade';
 import { FormSelect } from '@/components/forms/FormSelect';
-import { usePermissions } from '@/lib/permissions';
+import { capabilityOf, usePermissions } from '@/lib/permissions';
 import { useAuth } from '@/contexts/AuthContext';
 import { ViewerHide, useIsViewer } from '@/components/admin/ViewerHide';
 import { useGuardedUpdate } from '@/hooks/useGuardedUpdate';
@@ -292,7 +293,7 @@ export default function RequestDetailPage() {
     const auditStaleRef = useRef(true);
     const auditInFlightRef = useRef(false);
     const [loading, setLoading] = useState(true);
-    const [detailLoadState, setDetailLoadState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading');
+    const [detailLoadState, setDetailLoadState] = useState<'loading' | 'ready' | 'missing' | 'forbidden' | 'error'>('loading');
     const [assignModalOpen, setAssignModalOpen] = useState(false);
     const [unassignDialogOpen, setUnassignDialogOpen] = useState(false);
     const [escalationDialogOpen, setEscalationDialogOpen] = useState(false);
@@ -336,6 +337,7 @@ export default function RequestDetailPage() {
     // - isAssignee: this user is the one the request is assigned to
     // - canApprove / canAssign: this user is a supervisor who can approve/reject/reassign
     const permissions = usePermissions();
+    const canViewAuditLog = capabilityOf(permissions, 'view_audit_log');
     const { user } = useAuth();
     const userId = user?.id ? Number(user.id) : null;
 
@@ -347,10 +349,11 @@ export default function RequestDetailPage() {
         if (showLoadError) setDetailLoadState('loading');
         try {
             const res = await fetch(`${API_BASE}/admin/requests/${params.id}`);
-            if (res.status === 404) {
+            // 403: an agent opened a request that is not (or no longer) theirs.
+            if (res.status === 404 || res.status === 403) {
                 if (showLoadError) {
                     setRequest(null);
-                    setDetailLoadState('missing');
+                    setDetailLoadState(res.status === 404 ? 'missing' : 'forbidden');
                 }
                 return;
             }
@@ -428,10 +431,10 @@ export default function RequestDetailPage() {
     }, [fetchComments, fetchDetail, params.id]);
 
     useEffect(() => {
-        if (activeTab !== 'comments') return;
+        if (activeTab !== 'comments' || !canViewAuditLog) return;
         if (!auditStaleRef.current) return;
         void loadAuditLogs();
-    }, [activeTab, loadAuditLogs]);
+    }, [activeTab, canViewAuditLog, loadAuditLogs]);
 
     // --- Handlers ---
     // Stable reference so the calendar's dayCells useMemo doesn't invalidate every render.
@@ -768,11 +771,17 @@ export default function RequestDetailPage() {
 
     if (loading || detailLoadState === 'loading') return <LoadingSpinner label="กำลังโหลด..." />;
 
-    if (detailLoadState === 'missing') return (
+    if (detailLoadState === 'missing' || detailLoadState === 'forbidden') return (
         <div className="p-8 md:p-16 text-center flex flex-col items-center gap-4 text-text-tertiary">
             <FileText className="w-16 h-16 opacity-20" aria-hidden="true" />
-            <p className="text-lg font-bold text-text-secondary">ไม่พบข้อมูลคำร้อง</p>
-            <p className="text-sm">คำร้องนี้อาจถูกลบหรือไม่มีอยู่ในระบบ</p>
+            <p className="text-lg font-bold text-text-secondary">
+                {detailLoadState === 'missing' ? 'ไม่พบข้อมูลคำร้อง' : 'คุณเปิดคำร้องนี้ไม่ได้'}
+            </p>
+            <p className="text-sm">
+                {detailLoadState === 'missing'
+                    ? 'คำร้องนี้อาจถูกลบหรือไม่มีอยู่ในระบบ'
+                    : 'คำร้องนี้ไม่ได้มอบหมายให้คุณ หากต้องรับผิดชอบเรื่องนี้ กรุณาแจ้งหัวหน้างาน'}
+            </p>
             <Link href="/admin/requests">
                 <Button variant="outline" size="sm" leftIcon={<ChevronLeft size={16} />}>
                     กลับไปหน้ารายการ
@@ -1487,11 +1496,16 @@ export default function RequestDetailPage() {
                                             const colors = STATUS_CHIP_COLORS[s];
                                             const label = getStatusLabel(s);
                                             const active = manageFormData.status === s;
+                                            const isAllowed = canSetStatus(request.status, s, {
+                                                canAssign: canApprove,
+                                                canRevertApproval,
+                                            });
                                             return (
                                                 <button
                                                     key={s}
+                                                    disabled={!isAllowed}
                                                     onClick={() => setManageFormData(prev => ({ ...prev, status: s }))}
-                                                    className={`inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-bold rounded-lg transition-all cursor-pointer border ${active
+                                                    className={`inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-bold rounded-lg transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 border ${active
                                                         ? `${colors.bg} ${colors.text} ${colors.border}`
                                                         : 'bg-surface text-text-tertiary border-border-default hover:border-text-tertiary hover:bg-bg'
                                                         }`}
@@ -1533,13 +1547,14 @@ export default function RequestDetailPage() {
                                     <div className="flex gap-2">
                                         <button
                                             type="button"
+                                            disabled={!canApprove}
                                             onClick={() => setAssignModalOpen(true)}
-                                            className={`flex-1 px-4 py-2.5 bg-bg border border-border-default rounded-lg text-sm cursor-pointer hover:bg-bg transition-colors flex justify-between items-center text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                                            className={`flex-1 px-4 py-2.5 bg-bg border border-border-default rounded-lg text-sm cursor-pointer disabled:cursor-default hover:bg-bg transition-colors flex justify-between items-center text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                                                 request.assignee_name ? 'font-bold text-text-primary' : 'font-medium text-text-tertiary'
                                             }`}
                                         >
                                             <span>{request.assignee_name || "ยังไม่ได้มอบหมาย"}</span>
-                                            <Settings2 size={16} className="text-text-tertiary" aria-hidden="true" />
+                                            {canApprove && <Settings2 size={16} className="text-text-tertiary" aria-hidden="true" />}
                                         </button>
                                         {canApprove && request.assigned_agent_id && (
                                             <Button

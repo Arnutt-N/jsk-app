@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Textarea } from '@/components/ui/Textarea';
 import PageHeader from '@/app/admin/components/PageHeader';
+import PageAccessGuard from '@/components/admin/PageAccessGuard';
 import { TopicFields } from '@/components/forms/TopicFields';
 import { useTaxonomy } from '@/hooks/useTaxonomy';
 import { AGENCIES } from '@/lib/constants/agencies';
@@ -103,6 +104,14 @@ const STEP_FIELDS: Record<number, (keyof RequestFormValues)[]> = {
 };
 
 export default function CreateRequestPage() {
+    return (
+        <PageAccessGuard>
+            <CreateRequestForm />
+        </PageAccessGuard>
+    );
+}
+
+function CreateRequestForm() {
     const router = useRouter();
 
     const [step, setStep] = useState(0);

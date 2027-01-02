@@ -84,6 +84,17 @@ function isTransientLoginStatus(status: number): boolean {
   return [500, 502, 503, 504].includes(status);
 }
 
+/**
+ * Lets one tab refresh at a time. The refresh cookie works once: when two tabs
+ * send the same one, the server takes it for a stolen copy and ends the session
+ * in every tab. A tab that waits here sends the cookie the first tab received.
+ */
+async function inRefreshTurn<T>(run: () => Promise<T>): Promise<T> {
+  // Missing on plain-http origins, where there is nothing to wait on.
+  if (!navigator.locks) return run();
+  return await navigator.locks.request('jsk:auth-refresh', run);
+}
+
 async function waitBeforeRetry(attempt: number): Promise<void> {
   await new Promise((resolve) => window.setTimeout(resolve, 800 + attempt * 500));
 }
@@ -351,10 +362,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     try {
-      const response = await fetch('/api/v1/auth/refresh', {
+      const response = await inRefreshTurn(() => fetch('/api/v1/auth/refresh', {
         method: 'POST',
         credentials: 'include',
-      });
+      }));
 
       if (!response.ok) {
         return null;

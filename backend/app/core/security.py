@@ -33,6 +33,9 @@ def assert_bcrypt_compatible(password: str) -> str:
 # `auth_sessions.expires_at` without duplicating the literal.
 REFRESH_TOKEN_EXPIRE_DAYS = 7
 
+# Access-token claim that names the session family the token belongs to.
+SESSION_FAMILY_CLAIM = "sid"
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a plain password against a hashed password."""

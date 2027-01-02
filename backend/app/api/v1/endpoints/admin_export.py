@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
 from app.api.deps import require_permission
+from app.core.audit import create_audit_log
 from app.core.permissions import KEY_EXPORT_CHAT
 from app.core.pii_masking import mask_line_id
 from app.models.message import Message
@@ -132,6 +133,18 @@ async def _iter_csv_rows(line_user_id: str, db: AsyncSession, role: UserRole | s
         last_id = rows[-1].id
 
 
+async def _audit_conversation_export(
+    db: AsyncSession, admin: User, user: User, file_format: str
+) -> None:
+    """Record who took the conversation out. Commits, so the row is kept before
+    the file starts to stream. Holds the internal user id, never the LINE id."""
+    await create_audit_log(
+        db, admin.id, "export_conversation", "conversation", str(user.id),
+        details={"format": file_format},
+    )
+    await db.commit()
+
+
 @router.get("/conversations/{line_user_id}/csv")
 async def export_conversation_csv(
     line_user_id: str,
@@ -145,6 +158,7 @@ async def export_conversation_csv(
 
     display_name = _display_name(user, line_user_id, current_user.role)
     filename = _build_export_filename(display_name, [first, last], "csv")
+    await _audit_conversation_export(db, current_user, user, "csv")
 
     return StreamingResponse(
         _iter_csv_rows(line_user_id, db, current_user.role),
@@ -186,6 +200,7 @@ async def export_conversation_pdf(
         _build_conversation_pdf, line_user_id, display_name, messages,
         role=current_user.role,
     )
+    await _audit_conversation_export(db, current_user, user, "pdf")
     return Response(
         content=data,
         media_type="application/pdf",

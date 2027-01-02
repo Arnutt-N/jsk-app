@@ -5,7 +5,7 @@ import asyncio
 import os
 import socket
 from pathlib import Path
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, AsyncMock, patch
 from urllib.parse import urlparse
 
 import pytest
@@ -208,6 +208,30 @@ def _reset_booking_config_cache():
     yield
     booking_settings._invalidate_booking_config_cache()
     taxonomy_service.invalidate()
+
+
+@pytest.fixture(scope="module")
+def staff(test_client):
+    """One signed-in account per staff role (`tests.staff_accounts.Staff`)."""
+    from tests.staff_accounts import staff_accounts
+
+    yield from staff_accounts(test_client)
+
+
+@pytest.fixture
+def signed_in_socket():
+    """Sign every chat socket in as admin 1, which keeps its access."""
+    with (
+        patch(
+            "app.services.ws_session.auth.authenticate_ws_user",
+            new=AsyncMock(return_value="1"),
+        ),
+        patch(
+            "app.services.ws_session.auth._load_and_authorize_ws_user",
+            new=AsyncMock(return_value=object()),
+        ),
+    ):
+        yield
 
 
 def drain_auth_responses(websocket):

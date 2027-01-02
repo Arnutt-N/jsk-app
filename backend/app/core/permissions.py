@@ -428,6 +428,14 @@ async def _load_on_own_session() -> None:
         await load_policy(session)
 
 
+def is_policy_unreadable() -> bool:
+    """Whether the last read failed, so that every role is denied for now.
+
+    A policy that was read always lets SUPER_ADMIN into the admin endpoints.
+    """
+    return _policy_cache is not None and not any(_policy_cache.values())
+
+
 def _allowed_for(key: str) -> frozenset[UserRole]:
     """Resolve the allowed-roles set for a permission key.
 
@@ -462,6 +470,26 @@ def can_assign(role: UserRole | str | None) -> bool:
 def can_self_assign(role: UserRole | str | None) -> bool:
     """Whether `role` can claim/self-assign a PENDING request."""
     return _check(role, KEY_SELF_ASSIGN)
+
+
+def can_work_on_requests(role: UserRole | str | None) -> bool:
+    """Whether `role` can be responsible for a request and work on it.
+
+    Managers work on every request. An AGENT works only on requests assigned to
+    them (owner decision 2027-01-02); see `works_only_on_own_requests`.
+    """
+    if can(role, KEY_ACCESS_MANAGER_ENDPOINTS):
+        return True
+    return role == UserRole.AGENT and can(role, KEY_ACCESS_STAFF_ENDPOINTS)
+
+
+def works_only_on_own_requests(role: UserRole | str | None) -> bool:
+    """Whether `role` reaches a request only when it is assigned to them.
+
+    Names the role instead of asking `can_work_on_requests`: that answers False
+    for everybody while the policy cannot be read, which would lift the limit.
+    """
+    return role == UserRole.AGENT and not can(role, KEY_ACCESS_MANAGER_ENDPOINTS)
 
 
 def can_edit_permission_settings(role: UserRole | str | None) -> bool:

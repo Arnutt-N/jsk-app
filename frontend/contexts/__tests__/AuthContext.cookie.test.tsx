@@ -305,6 +305,52 @@ describe('AuthContext — cookie mode', () => {
   });
 });
 
+describe('refresh when several tabs are open', () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    stubBroadcastChannel();
+    resetAuthStore();
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    vi.unstubAllGlobals();
+  });
+
+  it('waits for its turn, because the server accepts a refresh cookie only once', async () => {
+    let letIn: () => void = () => {};
+    const otherTabIsDone = new Promise<void>((resolve) => { letIn = resolve; });
+    const request = vi.fn(async (_name: string, run: () => Promise<Response>) => {
+      await otherTabIsDone;
+      return run();
+    });
+    vi.stubGlobal('navigator', { ...navigator, locks: { request } });
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      jsonResponse(200, { ...ME_USER, csrf_token: 'csrf-1' }));
+    global.fetch = fetchMock;
+    const refreshes = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('/auth/refresh')).length;
+    const snapshot = makeSnapshot();
+    render(
+      <AuthProvider>
+        <TestConsumer snapshot={snapshot} />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(snapshot.current?.isAuthenticated).toBe(true));
+
+    const refreshed = snapshot.current?.refreshToken();
+    await waitFor(() => expect(request).toHaveBeenCalledWith('jsk:auth-refresh', expect.any(Function)));
+    expect(refreshes()).toBe(0);
+
+    await act(async () => {
+      letIn();
+      await refreshed;
+    });
+    expect(refreshes()).toBe(1);
+    expect(snapshot.current?.isAuthenticated).toBe(true);
+  });
+});
+
 describe('shared auth store across provider trees (login-flake fix)', () => {
   let originalFetch: typeof global.fetch;
 

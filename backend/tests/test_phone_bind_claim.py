@@ -195,7 +195,7 @@ def _patch_admin_overrides(fake_db: _FakeDB, role=UserRole.ADMIN):
 
     app.dependency_overrides[session_get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_admin] = _override_get_current_admin
-    app.dependency_overrides[deps.get_current_manager] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker] = _override_get_current_admin
 
     def teardown():
         app.dependency_overrides.clear()

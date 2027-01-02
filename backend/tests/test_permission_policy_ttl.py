@@ -230,3 +230,11 @@ def _failing_db() -> AsyncMock:
     db = AsyncMock()
     db.execute = _boom
     return db
+
+
+@pytest.mark.asyncio
+async def test_an_agent_stays_limited_to_their_own_requests_when_the_policy_cannot_be_read():
+    """A request already past its gate must not lose the owner check half-way."""
+    await permissions.load_policy(_failing_db())
+
+    assert permissions.works_only_on_own_requests(UserRole.AGENT) is True
