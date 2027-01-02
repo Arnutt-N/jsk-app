@@ -9,6 +9,7 @@ import { Modal } from '@/components/ui/Modal';
 import { ModalAlert } from '@/components/ui/ModalAlert';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { PasswordStrengthMeter } from '@/components/ui/PasswordStrengthMeter';
+import { ACCESS_REQUEST_ANSWERED } from '@/hooks/usePendingAccessRequests';
 import { apiFetch } from '@/lib/api-error';
 import { getRoleOptionLabel } from '@/lib/constants/roles';
 import PageHeader from '../components/PageHeader';
@@ -79,6 +80,7 @@ export default function AccessRequestsPage() {
       body: JSON.stringify({ password }),
     });
     if (result.ok) {
+      document.dispatchEvent(new Event(ACCESS_REQUEST_ANSWERED));
       setApproveReq(null);
       setPassword('');
       setConfirmPassword('');
@@ -102,6 +104,7 @@ export default function AccessRequestsPage() {
       body: JSON.stringify({ note: rejectNote || null }),
     });
     if (result.ok) {
+      document.dispatchEvent(new Event(ACCESS_REQUEST_ANSWERED));
       setRejectReq(null);
       setRejectNote('');
       setAlert({ type: 'success', title: 'สำเร็จ', message: 'ปฏิเสธคำขอแล้ว' });
@@ -168,6 +171,7 @@ export default function AccessRequestsPage() {
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="font-medium text-text-primary">{r.display_name || '-'}</div>
                       {r.email && <div className="text-xs text-text-tertiary">{r.email}</div>}
+                      {r.phone_number && <div className="text-xs text-text-tertiary">{r.phone_number}</div>}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-text-secondary font-mono">{r.username}</td>
                     <td className="px-6 py-4 whitespace-nowrap">
@@ -217,7 +221,10 @@ export default function AccessRequestsPage() {
           <div className="space-y-4">
             <p className="text-sm text-text-secondary flex items-start gap-2">
               <UserPlus className="w-4 h-4 mt-0.5 shrink-0" />
-              ตั้งรหัสผ่านเริ่มต้นให้พนักงาน แล้วแจ้งให้เขาเปลี่ยนหลังล็อกอินครั้งแรก
+              ตั้งรหัสผ่านเริ่มต้นให้พนักงาน แล้วแจ้งให้เขาเปลี่ยนหลังล็อกอินครั้งแรก ที่เมนูโปรไฟล์ &gt; เปลี่ยนรหัสผ่าน
+            </p>
+            <p className="text-sm text-text-secondary">
+              ติดต่อ: {[approveReq.phone_number, approveReq.email].filter(Boolean).join(' · ') || 'ไม่ได้ให้ไว้'}
             </p>
             <div>
               <label className="block text-sm font-medium text-text-primary mb-1.5">รหัสผ่านเริ่มต้น *</label>

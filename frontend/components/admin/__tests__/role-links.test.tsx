@@ -36,17 +36,17 @@ function menuLinks(menu: React.ReactElement): string[] {
 describe('profile menus offer only pages the role can open', () => {
   it('leads an agent from live chat to their requests', () => {
     session.role = 'AGENT';
-    expect(menuLinks(<ProfileDropdown />)).toEqual(['/admin/requests']);
+    expect(menuLinks(<ProfileDropdown />)).toEqual(['/admin/requests', '/admin/change-password']);
   });
 
   it('keeps the live chat menu of an administrator', () => {
     session.role = 'ADMIN';
-    expect(menuLinks(<ProfileDropdown />)).toEqual(['/admin', '/admin/users', '/admin/settings']);
+    expect(menuLinks(<ProfileDropdown />)).toEqual(['/admin', '/admin/users', '/admin/change-password', '/admin/settings']);
   });
 
   it('leads an agent from the other pages back to live chat', () => {
     session.role = 'AGENT';
-    expect(menuLinks(<UserMenu />)).toEqual(['/admin/live-chat']);
+    expect(menuLinks(<UserMenu />)).toEqual(['/admin/live-chat', '/admin/change-password']);
   });
 });
 

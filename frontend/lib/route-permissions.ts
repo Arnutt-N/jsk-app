@@ -148,6 +148,12 @@ export const ADMIN_ROUTES = {
   accessRequests: {
     path: '/admin/access-requests',
     allowedRoles: ADMIN_ONLY,
+    capability: 'manage_users',
+  },
+  changePassword: {
+    path: '/admin/change-password',
+    allowedRoles: ALL_ADMIN_ROLES,
+    nav: false,
   },
   files: {
     path: '/admin/files',

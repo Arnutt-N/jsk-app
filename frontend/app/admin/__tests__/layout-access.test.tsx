@@ -1,5 +1,5 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AdminLayout from '../layout';
 
@@ -36,9 +36,16 @@ function open(role: string, pathname: string): void {
 }
 
 describe('admin pages by role', () => {
-  beforeEach(() => session.replace.mockClear());
+  const fetchSpy = vi.fn(async () => Response.json({ count: 3 }));
 
-  it.each(['/admin/requests', '/admin/requests/7', '/admin/live-chat'])('shows %s to an agent', (pathname) => {
+  beforeEach(() => {
+    session.replace.mockClear();
+    fetchSpy.mockClear();
+    vi.stubGlobal('fetch', fetchSpy);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['/admin/requests', '/admin/requests/7', '/admin/live-chat', '/admin/change-password'])('shows %s to an agent', (pathname) => {
     open('AGENT', pathname);
 
     expect(screen.getByText('เนื้อหา')).toBeInTheDocument();
@@ -62,5 +69,12 @@ describe('admin pages by role', () => {
 
     const links = within(screen.getByRole('navigation', { hidden: true })).getAllByRole('link', { hidden: true });
     expect(links.map((link) => link.getAttribute('href'))).toEqual(['/admin/requests', '/admin/live-chat']);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('tells an administrator how many access requests wait', async () => {
+    open('ADMIN', '/admin/requests');
+
+    expect(await screen.findByRole('link', { name: 'Access Requests 3', hidden: true })).toBeInTheDocument();
   });
 });

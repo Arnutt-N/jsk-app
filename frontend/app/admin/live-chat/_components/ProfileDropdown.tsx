@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import { FileText, LayoutDashboard, LogOut, Settings, User } from 'lucide-react';
+import { FileText, KeyRound, LayoutDashboard, LogOut, Settings, User } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import LogoutConfirmDialog from '@/components/admin/LogoutConfirmDialog';
 import { ProfileMenuLinks, type ProfileMenuLink } from '@/components/admin/ProfileMenuLinks';
@@ -17,6 +17,7 @@ const MENU_LINKS: readonly ProfileMenuLink[] = [
   // to the requests assigned to them.
   { href: '/admin/requests', label: 'คำร้องของฉัน', icon: FileText, onlyFor: 'AGENT' },
   { href: '/admin/users', label: 'โปรไฟล์', icon: User },
+  { href: '/admin/change-password', label: 'เปลี่ยนรหัสผ่าน', icon: KeyRound },
   { href: '/admin/settings', label: 'ตั้งค่า', icon: Settings },
 ];
 

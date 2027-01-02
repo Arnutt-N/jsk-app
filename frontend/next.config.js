@@ -41,6 +41,9 @@ const nextConfig = {
       ],
     }];
   },
+  async redirects() {
+    return [{ source: '/register', destination: '/request-access', permanent: false }];
+  },
   async rewrites() {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api/v1';
     const backendBase = apiUrl.replace(/\/api\/v1\/?$/, '');

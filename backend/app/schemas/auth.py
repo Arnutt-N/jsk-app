@@ -42,6 +42,16 @@ class ResetPasswordConfirm(BaseModel):
         return assert_bcrypt_compatible(v)
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., max_length=72)
+    new_password: str = Field(..., min_length=8, max_length=72)
+
+    @field_validator("current_password", "new_password")
+    @classmethod
+    def _check_password_bytes(cls, v: str) -> str:
+        return assert_bcrypt_compatible(v)
+
+
 class AuthUserResponse(BaseModel):
     id: int
     username: Optional[str] = None

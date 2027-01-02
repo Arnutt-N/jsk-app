@@ -12,6 +12,7 @@ import { Alert } from '@/components/ui/Alert';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { readErrorMessage } from '@/lib/api-error';
+import { isValidEmail } from '@/lib/liff/validation';
 import { cn } from '@/lib/utils';
 
 const ROLE_OPTIONS = [
@@ -41,8 +42,12 @@ export default function RequestAccessPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!form.display_name.trim() || !form.username.trim()) {
-      setError('กรุณากรอกชื่อที่แสดงและชื่อผู้ใช้ที่ต้องการ');
+    if (!form.display_name.trim() || !form.username.trim() || !form.email.trim()) {
+      setError('กรุณากรอกชื่อที่แสดง ชื่อผู้ใช้ และอีเมล');
+      return;
+    }
+    if (!isValidEmail(form.email)) {
+      setError('รูปแบบอีเมลไม่ถูกต้อง');
       return;
     }
     setSubmitting(true);
@@ -53,7 +58,7 @@ export default function RequestAccessPage() {
         body: JSON.stringify({
           display_name: form.display_name.trim(),
           username: form.username.trim(),
-          email: form.email.trim() || null,
+          email: form.email.trim(),
           phone_number: form.phone_number.trim() || null,
           requested_role: form.requested_role,
           reason: form.reason.trim() || null,
@@ -126,13 +131,16 @@ export default function RequestAccessPage() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="email">อีเมล (สำหรับรับลิงก์รีเซ็ตรหัสผ่าน)</Label>
+                  <Label htmlFor="email">
+                    อีเมล (สำหรับรับลิงก์รีเซ็ตรหัสผ่าน) <span className="text-danger">*</span>
+                  </Label>
                   <Input
                     id="email"
                     type="email"
                     placeholder="name@example.com"
                     value={form.email}
                     onChange={set('email')}
+                    required
                     autoComplete="email"
                   />
                 </div>

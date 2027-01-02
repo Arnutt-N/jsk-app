@@ -16,6 +16,7 @@ from app.schemas.access_request import (
     AccessRequestApprove,
     AccessRequestOut,
     AccessRequestReject,
+    PendingAccessRequestCount,
 )
 
 router = APIRouter()
@@ -51,6 +52,20 @@ async def list_requests(
     query = query.order_by(AccessRequest.created_at.desc())
     result = await db.execute(query)
     return [_to_out(r) for r in result.scalars().all()]
+
+
+@router.get("/pending-count", response_model=PendingAccessRequestCount)
+async def count_pending_requests(
+    db: AsyncSession = Depends(get_db),
+    current_admin: User = Depends(require_permission(KEY_MANAGE_USERS)),
+):
+    """How many requests wait for an answer, for the number in the side menu."""
+    count = await db.scalar(
+        select(func.count())
+        .select_from(AccessRequest)
+        .where(AccessRequest.status == AccessRequestStatus.PENDING)
+    )
+    return PendingAccessRequestCount(count=count or 0)
 
 
 async def _audit_denied(
