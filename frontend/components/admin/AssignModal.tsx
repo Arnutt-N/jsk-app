@@ -11,7 +11,7 @@ interface Agent {
     id: number;
     display_name: string;
     role: string;
-    is_active: boolean;
+    is_active?: boolean;
     active_tasks: number;
     pending_tasks: number;
     in_progress_tasks: number;
@@ -44,7 +44,8 @@ export const AssignModal: React.FC<AssignModalProps> = ({
             const res = await fetch(`${API_BASE}/admin/users/workload?role=${ROLE.AGENT}`);
             if (!res.ok) throw new Error('Failed to fetch agents');
             const data: Agent[] = await res.json();
-            setAgents(data.filter((agent) => agent.is_active));
+            // A server older than this page does not send `is_active` yet.
+            setAgents(data.filter((agent) => agent.is_active !== false));
         } catch (err) {
             logger.error(err);
         } finally {
