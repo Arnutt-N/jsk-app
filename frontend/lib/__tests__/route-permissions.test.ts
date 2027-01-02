@@ -18,6 +18,7 @@ import {
   ADMIN_ROUTES,
   canAccessRoute,
   capabilityAppliesTo,
+  homePathFor,
   requiredRolesFor,
   routeFor,
   type AdminRouteMeta,
@@ -206,6 +207,28 @@ describe('route permission manifest (F-033)', () => {
     ])('never reaches %s', (path) => {
       expect(canAccessRoute(path, 'VIEWER')).toBe(false)
     })
+  })
+
+  describe('AGENT works on the requests assigned to them', () => {
+    it.each(['/admin/live-chat', '/admin/requests', '/admin/requests/7'])('reaches %s', (path) => {
+      expect(canAccessRoute(path, 'AGENT')).toBe(true)
+    })
+
+    it.each(['/admin', '/admin/requests/create', '/admin/requests/kanban', '/admin/bookings', '/admin/users'])(
+      'never reaches %s',
+      (path) => {
+        expect(canAccessRoute(path, 'AGENT')).toBe(false)
+      },
+    )
+  })
+
+  it('offers the create form only to roles whose submit the server accepts', () => {
+    const roles = ALL_ROLES.filter((role) => canAccessRoute('/admin/requests/create', role))
+    expect(roles).toEqual(['SUPER_ADMIN', 'ADMIN'])
+  })
+
+  it.each(ALL_ROLES)('sends %s home to a page it can open', (role) => {
+    expect(canAccessRoute(homePathFor(role), role)).toBe(true)
   })
 
   it('requiredRolesFor returns the same list the manifest declares', () => {

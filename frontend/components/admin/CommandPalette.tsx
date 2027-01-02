@@ -28,6 +28,8 @@ import LogoutConfirmDialog from '@/components/admin/LogoutConfirmDialog';
 import { useTheme } from '@/components/providers';
 import { logger } from '@/lib/logger';
 import { HELP_ENTRIES } from '@/lib/help-content';
+import { canOpenPage } from '@/lib/nav-access';
+import { usePermissions } from '@/lib/permissions';
 
 // ---------------------------------------------------------------------------
 // Command definitions
@@ -103,7 +105,9 @@ export function CommandPalette() {
     }
   });
   const router = useRouter();
-  const { logout } = useAuth();
+  const { user, logout } = useAuth();
+  const role = user?.role;
+  const permissions = usePermissions();
   const { toggleTheme } = useTheme();
   // Logout from the palette asks for confirmation first (same dialog as the
   // profile menu) — the palette itself closes so the dialog is unobstructed.
@@ -166,7 +170,7 @@ export function CommandPalette() {
         thaiLabel: 'สร้างคำร้องใหม่',
         group: 'การดำเนินการ',
         icon: Plus,
-        action: () => navigateAndClose('/admin/requests/create'),
+        href: '/admin/requests/create',
         keywords: ['create', 'add', 'new', 'สร้าง'],
       },
       {
@@ -175,7 +179,7 @@ export function CommandPalette() {
         thaiLabel: 'ดู Analytics',
         group: 'การดำเนินการ',
         icon: BarChart,
-        action: () => navigateAndClose('/admin/analytics'),
+        href: '/admin/analytics',
         keywords: ['analytics', 'สถิติ', 'ข้อมูล'],
       },
       {
@@ -184,7 +188,7 @@ export function CommandPalette() {
         thaiLabel: 'ดูบันทึกการใช้งาน',
         group: 'การดำเนินการ',
         icon: Shield,
-        action: () => navigateAndClose('/admin/audit'),
+        href: '/admin/audit',
         keywords: ['audit', 'log', 'บันทึก'],
       },
     ];
@@ -240,8 +244,11 @@ export function CommandPalette() {
       })),
     ];
 
-    return [...pageItems, ...actionItems, ...settingsItems, ...helpItems];
-  }, [navigateAndClose, toggleTheme]);
+    return [...pageItems, ...actionItems, ...settingsItems, ...helpItems].filter(
+      (item) => !item.href || canOpenPage(item.href, role, permissions),
+    );
+  }, [permissions, role, toggleTheme]);
+  const recentPages = recent.filter((href) => canOpenPage(href, role, permissions));
 
   if (!open) return null;
 
@@ -295,9 +302,9 @@ export function CommandPalette() {
               ไม่พบรายการที่ตรงกับ &quot;{search}&quot;
             </Command.Empty>
 
-            {recent.length > 0 && !search && (
+            {recentPages.length > 0 && !search && (
               <Command.Group heading="ใช้ล่าสุด" className="mb-2">
-                {recent.map((href) => {
+                {recentPages.map((href) => {
                   const meta = PAGE_META[href];
                   if (!meta) return null;
                   const Icon = meta.icon;

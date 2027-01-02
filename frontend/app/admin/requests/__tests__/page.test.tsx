@@ -38,12 +38,9 @@ vi.mock('@/components/ui/CalendarPickerTH', () => ({
   },
 }));
 
-vi.mock('@/lib/permissions', () => ({
-  usePermissions: () => ({
-    hasPermission: () => true,
-    isAdmin: true,
-    userRole: 'SUPER_ADMIN',
-  }),
+vi.mock('@/lib/permissions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/permissions')>()),
+  usePermissions: () => null,
 }));
 
 vi.mock('@/components/ui/Toast', () => ({

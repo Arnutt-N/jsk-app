@@ -50,7 +50,11 @@ const ACTION_COLORS: Record<string, string> = {
   "status_change_forced": "bg-danger/12 text-danger",
   "revert_approval": "bg-warning/12 text-warning",
   "edit_request_details": "bg-brand-500/12 text-brand-600",
+  "assign": "bg-info/12 text-info",
   "unassign": "bg-muted text-text-secondary",
+  // Files that leave the system carry citizens' data.
+  "export_conversation": "bg-warning/12 text-warning",
+  "export_report": "bg-warning/12 text-warning",
 };
 
 export default function AuditLogPage() {

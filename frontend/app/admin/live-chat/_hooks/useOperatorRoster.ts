@@ -11,6 +11,7 @@ interface WorkloadEntry {
   id: number;
   display_name: string;
   role?: string;
+  is_active?: boolean;
   active_tasks?: number;
 }
 
@@ -31,7 +32,8 @@ const ROSTER_LOAD_ERROR = 'โหลดรายชื่อผู้ดูแ�
  * - Presence operators → `status: 'online' | 'away'`, `online: true`, with their
  *   `active_chats` count.
  * - Workload entries NOT present in presence → `status: 'offline'`, `online: false`.
- * - The current operator is excluded (you never transfer to yourself).
+ * - The current operator is excluded (you never transfer to yourself), and so
+ *   are disabled accounts.
  * - `display_name` falls back: presence name → workload display_name → `Operator #id`.
  *
  * Fetching is lazy: pass `enabled` (e.g. the dialog-open flag) and the workload
@@ -112,6 +114,7 @@ export function useOperatorRoster(
     for (const entry of workload) {
       const id = Number(entry.id);
       if (!Number.isFinite(id) || id <= 0 || id === currentUserId || byId.has(id)) continue;
+      if (entry.is_active === false) continue;
       byId.set(id, {
         id,
         display_name: entry.display_name || `Operator #${id}`,

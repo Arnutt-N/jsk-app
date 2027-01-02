@@ -7,9 +7,9 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { SessionTimeoutWarning } from '@/components/admin/SessionTimeoutWarning';
 import { hasOpenDialog } from '@/components/ui/Modal';
 import { cn } from '@/lib/utils';
-import { isNavItemVisible } from '@/lib/nav-access';
-import { capabilityOf, usePermissions } from '@/lib/permissions';
-import { canAccessRoute, capabilityAppliesTo, routeFor } from '@/lib/route-permissions';
+import { canOpenPage } from '@/lib/nav-access';
+import { usePermissions } from '@/lib/permissions';
+import { homePathFor, isOffLimits } from '@/lib/route-permissions';
 import {
   Menu, Search, LogOut, ChevronLeft, ChevronRight, X,
   LayoutDashboard, FileText, Bot, MessageCircle,
@@ -41,18 +41,12 @@ interface MenuItem {
   openInNewTab?: boolean;
 }
 
-// F-033: path authorization lives in one place -- `lib/route-permissions`.
-// This file keeps only what is genuinely layout-specific (icon, label, group).
-// The old `isViewerPathAllowed` list and the per-item `allowedRoles` arrays
-// disagreed with the page guards; both now read the manifest.
-function isViewerPathAllowed(pathname: string): boolean {
-  return canAccessRoute(pathname, 'VIEWER');
-}
-
 function AdminAuthGate({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading, user, bootstrapFailed, retryBootstrap } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
+  const role = user?.role;
+  const isTurnedAway = isOffLimits(pathname, role);
 
   useEffect(() => {
     // bootstrapFailed = auth state UNKNOWN (transient backend failure) —
@@ -64,23 +58,12 @@ function AdminAuthGate({ children }: { children: React.ReactNode }) {
   }, [isAuthenticated, isLoading, bootstrapFailed, router]);
 
   useEffect(() => {
-    if (isLoading || !isAuthenticated || !user) {
+    if (isLoading || !isAuthenticated || !isTurnedAway) {
       return;
     }
 
-    if (user.role === 'VIEWER' && !isViewerPathAllowed(pathname)) {
-      router.replace('/admin');
-      return;
-    }
-
-    if (user.role !== 'AGENT') {
-      return;
-    }
-
-    if (pathname !== '/admin/live-chat') {
-      router.replace('/admin/live-chat');
-    }
-  }, [isAuthenticated, isLoading, pathname, router, user]);
+    router.replace(homePathFor(role));
+  }, [isAuthenticated, isLoading, isTurnedAway, role, router]);
 
   if (bootstrapFailed) {
     return (
@@ -101,25 +84,7 @@ function AdminAuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (isLoading || !isAuthenticated) {
-    return (
-      // pt-20 ชดเชยความสูง header (h-20) + lg:pl-64 ชดเชย sidebar เพื่อให้ spinner
-      // ตอน auth นั่งตำแหน่งเดียวกับ content spinner (calc(100vh-8rem) ใน <main>) — กัน jump ตอน auth→page
-      <div className="h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 pt-20 lg:pl-64">
-        <LoadingSpinner label="กำลังโหลด..." fullPage={false} />
-      </div>
-    );
-  }
-
-  if (user?.role === 'VIEWER' && !isViewerPathAllowed(pathname)) {
-    return (
-      <div className="h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 pt-20 lg:pl-64">
-        <LoadingSpinner label="กำลังโหลด..." fullPage={false} />
-      </div>
-    );
-  }
-
-  if (user?.role === 'AGENT' && pathname !== '/admin/live-chat') {
+  if (isLoading || !isAuthenticated || isTurnedAway) {
     return (
       // pt-20 ชดเชยความสูง header (h-20) + lg:pl-64 ชดเชย sidebar เพื่อให้ spinner
       // ตอน auth นั่งตำแหน่งเดียวกับ content spinner (calc(100vh-8rem) ใน <main>) — กัน jump ตอน auth→page
@@ -276,30 +241,14 @@ function AdminShell({ children }: { children: React.ReactNode }) {
   ];
 
   // F-033: the role list and the capability key both come from the shared
-  // manifest, so the sidebar, `PageAccessGuard`, and the VIEWER path guard
+  // manifest, so the sidebar, `PageAccessGuard`, and `AdminAuthGate`
   // cannot drift apart. Only icon/label/group (presentation) live here.
   const permissions = usePermissions();
-  const isMenuItemVisible = (item: MenuItem) => {
-    // A menu whose route the manifest does not list is a bug, not a permission
-    // decision: hide it rather than render a link to a page that will bounce.
-    const route = routeFor(item.href);
-    if (!route) return false;
-    // The role list is the PRE-LOAD fallback; once the served map answers for
-    // this key it decides. Gating on both made a matrix grant invisible: a
-    // DIRECTOR added to `access_live_chat` still matched neither the hardcoded
-    // list nor the key check.
-    // VIEWER reads are governed by the path allow-list; the manifest's keys
-    // gate writes. `capabilityAppliesTo` owns that split for both consumers.
-    if (!route.capability || !permissions || !capabilityAppliesTo(item.href, user?.role)) {
-      return isNavItemVisible(user?.role, route.allowedRoles);
-    }
-    return capabilityOf(permissions, route.capability);
-  };
 
   const visibleMenuGroups = menuGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter(isMenuItemVisible),
+      items: group.items.filter((item) => canOpenPage(item.href, user?.role, permissions)),
     }))
     .filter((group) => group.items.length > 0);
 

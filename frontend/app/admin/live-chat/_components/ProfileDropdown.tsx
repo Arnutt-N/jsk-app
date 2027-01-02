@@ -1,15 +1,24 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import Link from 'next/link';
-import { LayoutDashboard, LogOut, Settings, User } from 'lucide-react';
+import { FileText, LayoutDashboard, LogOut, Settings, User } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import LogoutConfirmDialog from '@/components/admin/LogoutConfirmDialog';
+import { ProfileMenuLinks, type ProfileMenuLink } from '@/components/admin/ProfileMenuLinks';
 import { useTheme } from '@/components/providers';
 import { Avatar } from '@/components/ui/Avatar';
 import { getRoleLabel } from '@/lib/constants/roles';
 import { getSessionPresence } from '@/lib/constants/live-chat-presence';
 import { useLiveChatStore } from '../_store/liveChatStore';
+
+const MENU_LINKS: readonly ProfileMenuLink[] = [
+  { href: '/admin', label: 'แอดมิน', icon: LayoutDashboard },
+  // Live chat is an agent's home page and has no sidebar, so this is their way
+  // to the requests assigned to them.
+  { href: '/admin/requests', label: 'คำร้องของฉัน', icon: FileText, onlyFor: 'AGENT' },
+  { href: '/admin/users', label: 'โปรไฟล์', icon: User },
+  { href: '/admin/settings', label: 'ตั้งค่า', icon: Settings },
+];
 
 export function ProfileDropdown() {
   const { user, logout } = useAuth();
@@ -103,35 +112,7 @@ export function ProfileDropdown() {
           <div className="border-t border-border-default" />
 
           {/* Menu items */}
-          <div className="py-1.5">
-            <Link
-              href="/admin"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:bg-muted transition-colors cursor-pointer"
-              role="menuitem"
-            >
-              <LayoutDashboard className="w-4 h-4 text-text-tertiary" />
-              แอดมิน
-            </Link>
-            <Link
-              href="/admin/users"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:bg-muted transition-colors cursor-pointer"
-              role="menuitem"
-            >
-              <User className="w-4 h-4 text-text-tertiary" />
-              โปรไฟล์
-            </Link>
-            <Link
-              href="/admin/settings"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:bg-muted transition-colors cursor-pointer"
-              role="menuitem"
-            >
-              <Settings className="w-4 h-4 text-text-tertiary" />
-              ตั้งค่า
-            </Link>
-          </div>
+          <ProfileMenuLinks links={MENU_LINKS} onNavigate={() => setOpen(false)} />
 
           <div className="border-t border-border-default" />
 

@@ -83,6 +83,31 @@ export function canTransition(from: RequestStatus | null | undefined, to: Reques
   return STATUS_TRANSITIONS[from]?.includes(to) ?? false
 }
 
+export interface StatusRights {
+  canAssign: boolean
+  canRevertApproval: boolean
+}
+
+/**
+ * Whether the server accepts this status change from somebody with `rights`.
+ * Same rule as `_check_workflow_guards` in
+ * `backend/app/api/v1/endpoints/admin_requests.py`.
+ */
+export function canSetStatus(
+  from: RequestStatus | null | undefined,
+  to: RequestStatus,
+  rights: StatusRights,
+): boolean {
+  if (from === to) return true
+  // Reopening a closed request takes back its approval.
+  if (from === 'COMPLETED' && (to === 'IN_PROGRESS' || to === 'AWAITING_APPROVAL')) {
+    return rights.canRevertApproval
+  }
+  // Closing a request is the approval; leaving the normal order overrides it.
+  if (to === 'COMPLETED' || !canTransition(from, to)) return rights.canAssign
+  return true
+}
+
 export function normalizeStatus(status: string | null | undefined): RequestStatus | undefined {
   if (!status) return undefined
   const upper = status.toUpperCase().replace(/ /g, '_') as RequestStatus

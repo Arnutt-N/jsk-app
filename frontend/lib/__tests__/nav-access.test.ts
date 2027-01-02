@@ -1,77 +1,59 @@
 import { describe, it, expect } from 'vitest';
 
-import { isNavItemVisible } from '../nav-access';
+import { canOpenPage } from '../nav-access';
+import type { MyPermissions } from '../permissions';
 
-// Role lists copied from app/admin/layout.tsx menuGroups so the test
-// reflects the real nav config. VIEWER (read-only observer) is listed
-// on the 6 allowed menus only:
-//   1. Dashboard, 2. Chatbot Overview, 3. Reports,
-//   4. Manage Requests + Appointments, 5. Reply Objects + Rich Menus,
-//   6. Canned Responses (view-only).
-const DASHBOARD_ROLES = ['SUPER_ADMIN', 'ADMIN', 'DIRECTOR', 'HEAD', 'VIEWER'];
-const BOOKINGS_ROLES = ['SUPER_ADMIN', 'ADMIN', 'DIRECTOR', 'HEAD', 'AGENT', 'VIEWER'];
-const CHATBOT_OVERVIEW_ROLES = ['SUPER_ADMIN', 'ADMIN', 'VIEWER'];
-const REPORTS_ROLES = ['SUPER_ADMIN', 'ADMIN', 'VIEWER'];
-const REPLY_OBJECTS_ROLES = ['SUPER_ADMIN', 'ADMIN', 'VIEWER'];
-const RICH_MENUS_ROLES = ['SUPER_ADMIN', 'ADMIN', 'VIEWER'];
-const CANNED_ROLES = ['SUPER_ADMIN', 'ADMIN', 'VIEWER'];
-const CLOSED_ROLES = ['SUPER_ADMIN', 'ADMIN']; // Broadcast, Live Chat, Users, Access Requests, Settings, Health, Design System, ...
-
-const VIEWER_ALLOWED = [
-  DASHBOARD_ROLES,
-  BOOKINGS_ROLES,
-  CHATBOT_OVERVIEW_ROLES,
-  REPORTS_ROLES,
-  REPLY_OBJECTS_ROLES,
-  RICH_MENUS_ROLES,
-  CANNED_ROLES,
-];
-
-describe('isNavItemVisible', () => {
-  it('shows items with no allowedRoles to everyone', () => {
-    expect(isNavItemVisible('AGENT', undefined)).toBe(true);
-    expect(isNavItemVisible(undefined, undefined)).toBe(true);
+describe('canOpenPage', () => {
+  const grants = (role: string, capabilities: Record<string, boolean>): MyPermissions => ({
+    role,
+    can_assign: false,
+    can_self_assign: false,
+    can_edit_permissions: false,
+    can_revert_approval: false,
+    can_edit_request_details: false,
+    capabilities,
   });
 
-  it('hides every gated item from the public USER role', () => {
-    expect(isNavItemVisible('USER', DASHBOARD_ROLES)).toBe(false);
-    expect(isNavItemVisible('USER', CLOSED_ROLES)).toBe(false);
-    expect(isNavItemVisible('USER', RICH_MENUS_ROLES)).toBe(false);
+  it('uses the role list until the rights have loaded', () => {
+    expect(canOpenPage('/admin/requests/create', 'ADMIN', null)).toBe(true);
+    expect(canOpenPage('/admin/requests/create', 'DIRECTOR', null)).toBe(false);
   });
 
-  it('hides gated items when there is no signed-in user', () => {
-    expect(isNavItemVisible(undefined, DASHBOARD_ROLES)).toBe(false);
-    expect(isNavItemVisible(null, CLOSED_ROLES)).toBe(false);
+  it('follows the rights set in Settings once they have loaded', () => {
+    const key = 'access_admin_endpoints';
+    expect(canOpenPage('/admin/requests/create', 'ADMIN', grants('ADMIN', { [key]: false }))).toBe(false);
+    expect(canOpenPage('/admin/requests/create', 'DIRECTOR', grants('DIRECTOR', { [key]: true }))).toBe(true);
   });
 
-  it('shows Service Requests to DIRECTOR and HEAD (Phase 1 fix)', () => {
-    expect(isNavItemVisible('DIRECTOR', DASHBOARD_ROLES)).toBe(true);
-    expect(isNavItemVisible('HEAD', DASHBOARD_ROLES)).toBe(true);
-  });
-
-  it('keeps closed modules hidden from DIRECTOR and HEAD', () => {
-    expect(isNavItemVisible('DIRECTOR', CLOSED_ROLES)).toBe(false);
-    expect(isNavItemVisible('HEAD', CLOSED_ROLES)).toBe(false);
-  });
-
-  it('shows both groups to ADMIN and SUPER_ADMIN', () => {
-    for (const role of ['ADMIN', 'SUPER_ADMIN']) {
-      expect(isNavItemVisible(role, DASHBOARD_ROLES)).toBe(true);
-      expect(isNavItemVisible(role, CLOSED_ROLES)).toBe(true);
+  it('keeps AGENT and VIEWER to their listed pages, where the admin shell keeps them too', () => {
+    const everything = { access_admin_endpoints: true, manage_files: true, view_audit_log: true };
+    for (const role of ['AGENT', 'VIEWER']) {
+      expect(canOpenPage('/admin/files', role, grants(role, everything))).toBe(false);
+      expect(canOpenPage('/admin/audit', role, grants(role, everything))).toBe(false);
     }
   });
 
-  it('hides Service Requests from AGENT (not in the allow-list)', () => {
-    expect(isNavItemVisible('AGENT', DASHBOARD_ROLES)).toBe(false);
+  it('never offers a page the manifest does not list', () => {
+    expect(canOpenPage('/admin/not-a-page', 'SUPER_ADMIN', null)).toBe(false);
   });
 
-  it('shows VIEWER exactly the 6 allowed menus', () => {
-    for (const roles of VIEWER_ALLOWED) {
-      expect(isNavItemVisible('VIEWER', roles)).toBe(true);
-    }
+  it('treats a right that is missing from the served map as denied', () => {
+    expect(canOpenPage('/admin/files', 'ADMIN', grants('ADMIN', {}))).toBe(false);
   });
 
-  it('hides closed modules from VIEWER', () => {
-    expect(isNavItemVisible('VIEWER', CLOSED_ROLES)).toBe(false);
+  it.each(['/admin/rich-menus', '/admin/reply-objects'])(
+    'keeps %s open to VIEWER without the write key, because the server serves the page',
+    (path) => {
+      expect(canOpenPage(path, 'VIEWER', grants('VIEWER', {}))).toBe(true);
+    },
+  );
+
+  it('hides a page whose reading itself takes a right that VIEWER lost', () => {
+    expect(canOpenPage('/admin/reports', 'VIEWER', grants('VIEWER', { view_reports: false }))).toBe(false);
+  });
+
+  it.each([undefined, null, 'USER'])('offers nothing to %s', (role) => {
+    expect(canOpenPage('/admin', role, null)).toBe(false);
+    expect(canOpenPage('/admin/requests', role, null)).toBe(false);
   });
 });

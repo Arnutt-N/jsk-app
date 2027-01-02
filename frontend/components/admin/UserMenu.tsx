@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import Link from 'next/link';
 import {
   LogOut,
   User as UserIcon,
@@ -15,6 +14,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/components/providers';
 import { Avatar } from '@/components/ui/Avatar';
 import LogoutConfirmDialog from '@/components/admin/LogoutConfirmDialog';
+import { ProfileMenuLinks, type ProfileMenuLink } from '@/components/admin/ProfileMenuLinks';
 import { AdminLanguageToggle, type AdminLocale } from '@/components/admin/AdminLanguageToggle';
 import { cn } from '@/lib/utils';
 import { getRoleLabel } from '@/lib/constants/roles';
@@ -29,7 +29,12 @@ interface UserMenuProps {
   onToggleLocale?: () => void;
 }
 
-type StaffRole = 'SUPER_ADMIN' | 'ADMIN' | 'DIRECTOR' | 'HEAD' | 'AGENT';
+const MENU_LINKS: readonly ProfileMenuLink[] = [
+  { href: '/admin', label: 'แอดมิน', icon: LayoutDashboard },
+  { href: '/admin/live-chat', label: 'ไลฟ์แชท', icon: MessageCircle },
+  { href: '/admin/users', label: 'โปรไฟล์', icon: UserIcon },
+  { href: '/admin/settings', label: 'ตั้งค่า', icon: SettingsIcon },
+];
 
 /**
  * Profile dropdown mounted in the admin Navbar.
@@ -48,11 +53,9 @@ export function UserMenu({ className, locale, onToggleLocale }: UserMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
 
   const displayName = user?.display_name || user?.username || 'Administrator';
-  const role = (user?.role ?? '') as StaffRole | '';
+  const role = user?.role;
   const initials = displayName.substring(0, 2).toUpperCase();
   const isDark = resolvedTheme === 'dark';
-
-  const isAdmin = role === 'SUPER_ADMIN' || role === 'ADMIN';
 
   // No presence dot on the navbar avatar. The navbar renders on every admin
   // page, where there is NO live WebSocket to read (only the live-chat page
@@ -140,46 +143,7 @@ export function UserMenu({ className, locale, onToggleLocale }: UserMenuProps) {
           <div className="border-t border-border-default" />
 
           {/* Menu items */}
-          <div className="py-1.5">
-            {isAdmin && (
-              <Link
-                href="/admin"
-                onClick={() => setOpen(false)}
-                className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:bg-muted transition-colors cursor-pointer"
-                role="menuitem"
-              >
-                <LayoutDashboard className="w-4 h-4 text-text-tertiary" />
-                แอดมิน
-              </Link>
-            )}
-            <Link
-              href="/admin/live-chat"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:bg-muted transition-colors cursor-pointer"
-              role="menuitem"
-            >
-              <MessageCircle className="w-4 h-4 text-text-tertiary" />
-              ไลฟ์แชท
-            </Link>
-            <Link
-              href="/admin/users"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:bg-muted transition-colors cursor-pointer"
-              role="menuitem"
-            >
-              <UserIcon className="w-4 h-4 text-text-tertiary" />
-              โปรไฟล์
-            </Link>
-            <Link
-              href="/admin/settings"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:bg-muted transition-colors cursor-pointer"
-              role="menuitem"
-            >
-              <SettingsIcon className="w-4 h-4 text-text-tertiary" />
-              ตั้งค่า
-            </Link>
-          </div>
+          <ProfileMenuLinks links={MENU_LINKS} onNavigate={() => setOpen(false)} />
 
           <div className="border-t border-border-default" />
 

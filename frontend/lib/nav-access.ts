@@ -1,24 +1,45 @@
+import { capabilityOf, type MyPermissions } from './permissions';
+import {
+  canAccessRoute,
+  capabilityAppliesTo,
+  capabilityFor,
+  isOffLimits,
+  routeFor,
+} from './route-permissions';
+
 /**
- * Pure visibility check for an admin sidebar nav item.
+ * Whether `role` holds the right to `pathname`.
  *
- * Extracted from app/admin/layout.tsx so the role-gating rule can be
- * unit-tested without rendering the whole AdminShell. Behaviour mirrors
- * the original inline logic exactly:
- *   - No `allowedRoles` on the item => visible to everyone.
- *   - No user, or the public USER role => hidden (USER is never staff).
- *   - Otherwise visible iff the user's role is listed in `allowedRoles`.
+ * The role list is the PRE-LOAD fallback, not a second gate; once the served map
+ * answers for the page's key it decides. Gating on both made a matrix grant
+ * invisible: a DIRECTOR added to `access_live_chat` still matched neither the
+ * hardcoded list nor the key check.
  */
-export function isNavItemVisible(
-  userRole: string | undefined | null,
-  allowedRoles?: readonly string[],
+export function hasPageRight(
+  pathname: string,
+  role: string | null | undefined,
+  permissions: MyPermissions | null,
 ): boolean {
-  if (!allowedRoles) {
-    return true;
+  const capability = capabilityFor(pathname);
+  if (!capability || !permissions || !capabilityAppliesTo(pathname, role)) {
+    return canAccessRoute(pathname, role);
   }
+  return capabilityOf(permissions, capability);
+}
 
-  if (!userRole || userRole === 'USER') {
-    return false;
-  }
-
-  return allowedRoles.includes(userRole);
+/**
+ * Whether to offer a link or button that leads to `pathname`. Hidden when the
+ * page would turn the role away, and when the manifest does not list the page:
+ * that link is a bug, not a permission decision.
+ */
+export function canOpenPage(
+  pathname: string,
+  role: string | null | undefined,
+  permissions: MyPermissions | null,
+): boolean {
+  return (
+    routeFor(pathname) !== undefined &&
+    !isOffLimits(pathname, role) &&
+    hasPageRight(pathname, role, permissions)
+  );
 }

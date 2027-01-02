@@ -46,7 +46,9 @@ import {
     getStatusIconForRequest,
 } from '@/lib/constants/request-status';
 import { ViewerHide } from '@/components/admin/ViewerHide';
-import { usePermissions } from '@/lib/permissions';
+import { useAuth } from '@/contexts/AuthContext';
+import { canOpenPage } from '@/lib/nav-access';
+import { capabilityOf, usePermissions } from '@/lib/permissions';
 import { useToast } from '@/components/ui/Toast';
 import { apiFetch } from '@/lib/api-error';
 
@@ -196,6 +198,10 @@ export default function AdminRequestList() {
     // fall back to "no permissions" until the fetch resolves.
     const permissions = usePermissions();
     const canAssignWork = permissions?.can_assign ?? false;
+    const { user } = useAuth();
+    // POST and DELETE on requests take the same key.
+    const canCreateAndDelete = canOpenPage('/admin/requests/create', user?.role, permissions);
+    const seesOnlyOwn = user?.role === 'AGENT' && !capabilityOf(permissions, 'access_manager_endpoints');
 
     const [selectedRequest, setSelectedRequest] = useState<ServiceRequest | null>(null);
     const [viewModalOpen, setViewModalOpen] = useState(false);
@@ -265,14 +271,17 @@ export default function AdminRequestList() {
     return (
         <div className="space-y-6 animate-in fade-in duration-500 thai-text">
             {/* Page Header */}
-            <PageHeader title="รายการคำร้องขอรับบริการ" subtitle="จัดการและติดตามสถานะคำร้องจากประชาชนผ่าน LINE OA">
-                <ViewerHide>
+            <PageHeader
+                title="รายการคำร้องขอรับบริการ"
+                subtitle={seesOnlyOwn ? 'แสดงเฉพาะคำร้องที่มอบหมายให้คุณ' : 'จัดการและติดตามสถานะคำร้องจากประชาชนผ่าน LINE OA'}
+            >
+                {canCreateAndDelete && (
                     <Button asChild variant="primary" size="sm">
                         <Link href="/admin/requests/create">
                             <Plus className="w-4 h-4 mr-1" /> สร้างคำร้อง
                         </Link>
                     </Button>
-                </ViewerHide>
+                )}
                 <Button
                     variant="outline"
                     size="sm"
@@ -463,22 +472,22 @@ export default function AdminRequestList() {
                                                 onClick={() => handleView(req)}
                                             />
                                             <ViewerHide>
-                                                <>
-                                                    <Link href={`/admin/requests/${req.id}`}>
-                                                        <ActionIconButton
-                                                            icon={<SquarePen className="w-4 h-4" />}
-                                                            label="แก้ไข"
-                                                            variant="warning"
-                                                        />
-                                                    </Link>
+                                                <Link href={`/admin/requests/${req.id}`}>
                                                     <ActionIconButton
-                                                        icon={<Trash2 className="w-4 h-4" />}
-                                                        label="ลบ"
-                                                        variant="danger"
-                                                        onClick={() => handleDelete(req)}
+                                                        icon={<SquarePen className="w-4 h-4" />}
+                                                        label="แก้ไข"
+                                                        variant="warning"
                                                     />
-                                                </>
+                                                </Link>
                                             </ViewerHide>
+                                            {canCreateAndDelete && (
+                                                <ActionIconButton
+                                                    icon={<Trash2 className="w-4 h-4" />}
+                                                    label="ลบ"
+                                                    variant="danger"
+                                                    onClick={() => handleDelete(req)}
+                                                />
+                                            )}
                                         </div>
                                     </td>
                                 </tr>
