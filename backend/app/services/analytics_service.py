@@ -1050,16 +1050,16 @@ class AnalyticsService:
         """
         cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
         
-        # Get messages per hour
+        # One expression object for SELECT and GROUP BY: two calls bind 'hour'
+        # twice, and PostgreSQL then sees two different expressions.
+        hour = func.date_trunc('hour', Message.created_at)
         result = await db.execute(
             select(
-                func.date_trunc('hour', Message.created_at).label("hour"),
+                hour.label("hour"),
                 func.count().label("count")
             ).where(
                 Message.created_at > cutoff
-            ).group_by(
-                func.date_trunc('hour', Message.created_at)
-            ).order_by("hour")
+            ).group_by(hour).order_by("hour")
         )
         
         rows = result.all()

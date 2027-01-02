@@ -348,6 +348,7 @@ class TestWebSocketAuthHelper:
         try:
             # Inject a DB-style policy entry granting DIRECTOR.
             invalidate_cache()
+            perms_module._policy_loaded_at = time.monotonic()
             perms_module._policy_cache = {
                 **perms_module.DEFAULT_POLICY,
                 KEY_ACCESS_LIVE_CHAT: frozenset({

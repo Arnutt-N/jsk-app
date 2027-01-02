@@ -17,9 +17,11 @@ from app.services.user_identity_service import resolve_by_line_id
 from .auth import (
     authenticate_ws_ticket,
     authenticate_ws_user,
+    end_ws_if_access_lost,
     handle_auth,
     log_ws_event,
     send_message_failed,
+    watch_ws_access,
 )
 from .handlers import (
     handle_claim_session,
@@ -40,6 +42,8 @@ __all__ = [
     "handle_auth",
     "authenticate_ws_user",
     "authenticate_ws_ticket",
+    "end_ws_if_access_lost",
+    "watch_ws_access",
     "send_message_failed",
     "log_ws_event",
     "handle_send_message",

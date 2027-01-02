@@ -216,7 +216,7 @@ def test_access_admin_endpoints_default_mirrors_hardcoded():
 def test_access_manager_endpoints_default_mirrors_hardcoded():
     """DEFAULT_POLICY for access_manager_endpoints = {SUPER_ADMIN, ADMIN,
     DIRECTOR, HEAD}. Mirrors the pre-P1.2a hardcoded check in
-    get_current_manager."""
+    the manager gate."""
     assert DEFAULT_POLICY[KEY_ACCESS_MANAGER_ENDPOINTS] == frozenset(
         {
             UserRole.SUPER_ADMIN,

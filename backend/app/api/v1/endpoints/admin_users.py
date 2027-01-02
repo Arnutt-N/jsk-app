@@ -113,6 +113,9 @@ class UserWorkload(BaseModel):
     id: int
     display_name: Optional[str] = None
     role: UserRole
+    # Disabled accounts stay listed, because past work still shows their name.
+    # The assign and transfer windows leave them out.
+    is_active: bool
     # active_tasks = sum of all OPEN (non-terminal) states the user owns:
     #   PENDING + ACKNOWLEDGED + IN_PROGRESS + AWAITING_APPROVAL
     active_tasks: int
@@ -298,6 +301,7 @@ async def list_user_workload(
                 id=user.id,
                 display_name=user.display_name or user.username,
                 role=user.role,
+                is_active=user.is_active,
                 active_tasks=active_tasks,
                 awaiting_ack_tasks=awaiting_ack,
                 acknowledged_tasks=acknowledged,

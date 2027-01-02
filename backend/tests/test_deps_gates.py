@@ -1,11 +1,11 @@
 """Unit tests for the role-based dependency gates in app.api.deps.
 
-These exercise the pure role check inside get_current_manager and
+These exercise the pure role check inside get_current_manager_or_viewer and
 get_current_staff by passing a SimpleNamespace user directly (bypassing
 the Depends(get_current_user) chain), mirroring the lightweight mocking
 style in test_auth_login.py.
 
-Context: get_current_manager was added (Phase 1) to let DIRECTOR/HEAD
+Context: get_current_manager_or_viewer was added (Phase 1) to let DIRECTOR/HEAD
 reach request-workflow endpoints whose inner can_* guards already gate
 the sensitive operations. get_current_staff was widened to include
 DIRECTOR/HEAD so the two supervisor roles share staff surfaces with
@@ -25,7 +25,7 @@ from fastapi import HTTPException
 
 from app.api.deps import (
     get_current_admin,
-    get_current_manager,
+    get_current_manager_or_viewer,
     get_current_staff,
     require_permission,
 )
@@ -58,11 +58,11 @@ def _user(role: UserRole) -> SimpleNamespace:
 )
 async def test_get_current_manager_role_gate(role: UserRole, allowed: bool) -> None:
     if allowed:
-        result = await get_current_manager(current_user=_user(role))
+        result = await get_current_manager_or_viewer(current_user=_user(role))
         assert result.role is role
     else:
         with pytest.raises(HTTPException) as exc_info:
-            await get_current_manager(current_user=_user(role))
+            await get_current_manager_or_viewer(current_user=_user(role))
         assert exc_info.value.status_code == 403
 
 
@@ -92,7 +92,7 @@ async def test_get_current_staff_role_gate(role: UserRole, allowed: bool) -> Non
 async def test_manager_gate_excludes_public_user() -> None:
     """Regression: the public USER role must never pass the manager gate."""
     with pytest.raises(HTTPException) as exc_info:
-        await get_current_manager(current_user=_user(UserRole.USER))
+        await get_current_manager_or_viewer(current_user=_user(UserRole.USER))
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "Insufficient permissions"
 
@@ -212,14 +212,14 @@ async def test_manager_gate_rejects_agent_when_db_removes() -> None:
     try:
         invalidate_cache()
         with pytest.raises(HTTPException) as exc_info:
-            await get_current_manager(current_user=_user(UserRole.AGENT))
+            await get_current_manager_or_viewer(current_user=_user(UserRole.AGENT))
         assert exc_info.value.status_code == 403
 
         _set_policy_cache(
             KEY_ACCESS_MANAGER_ENDPOINTS,
             {UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.DIRECTOR, UserRole.HEAD, UserRole.AGENT},
         )
-        result = await get_current_manager(current_user=_user(UserRole.AGENT))
+        result = await get_current_manager_or_viewer(current_user=_user(UserRole.AGENT))
         assert result.role is UserRole.AGENT
     finally:
         invalidate_cache()

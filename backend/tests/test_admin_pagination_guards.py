@@ -29,10 +29,10 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_current_admin as deps_admin
 from app.api.deps import get_current_admin_or_viewer as deps_admin_or_viewer
-from app.api.deps import get_current_manager as deps_manager
 from app.api.deps import get_current_manager_or_viewer as deps_manager_or_viewer
 from app.api.deps import get_current_staff as deps_staff
 from app.api.deps import get_current_staff_or_viewer as deps_staff_or_viewer
+from app.api.deps import get_current_request_worker_or_viewer as deps_request_worker_or_viewer
 from app.api.deps import get_db as deps_get_db
 from app.db.session import get_db as session_get_db
 from app.main import app
@@ -86,16 +86,16 @@ def client():
     # Override every gate + both get_db references exactly as the endpoints
     # resolve them (object identity is the dependency_overrides key):
     # - auto_replies/intents/reply_objects/friends gate on get_current_admin
-    # - requests gates on get_current_manager; messages/search on
+    # - requests gates on get_current_request_worker_or_viewer; messages/search on
     #   get_current_staff
     # - get_db is unified (R3-M26): deps.get_db IS session.get_db, so both
     #   override keys below now point at the same function object
     app.dependency_overrides[deps_admin] = _fake_user
-    app.dependency_overrides[deps_manager] = _fake_user
     app.dependency_overrides[deps_staff] = _fake_user
     app.dependency_overrides[deps_admin_or_viewer] = _fake_user
     app.dependency_overrides[deps_manager_or_viewer] = _fake_user
     app.dependency_overrides[deps_staff_or_viewer] = _fake_user
+    app.dependency_overrides[deps_request_worker_or_viewer] = _fake_user
     app.dependency_overrides[deps_get_db] = _stub_db
     app.dependency_overrides[session_get_db] = _stub_db
     # Plain TestClient without the lifespan context manager: none of these
@@ -104,11 +104,11 @@ def client():
     # lifespan avoids a real DB bootstrap requirement entirely.
     yield TestClient(app)
     app.dependency_overrides.pop(deps_admin, None)
-    app.dependency_overrides.pop(deps_manager, None)
     app.dependency_overrides.pop(deps_staff, None)
     app.dependency_overrides.pop(deps_admin_or_viewer, None)
     app.dependency_overrides.pop(deps_manager_or_viewer, None)
     app.dependency_overrides.pop(deps_staff_or_viewer, None)
+    app.dependency_overrides.pop(deps_request_worker_or_viewer, None)
     app.dependency_overrides.pop(deps_get_db, None)
     app.dependency_overrides.pop(session_get_db, None)
 

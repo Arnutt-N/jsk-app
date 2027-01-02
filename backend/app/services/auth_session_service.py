@@ -24,7 +24,7 @@ from enum import Enum
 from typing import Optional
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import Select, delete, exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import REFRESH_TOKEN_EXPIRE_DAYS, create_refresh_token
@@ -218,6 +218,24 @@ async def rotate_refresh_session(
         outcome=RotationOutcome.REUSE_DETECTED,
         family_id=existing.family_id,
         user_id=existing.user_id,
+    )
+
+
+def signed_in_user(user_id: int, family_id: str | None) -> Select[tuple[User]]:
+    """Query for the account behind an access token.
+
+    It finds nobody once the session family is signed out or revoked, so the
+    token stops at logout instead of at its own expiry. Tokens issued before
+    the family claim existed name none; they expire within
+    ACCESS_TOKEN_EXPIRE_MINUTES.
+    """
+    query = select(User).where(User.id == user_id)
+    if not family_id:
+        return query
+    return query.where(
+        exists().where(
+            AuthSession.family_id == family_id, AuthSession.status == STATUS_ACTIVE
+        )
     )
 
 

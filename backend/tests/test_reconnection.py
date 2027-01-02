@@ -4,18 +4,11 @@ Tests for reconnection and state recovery:
 - Rate limit state (may reset on reconnect - verify behavior)
 - Room must be rejoined after reconnect
 """
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def mock_live_chat_auth():
-    with patch(
-        "app.services.ws_session.auth.authenticate_ws_user",
-        new=AsyncMock(return_value="1"),
-    ):
-        yield
+pytestmark = pytest.mark.usefixtures("signed_in_socket")
 
 
 class TestReconnection:

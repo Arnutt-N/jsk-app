@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from app.schemas.ws_events import WSErrorCode, WSEventType
 from app.services.analytics_service import analytics_service
 from app.services.ws_session import (
     authenticate_ws_ticket,
+    end_ws_if_access_lost,
     handle_auth,
     handle_claim_session,
     handle_close_session,
@@ -21,6 +23,8 @@ from app.services.ws_session import (
     handle_send_message,
     handle_transfer_session,
     log_ws_event,
+    send_message_failed,
+    watch_ws_access,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,6 +61,7 @@ async def websocket_endpoint(
     admin_id: Optional[str] = None
     current_room: Optional[str] = None
     message_start_time: Optional[float] = None
+    access_watch: Optional[asyncio.Task[None]] = None
 
     # CROSS-ORIGIN: ticket from URL query param (bypasses SameSite=Lax).
     if ticket:
@@ -87,6 +92,8 @@ async def websocket_endpoint(
 
     try:
         while True:
+            if admin_id and access_watch is None:
+                access_watch = asyncio.create_task(watch_ws_access(websocket, int(admin_id)))
             message_start_time = time.time()
             data = await websocket.receive_json()
             msg_type = data.get("type")
@@ -177,6 +184,18 @@ async def websocket_endpoint(
                     "payload": {"server_time": timestamp},
                     "timestamp": timestamp
                 })
+                continue
+
+            # The account can lose access while the window stays open.
+            try:
+                if await end_ws_if_access_lost(websocket, admin_id_int):
+                    break
+            except Exception:
+                logger.warning("WebSocket access check failed for admin %s", admin_id, exc_info=True)
+                await send_message_failed(
+                    websocket, payload.get("temp_id"),
+                    "Could not check your access. Please try again.", timestamp, retryable=True,
+                )
                 continue
 
             # === JOIN ROOM ===
@@ -283,6 +302,8 @@ async def websocket_endpoint(
         logger.error(f"WebSocket error: {e}")
         ws_health_monitor.record_error("websocket_exception")
     finally:
+        if access_watch:
+            access_watch.cancel()
         if admin_id:
             # In-process bucket only: the Redis fixed window must survive a
             # routine disconnect, else reconnect restores a full flood

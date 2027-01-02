@@ -25,6 +25,7 @@ from app.core.http_rate_limit import http_rate_limit
 from app.core.rate_limiter import SlidingWindowLimiter
 from app.core.redis_client import redis_client
 from app.core.security import (
+    SESSION_FAMILY_CLAIM,
     create_access_token,
     get_password_hash_async,
     verify_password_async,
@@ -170,6 +171,15 @@ async def _find_admin_by_identifier(
     return by_email.scalars().first()
 
 
+def _issue_access_token(user_id: int, family_id: str) -> str:
+    """Access token tied to its session family, so logout ends it at once."""
+    return create_access_token(
+        subject=user_id,
+        expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
+        additional_claims={SESSION_FAMILY_CLAIM: family_id},
+    )
+
+
 async def _login_failed(db: AsyncSession, username_masked: str) -> NoReturn:
     """Audit + reject any failed login. Never reveals which check failed."""
     await create_audit_log(
@@ -222,12 +232,8 @@ async def login(
     if not user.is_active:
         await _login_failed(db, username_masked)
 
-    access_token = create_access_token(
-        subject=user.id,
-        expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-    )
-
-    refresh_token, _family_id = await create_session_family(db, user.id)
+    refresh_token, family_id = await create_session_family(db, user.id)
+    access_token = _issue_access_token(user.id, family_id)
     csrf_token = issue_csrf_token()
     set_auth_cookies(response, access=access_token, refresh=refresh_token, csrf=csrf_token)
 
@@ -609,10 +615,7 @@ async def refresh(
             detail="Invalid refresh token",
         )
 
-    access_token = create_access_token(
-        subject=user.id,
-        expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-    )
+    access_token = _issue_access_token(user.id, rotation.family_id)
     csrf_token = issue_csrf_token()
     set_auth_cookies(
         response, access=access_token, refresh=rotation.refresh_token, csrf=csrf_token
@@ -706,7 +709,13 @@ async def migrate_session(
         )
 
     payload = verify_token(credentials.credentials)
-    if not payload or payload.get("type") != "access":
+    # A legacy token never names a session family. One that does was copied from
+    # a cookie, and trading it here would outlive that session's logout.
+    if (
+        not payload
+        or payload.get("type") != "access"
+        or payload.get(SESSION_FAMILY_CLAIM)
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication credentials",
@@ -739,10 +748,7 @@ async def migrate_session(
 
     refresh_token, family_id = await create_session_family(db, user.id)
     csrf_token = issue_csrf_token()
-    access_token = create_access_token(
-        subject=user.id,
-        expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-    )
+    access_token = _issue_access_token(user.id, family_id)
     set_auth_cookies(response, access=access_token, refresh=refresh_token, csrf=csrf_token)
 
     await create_audit_log(

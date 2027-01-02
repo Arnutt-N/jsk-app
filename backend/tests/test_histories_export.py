@@ -72,17 +72,32 @@ async def test_messages_limit_clamped(test_client, seeded_conversation):
 
 
 @pytest.mark.asyncio
-async def test_csv_export_streams_with_rfc5987_filename(test_client, seeded_conversation):
-    Session, uid, line_id = seeded_conversation
+async def test_csv_export_streams_with_rfc5987_filename(staff, seeded_conversation):
+    _, _, line_id = seeded_conversation
 
-    async def _override():
-        yield SimpleNamespace(id=1, role=UserRole.ADMIN, is_active=True)
+    resp = staff["ADMIN"].get(f"/admin/export/conversations/{line_id}/csv")
 
-    app.dependency_overrides[api_deps.get_current_user] = _override
-    try:
-        resp = test_client.get(f"/api/v1/admin/export/conversations/{line_id}/csv")
-        assert resp.status_code == 200
-        assert "text/csv" in resp.headers["content-type"]
-        assert "filename*=" in resp.headers["content-disposition"]
-    finally:
-        app.dependency_overrides.clear()
+    assert resp.status_code == 200
+    assert "text/csv" in resp.headers["content-type"]
+    assert "filename*=" in resp.headers["content-disposition"]
+
+
+@pytest.mark.asyncio
+async def test_each_conversation_download_leaves_a_record(staff, seeded_conversation):
+    _, uid, line_id = seeded_conversation
+    admin = staff["ADMIN"]
+
+    codes = [
+        admin.get(f"/admin/export/conversations/{line_id}/{file_format}").status_code
+        for file_format in ("csv", "pdf")
+    ]
+    refused = staff["VIEWER"].get(f"/admin/export/conversations/{line_id}/csv")
+
+    rows = staff.audit_rows("export_conversation", uid)
+    assert codes == [200, 200]
+    assert refused.status_code == 403
+    assert [(row.admin_id, row.details) for row in rows] == [
+        (admin.user_id, {"format": "csv"}), (admin.user_id, {"format": "pdf"}),
+    ]
+    # The record names the internal account id, never the citizen's LINE id.
+    assert line_id not in f"{[row.resource_id for row in rows]}{[row.details for row in rows]}"

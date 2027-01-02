@@ -5,18 +5,11 @@ Tests for multiple operators handling:
 - operator_left broadcast when operator leaves
 - Message broadcast reaches all operators in room
 """
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def mock_live_chat_auth():
-    with patch(
-        "app.services.ws_session.auth.authenticate_ws_user",
-        new=AsyncMock(return_value="1"),
-    ):
-        yield
+pytestmark = pytest.mark.usefixtures("signed_in_socket")
 
 
 def drain_auth(ws):

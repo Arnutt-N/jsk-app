@@ -87,7 +87,9 @@ class _FakeDB:
         # a stub user so the pre-existing assignment tests keep passing.
         if pk == 999999:
             return None
-        return SimpleNamespace(id=pk, username=f"user-{pk}")
+        return SimpleNamespace(
+            id=pk, username=f"user-{pk}", role=UserRole.AGENT, is_active=True
+        )
 
 
 def test_create_comment_ignores_forged_user_id_query_param():
@@ -106,9 +108,10 @@ def test_create_comment_ignores_forged_user_id_query_param():
 
     app.dependency_overrides[session_get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_admin] = _override_get_current_admin
-    app.dependency_overrides[deps.get_current_manager] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_admin_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_manager_or_viewer] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_staff_or_viewer] = _override_get_current_admin
 
     client = TestClient(app)
@@ -190,9 +193,10 @@ def _patch_admin_overrides(fake_db: _FakeDB):
 
     app.dependency_overrides[session_get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_admin] = _override_get_current_admin
-    app.dependency_overrides[deps.get_current_manager] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_admin_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_manager_or_viewer] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_staff_or_viewer] = _override_get_current_admin
 
     def teardown():
@@ -343,7 +347,7 @@ def test_unassign_request_forbidden_for_agent_role():
 
     async def _override_get_current_admin():
         return SimpleNamespace(
-            id=3,
+            id=AGENT_ID,
             username="agent-user",
             display_name="Agent User",
             role=UserRole.AGENT,
@@ -351,9 +355,10 @@ def test_unassign_request_forbidden_for_agent_role():
 
     app.dependency_overrides[session_get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_admin] = _override_get_current_admin
-    app.dependency_overrides[deps.get_current_manager] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_admin_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_manager_or_viewer] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_staff_or_viewer] = _override_get_current_admin
 
     client = TestClient(app)
@@ -378,7 +383,12 @@ def test_unassign_request_forbidden_for_agent_role():
 # ---------------------------------------------------------------------------
 
 
-def _build_editable_request(request_id: int = 50) -> SimpleNamespace:
+AGENT_ID = 3
+
+
+def _build_editable_request(
+    request_id: int = 50, assigned_agent_id: int | None = None
+) -> SimpleNamespace:
     """A PENDING request carrying all editable details/contact fields."""
     return SimpleNamespace(
         id=request_id,
@@ -386,7 +396,7 @@ def _build_editable_request(request_id: int = 50) -> SimpleNamespace:
         completed_at=None,
         priority="LOW",
         due_date=None,
-        assigned_agent_id=None,
+        assigned_agent_id=assigned_agent_id,
         assigned_by_id=None,
         topic_category="ร้องเรียน/ร้องทุกข์",
         topic_subcategory="เดิม",
@@ -588,7 +598,7 @@ def test_assign_request_still_works_after_refactor():
 
 # ---------------------------------------------------------------------------
 # Manager-tier (DIRECTOR/HEAD) access tests (Phase 1 — dead-policy fix).
-# DIRECTOR/HEAD now reach request endpoints via get_current_manager.
+# DIRECTOR/HEAD now reach request endpoints via get_current_request_worker.
 # DEFAULT_POLICY grants them assign/self-assign but NOT revert_approval
 # or edit_request_details, so the inner can_* guards must still fire.
 # ---------------------------------------------------------------------------
@@ -600,7 +610,7 @@ def _patch_manager_overrides(fake_db, role=UserRole.DIRECTOR):
     async def _override_get_db():
         yield fake_db
 
-    async def _override_get_current_manager():
+    async def _override_supervisor():
         return SimpleNamespace(
             id=9,
             username="director-user",
@@ -609,8 +619,8 @@ def _patch_manager_overrides(fake_db, role=UserRole.DIRECTOR):
         )
 
     app.dependency_overrides[session_get_db] = _override_get_db
-    app.dependency_overrides[deps.get_current_admin] = _override_get_current_manager
-    app.dependency_overrides[deps.get_current_manager] = _override_get_current_manager
+    app.dependency_overrides[deps.get_current_admin] = _override_supervisor
+    app.dependency_overrides[deps.get_current_request_worker] = _override_supervisor
 
     def _teardown():
         app.dependency_overrides.clear()
@@ -689,7 +699,7 @@ def _patch_agent_overrides(fake_db):
 
     async def _override_get_current_admin():
         return SimpleNamespace(
-            id=3,
+            id=AGENT_ID,
             username="agent-user",
             display_name="Agent User",
             role=UserRole.AGENT,
@@ -697,9 +707,10 @@ def _patch_agent_overrides(fake_db):
 
     app.dependency_overrides[session_get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_admin] = _override_get_current_admin
-    app.dependency_overrides[deps.get_current_manager] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_admin_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_manager_or_viewer] = _override_get_current_admin
+    app.dependency_overrides[deps.get_current_request_worker_or_viewer] = _override_get_current_admin
     app.dependency_overrides[deps.get_current_staff_or_viewer] = _override_get_current_admin
 
     def _teardown():
@@ -710,7 +721,7 @@ def _patch_agent_overrides(fake_db):
 
 def test_edit_details_forbidden_for_agent_role():
     fake_db = _FakeDB()
-    fake_request = _build_editable_request(request_id=60)
+    fake_request = _build_editable_request(request_id=60, assigned_agent_id=AGENT_ID)
     fake_db._fake_request = fake_request
     teardown = _patch_agent_overrides(fake_db)
 
@@ -730,7 +741,7 @@ def test_edit_details_forbidden_for_agent_role():
 
 def test_edit_contact_forbidden_for_agent_role():
     fake_db = _FakeDB()
-    fake_request = _build_editable_request(request_id=61)
+    fake_request = _build_editable_request(request_id=61, assigned_agent_id=AGENT_ID)
     fake_db._fake_request = fake_request
     teardown = _patch_agent_overrides(fake_db)
 
@@ -758,7 +769,7 @@ def test_workflow_patch_not_blocked_by_details_guard_for_agent():
     the guard under test.
     """
     fake_db = _FakeDB()
-    fake_request = _build_editable_request(request_id=62)
+    fake_request = _build_editable_request(request_id=62, assigned_agent_id=AGENT_ID)
     fake_db._fake_request = fake_request
     teardown = _patch_agent_overrides(fake_db)
 
@@ -919,7 +930,7 @@ def test_workflow_only_patch_logs_no_edit_audit():
 def test_pending_to_completed_rejected_without_assign_permission():
     """The headline defect: an AGENT skipping straight to COMPLETED."""
     fake_db = _FakeDB()
-    fake_request = _build_editable_request(request_id=80)
+    fake_request = _build_editable_request(request_id=80, assigned_agent_id=AGENT_ID)
     fake_db._fake_request = fake_request
     teardown = _patch_agent_overrides(fake_db)  # AGENT: no can_assign
 
@@ -943,7 +954,7 @@ def test_pending_to_completed_rejected_without_assign_permission():
 
 def test_rejection_message_names_both_states_and_the_legal_moves():
     fake_db = _FakeDB()
-    fake_db._fake_request = _build_editable_request(request_id=81)
+    fake_db._fake_request = _build_editable_request(request_id=81, assigned_agent_id=AGENT_ID)
     teardown = _patch_agent_overrides(fake_db)
 
     client = TestClient(app)
@@ -1112,7 +1123,7 @@ def test_permission_denial_wins_over_transition_validity():
     403 must win. Authorization is decided before workflow validity, so a
     caller who may not touch the row learns nothing about its state."""
     fake_db = _FakeDB()
-    fake_request = _build_editable_request(request_id=84)
+    fake_request = _build_editable_request(request_id=84, assigned_agent_id=AGENT_ID)
     fake_db._fake_request = fake_request
     teardown = _patch_agent_overrides(fake_db)  # AGENT: no edit_request_details
 
@@ -1460,9 +1471,10 @@ def test_request_search_escapes_like_wildcards():
 
     app.dependency_overrides[session_get_db] = _override_get_db
     app.dependency_overrides[deps.get_current_admin] = _override_admin
-    app.dependency_overrides[deps.get_current_manager] = _override_admin
+    app.dependency_overrides[deps.get_current_request_worker] = _override_admin
     app.dependency_overrides[deps.get_current_admin_or_viewer] = _override_admin
     app.dependency_overrides[deps.get_current_manager_or_viewer] = _override_admin
+    app.dependency_overrides[deps.get_current_request_worker_or_viewer] = _override_admin
     app.dependency_overrides[deps.get_current_staff_or_viewer] = _override_admin
 
     client = TestClient(app)

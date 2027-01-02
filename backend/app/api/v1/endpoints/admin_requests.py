@@ -7,7 +7,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_admin, get_current_manager, get_current_manager_or_viewer
+from app.api.deps import (
+    get_current_admin,
+    get_current_manager_or_viewer,
+    get_current_request_worker,
+    get_current_request_worker_or_viewer,
+)
 from app.core.audit import create_audit_log
 from app.core.date_windows import bangkok_today_start_utc, day_bounds_utc
 from app.core.permissions import (
@@ -15,6 +20,8 @@ from app.core.permissions import (
     can_edit_request_details,
     can_revert_approval,
     can_self_assign,
+    can_work_on_requests,
+    works_only_on_own_requests,
 )
 from app.core.pii_masking import mask_viewer_contacts, viewer_search_columns
 from app.core.query_utils import escape_ilike
@@ -47,6 +54,51 @@ class RequestStats(BaseModel):
 class StatusUpdate(BaseModel):
     status: RequestStatus
     assigned_agent_id: int | None = None
+
+
+async def _load_request_for(
+    db: AsyncSession, request_id: int, current_admin: User
+) -> ServiceRequest:
+    """The request, or 404; 403 when an agent asks for one assigned to somebody else."""
+    result = await db.execute(select(ServiceRequest).where(ServiceRequest.id == request_id))
+    request = result.scalar_one_or_none()
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found")
+    if (
+        works_only_on_own_requests(current_admin.role)
+        and request.assigned_agent_id != current_admin.id
+    ):
+        raise HTTPException(status_code=403, detail="คำร้องนี้ไม่ได้มอบหมายให้คุณ")
+    return request
+
+
+async def _require_assignable(db: AsyncSession, user_id: int) -> None:
+    """Refuse an account that could not open the request it would be given."""
+    agent = await db.get(User, user_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Assigned agent not found")
+    if not agent.is_active or not can_work_on_requests(agent.role):
+        raise HTTPException(
+            status_code=422,
+            detail="มอบหมายให้บัญชีนี้ไม่ได้ เพราะบัญชีถูกปิดหรือไม่มีสิทธิ์ทำงานกับคำร้อง",
+        )
+
+
+async def _audit_assignment(
+    db: AsyncSession,
+    current_admin: User,
+    request_id: int,
+    from_agent_id: int | None,
+    to_agent_id: int,
+) -> None:
+    await create_audit_log(
+        db=db,
+        admin_id=current_admin.id,
+        action="assign",
+        resource_type="service_request",
+        resource_id=str(request_id),
+        details={"from_agent_id": from_agent_id, "to_agent_id": to_agent_id},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +150,9 @@ async def create_request(
     current_admin: User = Depends(get_current_admin),
 ):
     """สร้างคำร้องใหม่โดยแอดมิน (รองรับหลายช่องทาง)"""
+    if body.assigned_agent_id is not None:
+        await _require_assignable(db, body.assigned_agent_id)
+
     # สร้าง attachments JSONB จาก attachment_ids
     attachments: list[dict] = []
     if body.attachment_ids:
@@ -152,6 +207,9 @@ async def create_request(
     )
 
     db.add(request)
+    if body.assigned_agent_id is not None:
+        await db.flush()
+        await _audit_assignment(db, current_admin, request.id, None, body.assigned_agent_id)
     await db.commit()
     await db.refresh(request)
     return request
@@ -305,9 +363,9 @@ async def list_requests(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
-    current_admin: User = Depends(get_current_manager_or_viewer)
+    current_admin: User = Depends(get_current_request_worker_or_viewer)
 ):
-    """List all service requests with filtering and search."""
+    """List service requests with filtering and search; an agent gets only their own."""
     if start_date and end_date and start_date > end_date:
         raise HTTPException(status_code=400, detail="start_date must not be after end_date")
 
@@ -319,7 +377,9 @@ async def list_requests(
         .offset(skip)
         .limit(limit)
     )
-    
+
+    if works_only_on_own_requests(current_admin.role):
+        query = query.where(ServiceRequest.assigned_agent_id == current_admin.id)
     if status:
         query = query.where(ServiceRequest.status == status)
     if category:
@@ -362,12 +422,9 @@ async def list_requests(
 
 
 @router.get("/{request_id}", response_model=ServiceRequestResponse)
-async def get_request_detail(request_id: int, db: AsyncSession = Depends(get_db), current_admin: User = Depends(get_current_manager_or_viewer)):
+async def get_request_detail(request_id: int, db: AsyncSession = Depends(get_db), current_admin: User = Depends(get_current_request_worker_or_viewer)):
     """Get full details of a specific request."""
-    result = await db.execute(select(ServiceRequest).where(ServiceRequest.id == request_id))
-    request = result.scalar_one_or_none()
-    if not request:
-        raise HTTPException(status_code=404, detail="Request not found")
+    request = await _load_request_for(db, request_id, current_admin)
     return mask_viewer_contacts(ServiceRequestResponse.model_validate(request).model_dump(), current_admin.role)
 
 class RequestUpdate(BaseModel):
@@ -410,10 +467,22 @@ EDITABLE_DETAIL_CONTACT_FIELDS = (
 )
 
 
+def _names_new_assignee(update_data, request) -> bool:
+    """Whether the edit gives the request to somebody who does not hold it yet."""
+    return (
+        update_data.assigned_agent_id is not None
+        and update_data.assigned_agent_id != request.assigned_agent_id
+    )
+
+
 def _check_assignment_permissions(update_data, request, current_admin) -> None:
     """Permission check on assignment changes."""
+    if works_only_on_own_requests(current_admin.role) and (
+        update_data.assigned_by_id is not None or update_data.user_id is not None
+    ):
+        raise HTTPException(status_code=403, detail="คุณไม่มีสิทธิ์แก้ผู้มอบหมายหรือผู้ใช้ที่ผูกกับคำร้อง")
     is_changing_assignee = (
-        (update_data.assigned_agent_id is not None and update_data.assigned_agent_id != request.assigned_agent_id)
+        _names_new_assignee(update_data, request)
         or (update_data.unassign and request.assigned_agent_id is not None)
     )
     if is_changing_assignee:
@@ -494,6 +563,17 @@ def _check_workflow_guards(update_data, request, current_admin) -> tuple[bool, b
                 status_code=422,
                 detail=describe_invalid_transition(request.status, update_data.status),
             )
+        # Closing a request is the approval, so the person who did the work
+        # cannot do it for themselves.
+        if (
+            update_data.status == RequestStatus.COMPLETED
+            and request.status != RequestStatus.COMPLETED
+            and not can_assign(current_admin.role)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="คุณไม่มีสิทธิ์อนุมัติปิดคำร้อง กรุณาส่งอนุมัติ",
+            )
 
     return is_revert_from_completed, is_forced_transition
 
@@ -501,11 +581,10 @@ def _check_workflow_guards(update_data, request, current_admin) -> tuple[bool, b
 async def _apply_status_and_assignment(
     request, update_data, db, current_admin, is_revert_from_completed
 ) -> None:
-    """Mutate status/priority/due_date/assignment (+ unassign audit row)."""
-    if update_data.assigned_agent_id is not None:
-        agent = await db.get(User, update_data.assigned_agent_id)
-        if not agent:
-            raise HTTPException(status_code=404, detail="Assigned agent not found")
+    """Mutate status/priority/due_date/assignment (+ assign/unassign audit rows)."""
+    is_new_assignee = _names_new_assignee(update_data, request)
+    if is_new_assignee:
+        await _require_assignable(db, update_data.assigned_agent_id)
     if update_data.assigned_by_id is not None:
         assigner = await db.get(User, update_data.assigned_by_id)
         if not assigner:
@@ -536,6 +615,11 @@ async def _apply_status_and_assignment(
             },
         )
     elif update_data.assigned_agent_id is not None:
+        if is_new_assignee:
+            await _audit_assignment(
+                db, current_admin, request.id,
+                request.assigned_agent_id, update_data.assigned_agent_id,
+            )
         request.assigned_agent_id = update_data.assigned_agent_id
         # Auto-record who assigned (used for audit / Telegram notification routing)
         if update_data.assigned_agent_id != current_admin.id:
@@ -690,7 +774,7 @@ async def update_request(
     request_id: int,
     update_data: RequestUpdate,
     db: AsyncSession = Depends(get_db),
-    current_admin: User = Depends(get_current_manager)
+    current_admin: User = Depends(get_current_request_worker)
 ):
     """Update request status, priority, due date or assign an agent.
 
@@ -699,16 +783,13 @@ async def update_request(
       - Reassigning to ANOTHER user: requires can_assign(current_admin.role)
       - Self-assigning (assigned_agent_id == current_admin.id):
         requires can_self_assign(current_admin.role)
-      - Status transitions, priority, due_date edits: any admin role
+      - Status transitions, priority, due_date edits: any admin role, and an
+        agent on a request assigned to them
+      - Approval (-> COMPLETED): requires can_assign(current_admin.role)
       - Details/contact field edits: requires
         can_edit_request_details(current_admin.role)
     """
-    query = select(ServiceRequest).where(ServiceRequest.id == request_id)
-    result = await db.execute(query)
-    request = result.scalar_one_or_none()
-
-    if not request:
-        raise HTTPException(status_code=404, detail="Request not found")
+    request = await _load_request_for(db, request_id, current_admin)
 
     _check_assignment_permissions(update_data, request, current_admin)
 
@@ -752,12 +833,7 @@ async def delete_request(
     current_admin: User = Depends(get_current_admin)
 ):
     """Delete a service request permanently (audit-logged)."""
-    query = select(ServiceRequest).where(ServiceRequest.id == request_id)
-    result = await db.execute(query)
-    request = result.scalar_one_or_none()
-
-    if not request:
-        raise HTTPException(status_code=404, detail="Request not found")
+    request = await _load_request_for(db, request_id, current_admin)
 
     await create_audit_log(
         db=db,
@@ -775,12 +851,10 @@ async def create_comment(
     request_id: int,
     comment_data: RequestCommentCreate,
     db: AsyncSession = Depends(get_db),
-    current_admin: User = Depends(get_current_manager)
+    current_admin: User = Depends(get_current_request_worker)
 ):
     """Add a new internal comment to a request."""
-    result = await db.execute(select(ServiceRequest).where(ServiceRequest.id == request_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Service request not found")
+    await _load_request_for(db, request_id, current_admin)
 
     admin_id = int(current_admin.id)
     comment = RequestComment(
@@ -803,8 +877,10 @@ async def create_comment(
     )
 
 @router.get("/{request_id}/comments", response_model=list[RequestCommentResponse])
-async def list_comments(request_id: int, db: AsyncSession = Depends(get_db), current_admin: User = Depends(get_current_manager_or_viewer)):
+async def list_comments(request_id: int, db: AsyncSession = Depends(get_db), current_admin: User = Depends(get_current_request_worker_or_viewer)):
     """List all internal comments for a specific request."""
+    if works_only_on_own_requests(current_admin.role):
+        await _load_request_for(db, request_id, current_admin)
     query = (
         select(RequestComment, User.display_name)
         .join(User, RequestComment.user_id == User.id)

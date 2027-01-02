@@ -464,6 +464,22 @@ def can_self_assign(role: UserRole | str | None) -> bool:
     return _check(role, KEY_SELF_ASSIGN)
 
 
+def can_work_on_requests(role: UserRole | str | None) -> bool:
+    """Whether `role` can be responsible for a request and work on it.
+
+    Managers work on every request. An AGENT works only on requests assigned to
+    them (owner decision 2027-01-02); see `works_only_on_own_requests`.
+    """
+    if can(role, KEY_ACCESS_MANAGER_ENDPOINTS):
+        return True
+    return role == UserRole.AGENT and can(role, KEY_ACCESS_STAFF_ENDPOINTS)
+
+
+def works_only_on_own_requests(role: UserRole | str | None) -> bool:
+    """Whether `role` reaches a request only when it is assigned to them."""
+    return can_work_on_requests(role) and not can(role, KEY_ACCESS_MANAGER_ENDPOINTS)
+
+
 def can_edit_permission_settings(role: UserRole | str | None) -> bool:
     """Whether `role` can read/edit the permission_settings table."""
     return _check(role, KEY_EDIT_SETTINGS)

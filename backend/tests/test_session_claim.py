@@ -23,13 +23,7 @@ from app.schemas.message import message_payload_dict
 from tests.identity_helpers import make_line_user_fields
 
 
-@pytest.fixture(autouse=True)
-def mock_live_chat_auth():
-    with patch(
-        "app.services.ws_session.auth.authenticate_ws_user",
-        new=AsyncMock(return_value="1"),
-    ):
-        yield
+pytestmark = pytest.mark.usefixtures("signed_in_socket")
 
 
 class SessionStub(BaseModel):
