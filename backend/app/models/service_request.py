@@ -16,9 +16,9 @@ class RequestStatus(str, enum.Enum):
                           - assigned_agent_id IS NOT NULL -> "รอรับเรื่อง" (assigned, awaiting acknowledgement)
     ACKNOWLEDGED       -> Assignee acknowledged the assignment. "รอดำเนินการ" (queued).
     IN_PROGRESS        -> Assignee actively working. "กำลังดำเนินการ".
-    AWAITING_APPROVAL  -> Work done, awaiting supervisor approval. "รออนุมัติ".
-    COMPLETED          -> Approved and closed. "เสร็จสิ้น".
-    REJECTED           -> Declined by supervisor. "ปฏิเสธ".
+    AWAITING_APPROVAL  -> Sent to a head or director before closing. "รออนุมัติ".
+    COMPLETED          -> Closed. "เสร็จสิ้น".
+    REJECTED           -> Declined. "ปฏิเสธ".
     """
 
     PENDING = "PENDING"

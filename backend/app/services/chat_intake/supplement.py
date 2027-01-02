@@ -14,7 +14,8 @@ from uuid import uuid4
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.service_request import RequestStatus, ServiceRequest
+from app.core.request_workflow import CLOSED_STATUSES
+from app.models.service_request import ServiceRequest
 from app.models.user import User
 from app.services import staff_alerts
 from app.services.chat_intake.cards import (
@@ -61,7 +62,6 @@ from app.services.chat_intake.transitions import (
 from app.services.service_request_intake import media_attachment
 
 TARGET_FIELD = "supplement_target"
-CLOSED_STATUSES = (RequestStatus.COMPLETED, RequestStatus.REJECTED)
 CONFIRM_COMMAND = "ยืนยันเพิ่มรูป"
 _LIST_LIMIT = 5
 

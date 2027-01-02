@@ -41,8 +41,8 @@ from app.models.user import UserRole
     [
         (UserRole.SUPER_ADMIN, True),
         (UserRole.ADMIN, True),
-        (UserRole.DIRECTOR, False),  # default policy excludes
-        (UserRole.HEAD, False),
+        (UserRole.DIRECTOR, True),
+        (UserRole.HEAD, True),
         (UserRole.AGENT, False),
         (UserRole.USER, False),
         (None, False),
@@ -55,7 +55,7 @@ def test_can_revert_approval(role, expected):
 def test_can_revert_approval_string_input():
     """String role values are accepted for JSON round-trip safety."""
     assert can_revert_approval("ADMIN") is True
-    assert can_revert_approval("DIRECTOR") is False
+    assert can_revert_approval("AGENT") is False
     with pytest.raises(ValueError):
         can_revert_approval("UNKNOWN_ROLE")
 
@@ -63,13 +63,13 @@ def test_can_revert_approval_string_input():
 def test_get_permission_summary_includes_revert():
     summary = get_permission_summary()
     assert "revert_approval_allowed_roles" in summary
-    assert summary["revert_approval_allowed_roles"] == ["ADMIN", "SUPER_ADMIN"]
+    assert summary["revert_approval_allowed_roles"] == ["ADMIN", "DIRECTOR", "HEAD", "SUPER_ADMIN"]
 
 
 def test_default_policy_has_revert_key():
     assert KEY_REVERT in DEFAULT_POLICY
     assert DEFAULT_POLICY[KEY_REVERT] == frozenset(
-        {UserRole.SUPER_ADMIN, UserRole.ADMIN}
+        {UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.DIRECTOR, UserRole.HEAD}
     )
 
 
@@ -301,9 +301,9 @@ def test_registry_access_gate_metadata_module_and_level():
     assert staff_meta.level == 1  # LEVEL_VIEW
 
 
-def test_all_permission_keys_count_is_23():
-    """P1.2a brought the registry from 16 to 19; NEW-3 adds access_live_chat -> 20; D7 adds manage_credentials, edit_business_hours -> 22; shared taxonomy adds manage_taxonomy -> 23."""
-    assert len(ALL_PERMISSION_KEYS) == 23
+def test_all_permission_keys_count_is_25():
+    """P1.2a brought the registry from 16 to 19; NEW-3 adds access_live_chat -> 20; D7 adds manage_credentials, edit_business_hours -> 22; shared taxonomy adds manage_taxonomy -> 23; closing and rejecting add complete_request, reject_request -> 25."""
+    assert len(ALL_PERMISSION_KEYS) == 25
 
 
 def test_registry_taxonomy_key_metadata_module_and_level():

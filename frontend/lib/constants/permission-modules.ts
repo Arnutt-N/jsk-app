@@ -11,9 +11,7 @@
  * page prefers the live registry served by GET /permissions and falls back
  * to this constant only when the API omits it; an integrity test
  * (permission-modules.test.ts) asserts the key set, module grouping, and
- * level tags here stay aligned with the backend's 23 keys (16 original +
- * 3 P1.2a access-gate keys + 1 NEW-3 live-chat WS gate key + 2 D7 granular
- * keys + 1 shared-taxonomy key).
+ * level tags here stay aligned with the backend's 25 keys.
  */
 
 export const MODULE = {
@@ -41,7 +39,7 @@ interface ModuleMeta {
 export const MODULE_META: Record<Module, ModuleMeta> = {
   service_requests: {
     labelTh: 'คำร้องบริการ',
-    descriptionTh: 'การมอบหมาย รับเรื่อง แก้ไข และยกเลิกการอนุมัติคำร้อง',
+    descriptionTh: 'การมอบหมาย รับเรื่อง แก้ไข ปิด ปฏิเสธ และเปิดคำร้องขึ้นมาใหม่',
   },
   chatbot: {
     labelTh: 'แชตบอต',
@@ -100,7 +98,9 @@ export interface PermissionKeyMeta {
 export const PERMISSION_REGISTRY: readonly PermissionKeyMeta[] = [
   // Service Requests
   { key: 'edit_request_details', label: 'แก้ไขข้อมูลคำร้อง (รายละเอียด/ผู้ติดต่อ)', module: 'service_requests', level: 2 },
-  { key: 'revert_approval', label: 'ยกเลิกการอนุมัติ', module: 'service_requests', level: 2 },
+  { key: 'complete_request', label: 'ปิดคำร้อง (เสร็จสิ้น)', module: 'service_requests', level: 2 },
+  { key: 'reject_request', label: 'ปฏิเสธคำร้อง', module: 'service_requests', level: 2 },
+  { key: 'revert_approval', label: 'เปิดคำร้องที่ปิดหรือปฏิเสธแล้วขึ้นมาใหม่', module: 'service_requests', level: 2 },
   { key: 'assign_request', label: 'มอบหมายงานให้ผู้อื่น', module: 'service_requests', level: 3 },
   { key: 'self_assign_request', label: 'รับเรื่องเอง (self-assign)', module: 'service_requests', level: 3 },
   // Chatbot

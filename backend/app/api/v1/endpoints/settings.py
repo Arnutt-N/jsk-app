@@ -20,7 +20,6 @@ from app.core.permissions import (
     can_self_assign,
     get_effective_capabilities,
     get_permission_summary,
-    invalidate_cache,
     load_policy,
 )
 from app.db.session import get_db
@@ -236,8 +235,8 @@ async def update_permissions(
 
     await db.commit()
 
-    # Refresh cache so the next request sees the new policy.
-    invalidate_cache()
+    # Refresh the cache so the next request sees the new policy. Do not empty it
+    # first: until the rows are read, every check would use DEFAULT_POLICY.
     await load_policy(db)
 
     summary = get_permission_summary()

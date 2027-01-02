@@ -56,12 +56,14 @@ import {
     STATUS_CHIP_COLORS,
     PRIORITY_CHIP_COLORS,
     canSetStatus,
+    canTransition,
+    isClosedStatus,
 } from '@/lib/constants/request-status';
 import { CATEGORIES, DRUG_REPORTING_SUBCATEGORIES, isValidCategory, isValidDrugReportingSubcategory } from '@/lib/constants/categories';
 import { AGENCIES } from '@/lib/constants/agencies';
 import { ThaiAddressCascade } from '@/components/forms/ThaiAddressCascade';
 import { FormSelect } from '@/components/forms/FormSelect';
-import { capabilityOf, usePermissions } from '@/lib/permissions';
+import { capabilityOf, statusRightsOf, usePermissions } from '@/lib/permissions';
 import { useAuth } from '@/contexts/AuthContext';
 import { ViewerHide, useIsViewer } from '@/components/admin/ViewerHide';
 import { useGuardedUpdate } from '@/hooks/useGuardedUpdate';
@@ -106,7 +108,12 @@ interface ServiceRequestDetail {
     assigned_agent_id?: number;
     assignee_name?: string;
     source?: string | null;
+    /** Who closed or rejected it; absent while open and for old requests. */
+    outcome?: { by_name: string | null; at: string; reason: string | null } | null;
 }
+
+/** Same limit as `RequestUpdate.reason` on the server. */
+const REASON_MAX_LENGTH = 2000;
 
 type RequestUpdatePayload = Record<string, unknown>;
 
@@ -305,7 +312,7 @@ export default function RequestDetailPage() {
     }>({ open: false, target: null, notes: '' });
     // P0: destructive-action confirmations
     const [rejectConfirm, setRejectConfirm] = useState<{ open: boolean; reason: string }>({ open: false, reason: '' });
-    const [forceCompleteConfirm, setForceCompleteConfirm] = useState(false);
+    const [closeConfirm, setCloseConfirm] = useState(false);
     // P1: manage-tab dirty-state tracking
     const [pendingTab, setPendingTab] = useState<string | null>(null);
 
@@ -335,7 +342,7 @@ export default function RequestDetailPage() {
     // Permission state for workflow button visibility.
     // - userId: numeric form of the logged-in user's id (AuthContext stores as string)
     // - isAssignee: this user is the one the request is assigned to
-    // - canApprove / canAssign: this user is a supervisor who can approve/reject/reassign
+    // - canApprove: this user is a supervisor (can_assign), who may reassign and skip steps
     const permissions = usePermissions();
     const canViewAuditLog = capabilityOf(permissions, 'view_audit_log');
     const { user } = useAuth();
@@ -472,6 +479,7 @@ export default function RequestDetailPage() {
         // 1. Prepare data for update (only if changed)
         const updates: Record<string, string | null> = {};
         if (manageFormData.status !== request.status) updates.status = manageFormData.status;
+        if (isManageRejecting) updates.reason = manageFormData.comment.trim();
         if (manageFormData.priority !== request.priority) updates.priority = manageFormData.priority;
 
         // Date handling: Handle empty string vs undefined
@@ -654,14 +662,16 @@ export default function RequestDetailPage() {
     };
 
     const handleReject = async () => {
-        await handleUpdateField({ status: 'REJECTED', reason: rejectConfirm.reason || undefined });
+        await handleUpdateField({ status: 'REJECTED', reason: rejectConfirm.reason.trim() });
         setRejectConfirm({ open: false, reason: '' });
     };
+    const [rejecting, guardedReject] = useGuardedUpdate<void>(handleReject);
 
-    const handleForceComplete = async () => {
+    const handleClose = async () => {
         await handleUpdateField({ status: 'COMPLETED' });
-        setForceCompleteConfirm(false);
+        setCloseConfirm(false);
     };
+    const [closing, guardedClose] = useGuardedUpdate<void>(handleClose);
 
     const handleEscalate = async (agency: string, reason: string) => {
         await handleUpdateField({
@@ -683,7 +693,7 @@ export default function RequestDetailPage() {
     const isViewer = useIsViewer();
     const isAssignee = userId !== null && request?.assigned_agent_id === userId;
     const canApprove = permissions?.can_assign ?? false;
-    const canRevertApproval = permissions?.can_revert_approval ?? false;
+    const statusRights = statusRightsOf(permissions);
     const canEditRequestDetails = permissions?.can_edit_request_details ?? false;
 
     // --- Workflow button gating (PR B: role-capped single row + overflow kebab) ---
@@ -692,14 +702,24 @@ export default function RequestDetailPage() {
     // actions live in the kebab so the visible row stays at <=2 (staff) / <=3
     // (supervisor) buttons.
     const reqStatus = request?.status;
-    const isActiveStatus = reqStatus !== 'COMPLETED' && reqStatus !== 'REJECTED';
+    const isActiveStatus = !isClosedStatus(reqStatus);
     const isDrugReport = request?.topic_category === 'แจ้งเบาะแสยาเสพติด';
     const showEscalateInKebab = isDrugReport && (isAssignee || canApprove) && isActiveStatus;
-    const showForceComplete = canApprove && reqStatus !== 'COMPLETED';
-    const showRevertToPending = canApprove && reqStatus !== 'PENDING' && reqStatus !== 'COMPLETED';
-    const showRevertApproval = reqStatus === 'COMPLETED' && canRevertApproval;
+    const canWorkOnIt = isAssignee || canApprove;
+    const canClose = canWorkOnIt && canSetStatus(reqStatus, 'COMPLETED', statusRights);
+    // Closing from outside the normal order skips steps.
+    const closingSkipsSteps = !canTransition(reqStatus, 'COMPLETED');
+    const showForceComplete = canClose && closingSkipsSteps && reqStatus !== 'COMPLETED';
+    const showSendForApproval = reqStatus === 'IN_PROGRESS' && canClose;
+    const showRevertToPending = canApprove && reqStatus !== 'PENDING' && reqStatus !== 'COMPLETED'
+        && canSetStatus(reqStatus, 'PENDING', statusRights);
+    const showReopen = reqStatus === 'COMPLETED' && statusRights.canReopen;
     const workflowKebabHasItems =
-        showEscalateInKebab || showForceComplete || showRevertToPending || showRevertApproval;
+        showEscalateInKebab || showForceComplete || showSendForApproval || showRevertToPending || showReopen;
+    // In the manage tab the note doubles as the reason a rejection needs.
+    const isManageRejecting = manageFormData.status === 'REJECTED' && reqStatus !== 'REJECTED';
+    const manageReasonLength = manageFormData.comment.trim().length;
+    const isManageReasonInvalid = isManageRejecting && (manageReasonLength === 0 || manageReasonLength > REASON_MAX_LENGTH);
 
     // P1: dirty-state tracker for manage tab
     const isManageDirty = useMemo(() => {
@@ -902,7 +922,18 @@ export default function RequestDetailPage() {
                                     เริ่มดำเนินการ
                                 </Button>
                             )}
-                            {request.status === 'IN_PROGRESS' && (isAssignee || canApprove) && (
+                            {canClose && (request.status === 'IN_PROGRESS' || (request.status === 'AWAITING_APPROVAL' && !canApprove)) && (
+                                <Button
+                                    variant="success"
+                                    size="sm"
+                                    disabled={submitting}
+                                    onClick={() => setCloseConfirm(true)}
+                                    leftIcon={<CheckCircle2 size={18} />}
+                                >
+                                    ปิดเรื่อง
+                                </Button>
+                            )}
+                            {request.status === 'IN_PROGRESS' && canWorkOnIt && !canClose && (
                                 <Button
                                     variant="warning"
                                     size="sm"
@@ -913,7 +944,7 @@ export default function RequestDetailPage() {
                                     ส่งอนุมัติ
                                 </Button>
                             )}
-                            {request.status === 'AWAITING_APPROVAL' && canApprove && (
+                            {request.status === 'AWAITING_APPROVAL' && canApprove && canClose && (
                                 <Button
                                     variant="success"
                                     size="sm"
@@ -924,7 +955,7 @@ export default function RequestDetailPage() {
                                     อนุมัติ
                                 </Button>
                             )}
-                            {request.status === 'REJECTED' && canApprove && (
+                            {request.status === 'REJECTED' && canWorkOnIt && statusRights.canReopen && (
                                 <Button
                                     variant="primary"
                                     size="sm"
@@ -949,7 +980,7 @@ export default function RequestDetailPage() {
                             )}
 
                             {/* ปฏิเสธ — assignee (staff) or supervisor */}
-                            {(isAssignee || canApprove) && isActiveStatus && (
+                            {canWorkOnIt && isActiveStatus && statusRights.canReject && (
                                 <Button
                                     variant="outline"
                                     size="sm"
@@ -980,10 +1011,19 @@ export default function RequestDetailPage() {
                                                 ส่งต่อหน่วยงานเฉพาะทาง
                                             </DropdownMenuItem>
                                         )}
+                                        {showSendForApproval && (
+                                            <DropdownMenuItem
+                                                disabled={submitting}
+                                                onClick={() => { void guardedUpdate({ status: 'AWAITING_APPROVAL' }); }}
+                                            >
+                                                <ShieldCheck size={16} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                                                ส่งอนุมัติ
+                                            </DropdownMenuItem>
+                                        )}
                                         {showForceComplete && (
                                             <DropdownMenuItem
                                                 disabled={submitting}
-                                                onClick={() => setForceCompleteConfirm(true)}
+                                                onClick={() => setCloseConfirm(true)}
                                             >
                                                 <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                                                 บังคับเสร็จสิ้น
@@ -998,21 +1038,21 @@ export default function RequestDetailPage() {
                                                 ย้อนกลับ รอรับเรื่อง
                                             </DropdownMenuItem>
                                         )}
-                                        {showRevertApproval && (
+                                        {showReopen && (
                                             <>
                                                 <DropdownMenuItem
                                                     disabled={submitting}
                                                     onClick={() => setRevertConfirm({ open: true, target: 'AWAITING_APPROVAL', notes: '' })}
                                                 >
                                                     <Undo2 size={16} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                                                    ยกเลิกอนุมัติ → รออนุมัติ
+                                                    เปิดเรื่องใหม่ → รออนุมัติ
                                                 </DropdownMenuItem>
                                                 <DropdownMenuItem
                                                     disabled={submitting}
                                                     onClick={() => setRevertConfirm({ open: true, target: 'IN_PROGRESS', notes: '' })}
                                                 >
                                                     <Undo2 size={16} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                                                    ยกเลิกอนุมัติ → กำลังดำเนินการ
+                                                    เปิดเรื่องใหม่ → กำลังดำเนินการ
                                                 </DropdownMenuItem>
                                             </>
                                         )}
@@ -1026,6 +1066,17 @@ export default function RequestDetailPage() {
                         <p className="text-sm text-text-tertiary thai-no-break mt-2">
                             {request.topic_subcategory}
                         </p>
+                    )}
+                    {request.outcome && (
+                        <div className="mt-3 rounded-lg border border-border-default bg-bg px-4 py-3 text-sm text-text-secondary">
+                            <p>
+                                {request.status === 'REJECTED' ? 'ปฏิเสธโดย' : 'ปิดเรื่องโดย'} {request.outcome.by_name || 'บัญชีที่ถูกลบแล้ว'}
+                                {' เมื่อ '}{formatThaiDate(request.outcome.at, { includeTime: true, yearFormat: 'numeric' })}
+                            </p>
+                            {request.outcome.reason && (
+                                <p className="mt-1 whitespace-pre-wrap break-words text-text-primary">เหตุผล: {request.outcome.reason}</p>
+                            )}
+                        </div>
                     )}
 
                 </div>
@@ -1496,10 +1547,7 @@ export default function RequestDetailPage() {
                                             const colors = STATUS_CHIP_COLORS[s];
                                             const label = getStatusLabel(s);
                                             const active = manageFormData.status === s;
-                                            const isAllowed = canSetStatus(request.status, s, {
-                                                canAssign: canApprove,
-                                                canRevertApproval,
-                                            });
+                                            const isAllowed = canSetStatus(request.status, s, statusRights);
                                             return (
                                                 <button
                                                     key={s}
@@ -1588,10 +1636,11 @@ export default function RequestDetailPage() {
                             {/* Row 3: Comment / Note Field */}
                             <div className="space-y-4">
                                 <label htmlFor="manage-comment" className="text-[11px] font-bold uppercase tracking-wider text-text-tertiary flex items-center gap-2">
-                                    <MessageSquare size={14} className="text-text-tertiary" aria-hidden="true" /> บันทึกช่วยจำ / เหตุผลการดำเนินการ
+                                    <MessageSquare size={14} className="text-text-tertiary" aria-hidden="true" /> {isManageRejecting ? 'เหตุผลการปฏิเสธ (จำเป็น ไม่เกิน 2,000 ตัวอักษร)' : 'บันทึกช่วยจำ / เหตุผลการดำเนินการ'}
                                 </label>
                                 <textarea
                                     id="manage-comment"
+                                    maxLength={isManageRejecting ? REASON_MAX_LENGTH : undefined}
                                     value={manageFormData.comment}
                                     onChange={(e) => setManageFormData(prev => ({ ...prev, comment: e.target.value }))}
                                     placeholder="ระบุรายละเอียดการดำเนินการ, เหตุผลการยกเลิก, หรือข้อความถึงผู้เกี่ยวข้อง..."
@@ -1629,7 +1678,7 @@ export default function RequestDetailPage() {
                                     onCancel={handleCancelManage}
                                     onSave={handleSaveManage}
                                     saving={loading}
-                                    saveDisabled={!isManageDirty}
+                                    saveDisabled={!isManageDirty || isManageReasonInvalid}
                                 />
                             </div>
                         </div>
@@ -1687,16 +1736,18 @@ export default function RequestDetailPage() {
             <ConfirmDialog
                 isOpen={rejectConfirm.open}
                 onClose={() => setRejectConfirm({ open: false, reason: '' })}
-                onConfirm={handleReject}
+                onConfirm={() => { void guardedReject(); }}
                 title="ยืนยันปฏิเสธคำร้อง"
                 description={
                     <>
-                        คำร้องจะถูกเปลี่ยนสถานะเป็น <b>ปฏิเสธ</b> และไม่สามารถแก้ไขได้ในภายหลัง
+                        คำร้องจะถูกเปลี่ยนสถานะเป็น <b>ปฏิเสธ</b>
+                        {!statusRights.canReopen && ' และต้องให้หัวหน้าหรือผู้อำนวยการเปิดใหม่หากต้องการแก้ไข'}
                         <textarea
                             id="reject-reason"
                             aria-label="เหตุผลการปฏิเสธ"
                             className="mt-3 w-full rounded-md border border-border-default bg-bg p-2 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:ring-2 focus:ring-primary"
                             rows={3}
+                            maxLength={REASON_MAX_LENGTH}
                             placeholder="เหตุผลการปฏิเสธ *"
                             value={rejectConfirm.reason}
                             onChange={(e) => setRejectConfirm(prev => ({ ...prev, reason: e.target.value }))}
@@ -1707,22 +1758,26 @@ export default function RequestDetailPage() {
                     </>
                 }
                 confirmText="ปฏิเสธคำร้อง"
+                confirmDisabled={!rejectConfirm.reason.trim()}
                 cancelText="ยกเลิก"
                 variant="danger"
-                isLoading={submitting}
+                isLoading={rejecting}
             />
 
-            {/* P0: force-complete confirmation */}
             <ConfirmDialog
-                isOpen={forceCompleteConfirm}
-                onClose={() => setForceCompleteConfirm(false)}
-                onConfirm={handleForceComplete}
-                title="บังคับเสร็จสิ้น"
-                description="การดำเนินการนี้จะข้ามขั้นตอนการอนุมัติและปิดคำร้องทันที ใช้กรณีที่ไม่สามารถรอการอนุมัติได้"
-                confirmText="บังคับเสร็จสิ้น"
+                isOpen={closeConfirm}
+                onClose={() => setCloseConfirm(false)}
+                onConfirm={() => { void guardedClose(); }}
+                title={closingSkipsSteps ? 'บังคับเสร็จสิ้น' : 'ยืนยันปิดเรื่อง'}
+                description={
+                    closingSkipsSteps
+                        ? 'คำร้องจะถูกปิดทันทีโดยข้ามขั้นตอนที่เหลือ'
+                        : `คำร้องจะเป็น "เสร็จสิ้น" และผู้ร้องจะเห็นสถานะนี้${statusRights.canReopen ? '' : ' หากต้องเปิดใหม่ต้องให้หัวหน้าหรือผู้อำนวยการทำ'}`
+                }
+                confirmText={closingSkipsSteps ? 'บังคับเสร็จสิ้น' : 'ปิดเรื่อง'}
                 cancelText="ยกเลิก"
-                variant="warning"
-                isLoading={submitting}
+                variant={closingSkipsSteps ? 'warning' : 'info'}
+                isLoading={closing}
             />
 
             {/* PRD B: revert-from-COMPLETED confirmation */}
@@ -1735,7 +1790,7 @@ export default function RequestDetailPage() {
                     }
                     setRevertConfirm({ open: false, target: null, notes: '' });
                 }}
-                title="ยืนยันยกเลิกการอนุมัติ"
+                title="ยืนยันเปิดเรื่องใหม่"
                 description={
                     <>
                         คำร้องจะกลับไปสถานะ{' '}
@@ -1749,7 +1804,7 @@ export default function RequestDetailPage() {
                         <br />
                         <textarea
                             id="revert-notes"
-                            aria-label="หมายเหตุการยกเลิกอนุมัติ"
+                            aria-label="หมายเหตุการเปิดเรื่องใหม่"
                             className="mt-3 w-full rounded-md border border-border-default bg-bg p-2 text-sm text-text-primary placeholder:text-text-tertiary focus:outline-none focus:ring-2 focus:ring-primary"
                             rows={3}
                             placeholder="หมายเหตุ (ไม่บังคับ)"

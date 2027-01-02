@@ -1,31 +1,38 @@
 import { describe, expect, it } from 'vitest';
 
-import { canSetStatus, REQUEST_STATUS, type RequestStatus } from '../request-status';
+import { canSetStatus, REQUEST_STATUS, type RequestStatus, type StatusRights } from '../request-status';
 
-const AGENT = { canAssign: false, canRevertApproval: false };
-const HEAD = { canAssign: true, canRevertApproval: false };
-const ADMIN = { canAssign: true, canRevertApproval: true };
+const AGENT: StatusRights = { canAssign: false, canComplete: true, canReject: true, canReopen: false };
+const AGENT_NEEDS_HEAD: StatusRights = { ...AGENT, canComplete: false, canReject: false };
+const HEAD: StatusRights = { canAssign: true, canComplete: true, canReject: true, canReopen: true };
 
-const stepsFrom = (from: RequestStatus, rights: typeof AGENT) =>
+const stepsFrom = (from: RequestStatus, rights: StatusRights) =>
   (Object.keys(REQUEST_STATUS) as RequestStatus[]).filter((to) => canSetStatus(from, to, rights));
 
 describe('canSetStatus', () => {
-  it('lets an agent send work for approval but not approve it', () => {
-    expect(stepsFrom('IN_PROGRESS', AGENT)).toEqual(['IN_PROGRESS', 'AWAITING_APPROVAL', 'REJECTED']);
-    expect(stepsFrom('AWAITING_APPROVAL', AGENT)).not.toContain('COMPLETED');
+  it('lets an agent close, reject or send for approval', () => {
+    expect(stepsFrom('IN_PROGRESS', AGENT)).toEqual(['IN_PROGRESS', 'AWAITING_APPROVAL', 'COMPLETED', 'REJECTED']);
   });
 
-  it('leaves a closed request closed for an agent', () => {
-    expect(stepsFrom('COMPLETED', AGENT)).toEqual(['COMPLETED']);
+  it('keeps an agent in order: no closing before the work starts', () => {
+    expect(stepsFrom('PENDING', AGENT)).toEqual(['PENDING', 'ACKNOWLEDGED', 'REJECTED']);
   });
 
-  it('lets a head approve, and skip steps, but not take an approval back', () => {
-    expect(stepsFrom('PENDING', HEAD)).toContain('COMPLETED');
-    expect(stepsFrom('COMPLETED', HEAD)).not.toContain('IN_PROGRESS');
-    expect(stepsFrom('COMPLETED', HEAD)).not.toContain('AWAITING_APPROVAL');
+  it('leaves only approval when the switches ask for a supervisor', () => {
+    expect(stepsFrom('IN_PROGRESS', AGENT_NEEDS_HEAD)).toEqual(['IN_PROGRESS', 'AWAITING_APPROVAL']);
   });
 
-  it('lets an administrator do every step', () => {
-    expect(stepsFrom('COMPLETED', ADMIN)).toHaveLength(Object.keys(REQUEST_STATUS).length);
+  it.each(['COMPLETED', 'REJECTED'] as const)('leaves a %s request as it is for an agent', (status) => {
+    expect(stepsFrom(status, AGENT)).toEqual([status]);
+  });
+
+  it('lets a head do every step, and skip steps', () => {
+    for (const from of Object.keys(REQUEST_STATUS) as RequestStatus[]) {
+      expect(stepsFrom(from, HEAD)).toHaveLength(Object.keys(REQUEST_STATUS).length);
+    }
+  });
+
+  it('holds a head back where reopening was taken away', () => {
+    expect(stepsFrom('REJECTED', { ...HEAD, canReopen: false })).toEqual(['COMPLETED', 'REJECTED']);
   });
 });

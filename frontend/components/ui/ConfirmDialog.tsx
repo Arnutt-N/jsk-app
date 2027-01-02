@@ -25,6 +25,8 @@ interface ConfirmDialogProps {
   variant?: ConfirmVariant;
   isLoading?: boolean;
   isPending?: boolean;
+  /** Keeps the confirm button off, e.g. while a required field is empty. */
+  confirmDisabled?: boolean;
 }
 
 const variantConfig: Record<ConfirmVariant, {
@@ -60,6 +62,7 @@ export function ConfirmDialog({
   variant = 'danger',
   isLoading = false,
   isPending = false,
+  confirmDisabled = false,
 }: ConfirmDialogProps) {
   const config = variantConfig[variant];
   const pending = isLoading || isPending;
@@ -92,6 +95,7 @@ export function ConfirmDialog({
             variant={config.confirmVariant}
             className="flex-1"
             onClick={onConfirm}
+            disabled={confirmDisabled}
             isLoading={pending}
           >
             {confirmText}

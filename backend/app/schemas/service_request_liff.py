@@ -127,6 +127,18 @@ class ServiceRequestResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+class RequestOutcome(BaseModel):
+    """Who closed or rejected a request, when, and why."""
+    by_name: Optional[str] = None  # None once the account is deleted
+    at: datetime
+    reason: Optional[str] = None
+
+
+class ServiceRequestDetailResponse(ServiceRequestResponse):
+    """The staff case page. Not for citizens: the outcome names staff."""
+    outcome: Optional[RequestOutcome] = None
+
+
 class RequestCommentBase(BaseModel):
     content: str
 

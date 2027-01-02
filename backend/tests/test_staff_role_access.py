@@ -71,25 +71,15 @@ def test_agent_granted_manager_access_sees_every_case(
 # --- what an agent may change ------------------------------------------------
 
 
-def test_agent_works_a_case_up_to_approval_but_cannot_approve_it(staff: Staff) -> None:
+def test_agent_may_still_send_a_case_for_approval(staff: Staff) -> None:
     case = staff.new_case("AGENT")
     agent = staff["AGENT"]
 
     for status in ("ACKNOWLEDGED", "IN_PROGRESS", "AWAITING_APPROVAL"):
         assert agent.patch(f"/admin/requests/{case}", {"status": status}).status_code == 200
-    approve = agent.patch(f"/admin/requests/{case}", {"status": "COMPLETED"})
     by_head = staff["HEAD"].patch(f"/admin/requests/{case}", {"status": "COMPLETED"})
 
-    assert approve.status_code == 403
     assert by_head.status_code == 200
-
-
-def test_agent_cannot_close_a_case_without_sending_it_for_approval(staff: Staff) -> None:
-    case = staff.new_case("AGENT", RequestStatus.IN_PROGRESS)
-
-    response = staff["AGENT"].patch(f"/admin/requests/{case}", {"status": "COMPLETED"})
-
-    assert response.status_code == 403
 
 
 def test_saving_a_closed_case_again_keeps_the_time_it_was_closed(staff: Staff) -> None:

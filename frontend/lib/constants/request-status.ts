@@ -72,8 +72,7 @@ export const STATUS_TRANSITIONS: Record<RequestStatus, RequestStatus[]> = {
   ACKNOWLEDGED:      ['IN_PROGRESS', 'REJECTED'],
   IN_PROGRESS:       ['AWAITING_APPROVAL', 'REJECTED', 'COMPLETED'],
   AWAITING_APPROVAL: ['COMPLETED', 'REJECTED', 'IN_PROGRESS'],
-  // PRD B: revert-from-COMPLETED via the kebab "การจัดการพิเศษ" menu
-  // (supervisor only, audit-logged in the backend update_request handler).
+  // Reopening. Who may do it is a separate right, see `canSetStatus`.
   COMPLETED:         ['AWAITING_APPROVAL', 'IN_PROGRESS'],
   REJECTED:          ['PENDING'],
 }
@@ -83,9 +82,16 @@ export function canTransition(from: RequestStatus | null | undefined, to: Reques
   return STATUS_TRANSITIONS[from]?.includes(to) ?? false
 }
 
+/** True once a request is finished, until somebody reopens it. */
+export function isClosedStatus(status: RequestStatus | null | undefined): boolean {
+  return status === 'COMPLETED' || status === 'REJECTED'
+}
+
 export interface StatusRights {
   canAssign: boolean
-  canRevertApproval: boolean
+  canComplete: boolean
+  canReject: boolean
+  canReopen: boolean
 }
 
 /**
@@ -99,12 +105,11 @@ export function canSetStatus(
   rights: StatusRights,
 ): boolean {
   if (from === to) return true
-  // Reopening a closed request takes back its approval.
-  if (from === 'COMPLETED' && (to === 'IN_PROGRESS' || to === 'AWAITING_APPROVAL')) {
-    return rights.canRevertApproval
-  }
-  // Closing a request is the approval; leaving the normal order overrides it.
-  if (to === 'COMPLETED' || !canTransition(from, to)) return rights.canAssign
+  if (isClosedStatus(from) && !isClosedStatus(to) && !rights.canReopen) return false
+  // Leaving the normal order is a supervisor's override.
+  if (!canTransition(from, to) && !rights.canAssign) return false
+  if (to === 'COMPLETED') return rights.canComplete
+  if (to === 'REJECTED') return rights.canReject
   return true
 }
 
