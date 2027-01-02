@@ -22,7 +22,6 @@ from app.models.user import UserRole
 from app.schemas.message import message_payload_dict
 from tests.identity_helpers import make_line_user_fields
 
-
 pytestmark = pytest.mark.usefixtures("signed_in_socket")
 
 

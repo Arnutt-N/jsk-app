@@ -13,7 +13,12 @@ from jose import ExpiredSignatureError, JWTError, jwt
 from pydantic import ValidationError
 
 from app.core.config import settings
-from app.core.permissions import KEY_ACCESS_LIVE_CHAT, can, refresh_policy_if_stale
+from app.core.permissions import (
+    KEY_ACCESS_LIVE_CHAT,
+    can,
+    is_policy_unreadable,
+    refresh_policy_if_stale,
+)
 from app.core.security import SESSION_FAMILY_CLAIM
 from app.db.session import AsyncSessionLocal
 from app.models.user import User
@@ -80,9 +85,13 @@ async def end_ws_if_access_lost(websocket: WebSocket, user_id: int) -> bool:
 
     Returns True when the socket was closed. The browser client gives up on an
     auth_error frame, so the frame goes first: a bare close makes it reconnect.
+    Raises when the rights could not be read, because that says nothing about
+    the account.
     """
     if await _load_and_authorize_ws_user(user_id) is not None:
         return False
+    if is_policy_unreadable():
+        raise RuntimeError("The permission policy could not be read")
 
     logger.warning("WebSocket closed: admin %s no longer has live chat access", user_id)
     await send_ws_error(

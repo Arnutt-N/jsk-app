@@ -4,6 +4,8 @@ The socket used to check the account only when it connected, so a disabled or
 demoted person kept reading and answering until they closed the window.
 """
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,9 +13,11 @@ import pytest
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
+from app.core import permissions
 from app.models.user import UserRole
 from app.services.ws_session import auth as ws_auth
 from tests.staff_accounts import Staff
+from tests.test_permission_policy_ttl import _failing_db
 
 SOCKET = "/api/v1/ws/live-chat"
 LINE_ID = "U" + "a" * 32
@@ -129,3 +133,39 @@ async def test_a_right_changed_on_another_server_reaches_the_socket() -> None:
         assert await ws_auth._load_and_authorize_ws_user(7) is not None
 
     refreshed.assert_awaited_once()
+
+
+@contextmanager
+def _unreadable_policy(staff: Staff) -> Iterator[None]:
+    """The server could not read the permission matrix, so it denies everybody."""
+    staff.run(permissions.load_policy, _failing_db())
+    try:
+        yield
+    finally:
+        permissions.invalidate_cache()
+
+
+def test_a_message_can_be_sent_again_when_the_policy_cannot_be_read(staff: Staff) -> None:
+    with _open_window(staff, "AGENT") as window:
+        _drain_welcome(window)
+        with _unreadable_policy(staff):
+            window.send_json({"type": "send_message", "payload": {"text": "ทดสอบ", "temp_id": "t1"}})
+            failed = window.receive_json()
+        window.send_json({"type": "ping"})
+        alive = window.receive_json()
+
+    assert failed["type"] == "message_failed"
+    assert failed["payload"]["retryable"] is True
+    assert alive["type"] == "pong"
+
+
+def test_a_silent_window_stays_open_when_the_policy_cannot_be_read(staff: Staff) -> None:
+    with (
+        patch.object(ws_auth, "WS_ACCESS_RECHECK_SECONDS", 0.02),
+        _open_window(staff, "AGENT") as window,
+    ):
+        _drain_welcome(window)
+        with _unreadable_policy(staff):
+            staff.run(asyncio.sleep, 0.3)
+        window.send_json({"type": "ping"})
+        assert window.receive_json()["type"] == "pong"

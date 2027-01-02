@@ -475,6 +475,14 @@ def _names_new_assignee(update_data, request) -> bool:
     )
 
 
+def _closes_request(update_data, request) -> bool:
+    """Whether the edit closes a request that is still open."""
+    return (
+        update_data.status == RequestStatus.COMPLETED
+        and request.status != RequestStatus.COMPLETED
+    )
+
+
 def _check_assignment_permissions(update_data, request, current_admin) -> None:
     """Permission check on assignment changes."""
     if works_only_on_own_requests(current_admin.role) and (
@@ -565,11 +573,7 @@ def _check_workflow_guards(update_data, request, current_admin) -> tuple[bool, b
             )
         # Closing a request is the approval, so the person who did the work
         # cannot do it for themselves.
-        if (
-            update_data.status == RequestStatus.COMPLETED
-            and request.status != RequestStatus.COMPLETED
-            and not can_assign(current_admin.role)
-        ):
+        if _closes_request(update_data, request) and not can_assign(current_admin.role):
             raise HTTPException(
                 status_code=403,
                 detail="คุณไม่มีสิทธิ์อนุมัติปิดคำร้อง กรุณาส่งอนุมัติ",
@@ -590,11 +594,11 @@ async def _apply_status_and_assignment(
         if not assigner:
             raise HTTPException(status_code=404, detail="Assigned-by user not found")
     if update_data.status is not None:
-        request.status = update_data.status
-        if update_data.status == RequestStatus.COMPLETED:
+        if _closes_request(update_data, request):
             request.completed_at = func.now()
         elif is_revert_from_completed:
             request.completed_at = None  # symmetric reset
+        request.status = update_data.status
 
     if update_data.priority is not None:
         request.priority = update_data.priority

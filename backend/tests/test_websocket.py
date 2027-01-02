@@ -1,6 +1,5 @@
 import pytest
 
-
 pytestmark = pytest.mark.usefixtures("signed_in_socket")
 
 

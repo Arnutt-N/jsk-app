@@ -9,7 +9,6 @@ from app.models.service_request import RequestStatus
 from app.models.user import UserRole
 from tests.staff_accounts import Staff
 
-
 # --- cases an agent can see -------------------------------------------------
 
 
@@ -91,6 +90,19 @@ def test_agent_cannot_close_a_case_without_sending_it_for_approval(staff: Staff)
     response = staff["AGENT"].patch(f"/admin/requests/{case}", {"status": "COMPLETED"})
 
     assert response.status_code == 403
+
+
+def test_saving_a_closed_case_again_keeps_the_time_it_was_closed(staff: Staff) -> None:
+    case = staff.new_case("AGENT", RequestStatus.AWAITING_APPROVAL)
+    path = f"/admin/requests/{case}"
+    staff["HEAD"].patch(path, {"status": "COMPLETED"})
+    closed_at = staff["AGENT"].get(path).json()["completed_at"]
+
+    again = staff["AGENT"].patch(path, {"status": "COMPLETED"})
+
+    assert again.status_code == 200
+    assert closed_at is not None
+    assert staff["AGENT"].get(path).json()["completed_at"] == closed_at
 
 
 def test_agent_cannot_change_who_is_responsible_or_who_asked(staff: Staff) -> None:

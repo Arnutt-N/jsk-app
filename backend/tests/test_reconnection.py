@@ -7,7 +7,6 @@ Tests for reconnection and state recovery:
 
 import pytest
 
-
 pytestmark = pytest.mark.usefixtures("signed_in_socket")
 
 

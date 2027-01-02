@@ -8,7 +8,6 @@ Tests for multiple operators handling:
 
 import pytest
 
-
 pytestmark = pytest.mark.usefixtures("signed_in_socket")
 
 

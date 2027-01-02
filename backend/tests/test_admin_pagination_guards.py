@@ -30,9 +30,9 @@ from fastapi.testclient import TestClient
 from app.api.deps import get_current_admin as deps_admin
 from app.api.deps import get_current_admin_or_viewer as deps_admin_or_viewer
 from app.api.deps import get_current_manager_or_viewer as deps_manager_or_viewer
+from app.api.deps import get_current_request_worker_or_viewer as deps_request_worker_or_viewer
 from app.api.deps import get_current_staff as deps_staff
 from app.api.deps import get_current_staff_or_viewer as deps_staff_or_viewer
-from app.api.deps import get_current_request_worker_or_viewer as deps_request_worker_or_viewer
 from app.api.deps import get_db as deps_get_db
 from app.db.session import get_db as session_get_db
 from app.main import app

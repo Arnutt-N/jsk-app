@@ -265,13 +265,17 @@ class SessionLifecycleMixin:
         if from_operator_id == to_operator_id:
             raise ValueError(TRANSFER_ERR_TRANSFER_TO_SELF)
 
-        # Verify target operator exists and has access_live_chat permission
+        # Verify target operator exists, is active and has access_live_chat permission
         # (NEW-3: role check is DB-configurable via the permission matrix;
         # DEFAULT_POLICY = {SUPER_ADMIN, ADMIN, AGENT} preserves today's
         # behavior). Same key as the WS auth gate -- a transfer target must
         # be able to use live-chat, not just be a staff member.
         to_operator = await db.get(User, to_operator_id)
-        if not to_operator or not can(to_operator.role, KEY_ACCESS_LIVE_CHAT):
+        if (
+            not to_operator
+            or not to_operator.is_active
+            or not can(to_operator.role, KEY_ACCESS_LIVE_CHAT)
+        ):
             raise ValueError(TRANSFER_ERR_INVALID_TARGET)
 
         # Conditional UPDATE + rowcount (same pattern as claim_session):
