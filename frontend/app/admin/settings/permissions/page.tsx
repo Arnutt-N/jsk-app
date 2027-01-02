@@ -36,6 +36,7 @@ import { Button } from '@/components/ui/Button'
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Tooltip } from '@/components/ui/Tooltip'
 import PageHeader from '@/app/admin/components/PageHeader'
+import { ApprovalSteps } from './ApprovalSteps'
 import {
   fetchPermissionSummary,
   updatePermissions,
@@ -71,7 +72,7 @@ function ensureSuperAdmin(roles: string[]): string[] {
 
 /**
  * Build a working rule per registry key, merging persisted allowed_roles.
- * Guarantees all 16 rows exist in registry order and that SUPER_ADMIN is
+ * Guarantees that every row exists in registry order and that SUPER_ADMIN is
  * always granted, so a partially-seeded DB still saves cleanly.
  */
 function buildRules(
@@ -353,6 +354,10 @@ export default function PermissionSettingsPage() {
           <CheckCircle2 size={18} className="shrink-0" />
           <span className="flex-1">{success}</span>
         </div>
+      )}
+
+      {!loading && rules.length > 0 && (
+        <ApprovalSteps rules={rules} canEdit={canEdit} onToggleAgent={(key) => toggleKey(key, 'AGENT')} />
       )}
 
       {/* Level legend */}

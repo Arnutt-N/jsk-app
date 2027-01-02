@@ -14,6 +14,9 @@ from typing import Iterable, Optional
 
 from app.models.service_request import RequestStatus
 
+# A request in one of these is finished until somebody reopens it.
+CLOSED_STATUSES = (RequestStatus.COMPLETED, RequestStatus.REJECTED)
+
 # Which target states are reachable from each state.
 #
 # A status is deliberately NOT listed as a target of itself: a PATCH that

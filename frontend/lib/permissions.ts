@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from 'react'
 import type { PermissionKeyMeta } from '@/lib/constants/permission-modules'
+import type { StatusRights } from '@/lib/constants/request-status'
 
 const API_BASE = '/api/v1'
 
@@ -152,6 +153,22 @@ export function usePermissions(): MyPermissions | null {
  */
 export function capabilityOf(perms: MyPermissions | null, key: string): boolean {
   return perms?.capabilities?.[key] ?? false
+}
+
+/**
+ * What the current user may do to a request's status.
+ *
+ * A server older than this page does not send the two newer keys; its rule was
+ * that a supervisor closes and everybody who works on the request may reject.
+ */
+export function statusRightsOf(perms: MyPermissions | null): StatusRights {
+  const canAssign = perms?.can_assign ?? false
+  return {
+    canAssign,
+    canComplete: perms?.capabilities?.complete_request ?? canAssign,
+    canReject: perms?.capabilities?.reject_request ?? perms !== null,
+    canReopen: perms?.can_revert_approval ?? false,
+  }
 }
 
 /**

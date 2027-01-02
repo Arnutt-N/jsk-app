@@ -599,8 +599,8 @@ def test_assign_request_still_works_after_refactor():
 # ---------------------------------------------------------------------------
 # Manager-tier (DIRECTOR/HEAD) access tests (Phase 1 — dead-policy fix).
 # DIRECTOR/HEAD now reach request endpoints via get_current_request_worker.
-# DEFAULT_POLICY grants them assign/self-assign but NOT revert_approval
-# or edit_request_details, so the inner can_* guards must still fire.
+# DEFAULT_POLICY grants them assign/self-assign but NOT edit_request_details,
+# so the inner can_* guards must still fire. Reopening: test_request_closing_rules.
 # ---------------------------------------------------------------------------
 
 
@@ -660,27 +660,6 @@ def test_director_can_assign_request():
 
     assert response.status_code == 200
     assert fake_request.assigned_agent_id == 5
-
-
-def test_head_revert_approval_forbidden():
-    """HEAD reaches the endpoint (manager gate) but can_revert_approval()
-    is False in the default policy -> revert is blocked with 403."""
-    fake_db = _FakeDB()
-    fake_db._fake_request = _build_completed_request(request_id=71)
-    teardown = _patch_manager_overrides(fake_db, role=UserRole.HEAD)
-
-    client = TestClient(app)
-    try:
-        response = client.patch(
-            "/api/v1/admin/requests/71",
-            json={"status": "AWAITING_APPROVAL"},
-        )
-    finally:
-        client.close()
-        teardown()
-
-    assert response.status_code == 403
-    assert fake_db._fake_request.status == RequestStatus.COMPLETED  # unchanged
 
 
 # ---------------------------------------------------------------------------

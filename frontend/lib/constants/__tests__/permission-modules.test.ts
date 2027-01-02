@@ -15,6 +15,8 @@ import {
 // drift guard.
 const BACKEND_KEYS = [
   'edit_request_details',
+  'complete_request',
+  'reject_request',
   'revert_approval',
   'assign_request',
   'self_assign_request',
@@ -44,8 +46,8 @@ const BACKEND_KEYS = [
 ]
 
 describe('permission-modules registry integrity', () => {
-  it('contains exactly 23 keys', () => {
-    expect(PERMISSION_REGISTRY).toHaveLength(23)
+  it('contains exactly 25 keys', () => {
+    expect(PERMISSION_REGISTRY).toHaveLength(25)
   })
 
   it('has no duplicate keys', () => {
@@ -77,7 +79,7 @@ describe('permission-modules registry integrity', () => {
 describe('groupByModule', () => {
   it('partitions keys with the expected per-module counts', () => {
     const grouped = groupByModule(PERMISSION_REGISTRY)
-    expect(grouped.service_requests).toHaveLength(4)
+    expect(grouped.service_requests).toHaveLength(6)
     expect(grouped.chatbot).toHaveLength(5)
     expect(grouped.system).toHaveLength(14)
   })

@@ -22,7 +22,9 @@ Default policy keys (must match `permission_settings.key` rows):
   assign_request               SUPER_ADMIN, ADMIN, DIRECTOR, HEAD
   self_assign_request          SUPER_ADMIN, ADMIN, DIRECTOR, HEAD
   edit_permission_settings     SUPER_ADMIN, ADMIN
-  revert_approval              SUPER_ADMIN, ADMIN
+  revert_approval              SUPER_ADMIN, ADMIN, DIRECTOR, HEAD
+  complete_request             SUPER_ADMIN, ADMIN, DIRECTOR, HEAD, AGENT
+  reject_request               SUPER_ADMIN, ADMIN, DIRECTOR, HEAD, AGENT
   edit_request_details         SUPER_ADMIN, ADMIN
 """
 from __future__ import annotations
@@ -46,6 +48,11 @@ KEY_SELF_ASSIGN = "self_assign_request"
 KEY_EDIT_SETTINGS = "edit_permission_settings"
 KEY_REVERT = "revert_approval"
 KEY_EDIT_REQUEST_DETAILS = "edit_request_details"
+# Closing and rejecting. The owner decided on 2027-01-02 that an AGENT does both
+# on their own requests; the switches in Settings take AGENT out of a key when
+# that step must go through a head or director.
+KEY_COMPLETE_REQUEST = "complete_request"
+KEY_REJECT_REQUEST = "reject_request"
 
 # Phase 3 -- module-based keys (Chatbot Management).
 KEY_MANAGE_BROADCAST = "manage_broadcast"
@@ -108,6 +115,22 @@ DEFAULT_POLICY: dict[str, frozenset[UserRole]] = {
     KEY_REVERT: frozenset({
         UserRole.SUPER_ADMIN,
         UserRole.ADMIN,
+        UserRole.DIRECTOR,
+        UserRole.HEAD,
+    }),
+    KEY_COMPLETE_REQUEST: frozenset({
+        UserRole.SUPER_ADMIN,
+        UserRole.ADMIN,
+        UserRole.DIRECTOR,
+        UserRole.HEAD,
+        UserRole.AGENT,
+    }),
+    KEY_REJECT_REQUEST: frozenset({
+        UserRole.SUPER_ADMIN,
+        UserRole.ADMIN,
+        UserRole.DIRECTOR,
+        UserRole.HEAD,
+        UserRole.AGENT,
     }),
     KEY_EDIT_REQUEST_DETAILS: frozenset({
         UserRole.SUPER_ADMIN,
@@ -293,7 +316,9 @@ _SEED_DESCRIPTIONS: dict[str, str] = {
     KEY_ASSIGN: "มอบหมายงานให้ผู้อื่น",
     KEY_SELF_ASSIGN: "รับเรื่องเอง (self-assign)",
     KEY_EDIT_SETTINGS: "แก้ไขการตั้งค่าสิทธิ์",
-    KEY_REVERT: "ยกเลิกการอนุมัติ",
+    KEY_REVERT: "เปิดคำร้องที่ปิดหรือปฏิเสธแล้วขึ้นมาใหม่",
+    KEY_COMPLETE_REQUEST: "ปิดคำร้อง (เสร็จสิ้น)",
+    KEY_REJECT_REQUEST: "ปฏิเสธคำร้อง",
     KEY_EDIT_REQUEST_DETAILS: "แก้ไขข้อมูลคำร้อง (รายละเอียด/ผู้ติดต่อ)",
     # --- Phase 3: Chatbot Management ---
     KEY_MANAGE_BROADCAST: "จัดการ Broadcast (สร้าง/แก้/ส่ง/ตั้งเวลา)",
@@ -498,7 +523,7 @@ def can_edit_permission_settings(role: UserRole | str | None) -> bool:
 
 
 def can_revert_approval(role: UserRole | str | None) -> bool:
-    """Whether `role` can revert a COMPLETED request to AWAITING_APPROVAL or IN_PROGRESS."""
+    """Whether `role` can reopen a COMPLETED or REJECTED request."""
     return _check(role, KEY_REVERT)
 
 
@@ -589,6 +614,8 @@ class PermissionMeta(NamedTuple):
 PERMISSION_REGISTRY: tuple[PermissionMeta, ...] = (
     # Service Requests (enforcement unchanged; surfaced for completeness).
     PermissionMeta(KEY_EDIT_REQUEST_DETAILS, "service_requests", LEVEL_EDIT, _SEED_DESCRIPTIONS[KEY_EDIT_REQUEST_DETAILS]),
+    PermissionMeta(KEY_COMPLETE_REQUEST, "service_requests", LEVEL_EDIT, _SEED_DESCRIPTIONS[KEY_COMPLETE_REQUEST]),
+    PermissionMeta(KEY_REJECT_REQUEST, "service_requests", LEVEL_EDIT, _SEED_DESCRIPTIONS[KEY_REJECT_REQUEST]),
     PermissionMeta(KEY_REVERT, "service_requests", LEVEL_EDIT, _SEED_DESCRIPTIONS[KEY_REVERT]),
     PermissionMeta(KEY_ASSIGN, "service_requests", LEVEL_MANAGE, _SEED_DESCRIPTIONS[KEY_ASSIGN]),
     PermissionMeta(KEY_SELF_ASSIGN, "service_requests", LEVEL_MANAGE, _SEED_DESCRIPTIONS[KEY_SELF_ASSIGN]),

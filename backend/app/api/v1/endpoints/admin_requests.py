@@ -16,6 +16,9 @@ from app.api.deps import (
 from app.core.audit import create_audit_log
 from app.core.date_windows import bangkok_today_start_utc, day_bounds_utc
 from app.core.permissions import (
+    KEY_COMPLETE_REQUEST,
+    KEY_REJECT_REQUEST,
+    can,
     can_assign,
     can_edit_request_details,
     can_revert_approval,
@@ -25,8 +28,9 @@ from app.core.permissions import (
 )
 from app.core.pii_masking import mask_viewer_contacts, viewer_search_columns
 from app.core.query_utils import escape_ilike
-from app.core.request_workflow import describe_invalid_transition, requires_override
+from app.core.request_workflow import CLOSED_STATUSES, describe_invalid_transition, requires_override
 from app.db.session import get_db
+from app.models.audit_log import AuditLog
 from app.models.media_file import MediaFile
 from app.models.request_comment import RequestComment
 from app.models.service_request import RequestPriority, RequestStatus, ServiceRequest
@@ -34,6 +38,8 @@ from app.models.user import User
 from app.schemas.service_request_liff import (
     RequestCommentCreate,
     RequestCommentResponse,
+    RequestOutcome,
+    ServiceRequestDetailResponse,
     ServiceRequestResponse,
 )
 
@@ -57,10 +63,15 @@ class StatusUpdate(BaseModel):
 
 
 async def _load_request_for(
-    db: AsyncSession, request_id: int, current_admin: User
+    db: AsyncSession, request_id: int, current_admin: User, *, for_update: bool = False
 ) -> ServiceRequest:
-    """The request, or 404; 403 when an agent asks for one assigned to somebody else."""
-    result = await db.execute(select(ServiceRequest).where(ServiceRequest.id == request_id))
+    """The request, or 404; 403 when an agent asks for one assigned to somebody else.
+
+    `for_update` locks the row, so that the checks made on it still hold when
+    the edit is saved.
+    """
+    query = select(ServiceRequest).where(ServiceRequest.id == request_id)
+    result = await db.execute(query.with_for_update() if for_update else query)
     request = result.scalar_one_or_none()
     if not request:
         raise HTTPException(status_code=404, detail="Request not found")
@@ -421,11 +432,42 @@ async def list_requests(
     return requests
 
 
-@router.get("/{request_id}", response_model=ServiceRequestResponse)
+async def _load_outcome(db: AsyncSession, request: ServiceRequest) -> RequestOutcome | None:
+    """The last time the request was closed or rejected, read from the audit log.
+
+    None while the request is open, and for one closed before the log existed.
+    """
+    if request.status not in CLOSED_STATUSES:
+        return None
+    row = (await db.execute(
+        select(
+            func.coalesce(User.display_name, User.username),
+            AuditLog.created_at,
+            AuditLog.details["reason"].astext,
+        )
+        .select_from(AuditLog)
+        .outerjoin(User, User.id == AuditLog.admin_id)
+        .where(
+            AuditLog.resource_type == "service_request",
+            AuditLog.resource_id == str(request.id),
+            AuditLog.details["to_status"].astext == request.status.value,
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )).first()
+    if row is None:
+        return None
+    by_name, at, reason = row
+    return RequestOutcome(by_name=by_name, at=at, reason=reason)
+
+
+@router.get("/{request_id}", response_model=ServiceRequestDetailResponse)
 async def get_request_detail(request_id: int, db: AsyncSession = Depends(get_db), current_admin: User = Depends(get_current_request_worker_or_viewer)):
     """Get full details of a specific request."""
     request = await _load_request_for(db, request_id, current_admin)
-    return mask_viewer_contacts(ServiceRequestResponse.model_validate(request).model_dump(), current_admin.role)
+    detail = ServiceRequestDetailResponse.model_validate(request).model_dump()
+    detail["outcome"] = await _load_outcome(db, request)
+    return mask_viewer_contacts(detail, current_admin.role)
 
 class RequestUpdate(BaseModel):
     # Existing fields
@@ -436,6 +478,8 @@ class RequestUpdate(BaseModel):
     assigned_by_id: int | None = None
     unassign: bool = False
     notes: str | None = None
+    # Why the request is rejected. Required for that step only.
+    reason: str | None = Field(None, max_length=2000)
 
     # Staff linking: attach a citizen's LINE-bound user to this request (C1).
     user_id: int | None = None
@@ -475,12 +519,28 @@ def _names_new_assignee(update_data, request) -> bool:
     )
 
 
-def _closes_request(update_data, request) -> bool:
-    """Whether the edit closes a request that is still open."""
-    return (
-        update_data.status == RequestStatus.COMPLETED
-        and request.status != RequestStatus.COMPLETED
-    )
+def _moves_to(status: RequestStatus, update_data, request) -> bool:
+    """Whether the edit brings the request into `status` from another one."""
+    return update_data.status == status and request.status != status
+
+
+def _check_closing_steps(update_data, request, current_admin) -> None:
+    """Closing and rejecting: who may do it, and the reason a rejection needs."""
+    if _moves_to(RequestStatus.COMPLETED, update_data, request) and not can(
+        current_admin.role, KEY_COMPLETE_REQUEST
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="การปิดคำร้องต้องผ่านหัวหน้าหรือผู้อำนวยการ กรุณาส่งอนุมัติ",
+        )
+    if _moves_to(RequestStatus.REJECTED, update_data, request):
+        if not can(current_admin.role, KEY_REJECT_REQUEST):
+            raise HTTPException(
+                status_code=403,
+                detail="การปฏิเสธคำร้องต้องให้หัวหน้าหรือผู้อำนวยการเป็นคนทำ",
+            )
+        if not (update_data.reason or "").strip():
+            raise HTTPException(status_code=422, detail="กรุณาระบุเหตุผลการปฏิเสธ")
 
 
 def _check_assignment_permissions(update_data, request, current_admin) -> None:
@@ -530,11 +590,15 @@ def _check_workflow_guards(update_data, request, current_admin) -> tuple[bool, b
         )
     )
 
-    # Permission guard: revert approval requires explicit permission
-    if is_revert_from_completed and not can_revert_approval(current_admin.role):
+    is_reopened = (
+        update_data.status is not None
+        and request.status in CLOSED_STATUSES
+        and update_data.status not in CLOSED_STATUSES
+    )
+    if is_reopened and not can_revert_approval(current_admin.role):
         raise HTTPException(
             status_code=403,
-            detail="คุณไม่มีสิทธิ์ยกเลิกการอนุมัติ",
+            detail="คุณไม่มีสิทธิ์เปิดคำร้องที่ปิดหรือปฏิเสธแล้วขึ้นมาใหม่",
         )
 
     # Permission guard: editing details/contact fields requires explicit permission.
@@ -557,7 +621,7 @@ def _check_workflow_guards(update_data, request, current_admin) -> tuple[bool, b
     # Off-map moves are not blanket-denied, because two of them are real
     # features: the kebab menu offers supervisors "บังคับเสร็จสิ้น"
     # (force-complete from any state) and "ย้อนกลับ รอรับเรื่อง" (send
-    # back to the start), both shown when `can_assign` is true. So the
+    # back to the start), both needing `can_assign`. So the
     # rule is: staying on the map needs nothing; leaving it needs
     # supervisor authority and gets recorded as such.
     #
@@ -571,13 +635,7 @@ def _check_workflow_guards(update_data, request, current_admin) -> tuple[bool, b
                 status_code=422,
                 detail=describe_invalid_transition(request.status, update_data.status),
             )
-        # Closing a request is the approval, so the person who did the work
-        # cannot do it for themselves.
-        if _closes_request(update_data, request) and not can_assign(current_admin.role):
-            raise HTTPException(
-                status_code=403,
-                detail="คุณไม่มีสิทธิ์อนุมัติปิดคำร้อง กรุณาส่งอนุมัติ",
-            )
+        _check_closing_steps(update_data, request, current_admin)
 
     return is_revert_from_completed, is_forced_transition
 
@@ -594,7 +652,7 @@ async def _apply_status_and_assignment(
         if not assigner:
             raise HTTPException(status_code=404, detail="Assigned-by user not found")
     if update_data.status is not None:
-        if _closes_request(update_data, request):
+        if _moves_to(RequestStatus.COMPLETED, update_data, request):
             request.completed_at = func.now()
         elif is_revert_from_completed:
             request.completed_at = None  # symmetric reset
@@ -741,6 +799,8 @@ async def _write_update_audit_logs(
             "to_status": update_data.status.value,
             "notes": update_data.notes,
         }
+        if update_data.status == RequestStatus.REJECTED:
+            details["reason"] = update_data.reason.strip()
         if is_forced_transition:
             # Skipping steps is allowed for supervisors but never silent:
             # the whole point of enforcing the workflow is being able to
@@ -789,11 +849,14 @@ async def update_request(
         requires can_self_assign(current_admin.role)
       - Status transitions, priority, due_date edits: any admin role, and an
         agent on a request assigned to them
-      - Approval (-> COMPLETED): requires can_assign(current_admin.role)
+      - Closing (-> COMPLETED): requires KEY_COMPLETE_REQUEST
+      - Rejecting (-> REJECTED): requires KEY_REJECT_REQUEST and a reason
+      - Reopening: requires can_revert_approval(current_admin.role)
+      - Skipping steps: requires can_assign(current_admin.role)
       - Details/contact field edits: requires
         can_edit_request_details(current_admin.role)
     """
-    request = await _load_request_for(db, request_id, current_admin)
+    request = await _load_request_for(db, request_id, current_admin, for_update=True)
 
     _check_assignment_permissions(update_data, request, current_admin)
 

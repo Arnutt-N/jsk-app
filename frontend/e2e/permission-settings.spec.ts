@@ -59,7 +59,7 @@ test.describe('Permission settings page (Phase 3)', () => {
     await page.locator('button[aria-controls="module-detail-service_requests"]').click()
     const detail = page.locator('#module-detail-service_requests')
     await expect(detail).toBeVisible({ timeout: 10_000 })
-    await expect(detail).toContainText('ยกเลิกการอนุมัติ')
+    await expect(detail).toContainText('เปิดคำร้องที่ปิดหรือปฏิเสธแล้วขึ้นมาใหม่')
     await expect(detail).toContainText('แก้ไขข้อมูลคำร้อง (รายละเอียด/ผู้ติดต่อ)')
   })
 

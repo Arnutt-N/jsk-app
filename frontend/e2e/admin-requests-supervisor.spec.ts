@@ -264,10 +264,10 @@ test.describe('Request detail page -- supervisor view', () => {
 
     // Both revert items present.
     await expect(
-      page.getByRole('menuitem', { name: /ยกเลิกอนุมัติ.*รออนุมัติ/ }),
+      page.getByRole('menuitem', { name: /เปิดเรื่องใหม่.*รออนุมัติ/ }),
     ).toBeVisible()
     await expect(
-      page.getByRole('menuitem', { name: /ยกเลิกอนุมัติ.*กำลังดำเนินการ/ }),
+      page.getByRole('menuitem', { name: /เปิดเรื่องใหม่.*กำลังดำเนินการ/ }),
     ).toBeVisible()
 
     // "บังคับเสร็จสิ้น" is self-gated away on COMPLETED rows -- it would
@@ -290,7 +290,7 @@ test.describe('Request detail page -- supervisor view', () => {
     await expect(completedPill).toBeVisible()
 
     await page.getByRole('button', { name: 'ตัวเลือกเพิ่มเติม' }).click()
-    await page.getByRole('menuitem', { name: /ยกเลิกอนุมัติ.*รออนุมัติ/ }).click()
+    await page.getByRole('menuitem', { name: /เปิดเรื่องใหม่.*รออนุมัติ/ }).click()
 
     // ConfirmDialog opens.
     const dialog = page.getByRole('dialog')
@@ -330,7 +330,7 @@ test.describe('Request detail page -- supervisor view', () => {
     })
 
     await page.getByRole('button', { name: 'ตัวเลือกเพิ่มเติม' }).click()
-    await page.getByRole('menuitem', { name: /ยกเลิกอนุมัติ.*รออนุมัติ/ }).click()
+    await page.getByRole('menuitem', { name: /เปิดเรื่องใหม่.*รออนุมัติ/ }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
 
