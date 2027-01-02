@@ -145,7 +145,8 @@ export default function RegisterPage() {
             </CardHeader>
 
             <CardContent className="pt-8">
-              <form onSubmit={handleSubmit} className="space-y-8">
+              {/* post: should the browser ever send this itself, the password stays out of the address. */}
+              <form method="post" onSubmit={handleSubmit} className="space-y-8">
                 
                 {/* Section 1: ข้อมูลผู้ใช้งาน */}
                 <div className="space-y-6">

@@ -302,7 +302,8 @@ function LoginForm() {
                 )}
               </AnimatePresence>
 
-              <form ref={formRef} onSubmit={handleSubmit} className="space-y-5" noValidate>
+              {/* post: should the browser ever send this itself, the password stays out of the address. */}
+              <form ref={formRef} method="post" onSubmit={handleSubmit} className="space-y-5" noValidate>
                 <div className="space-y-2">
                   <Label
                     htmlFor="username"

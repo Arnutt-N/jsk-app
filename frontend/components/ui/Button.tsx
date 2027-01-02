@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 import { Slot } from '@radix-ui/react-slot';
 import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -104,6 +104,8 @@ export interface ButtonProps
   glow?: boolean;
 }
 
+const noopSubscribe = () => () => {};
+
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   (
     {
@@ -122,6 +124,10 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     },
     ref
   ) => {
+    // False in the server's HTML, until React handles events. A form sent in
+    // that time goes out as a plain browser form, past its onSubmit.
+    const isHydrated = useSyncExternalStore(noopSubscribe, () => true, () => false);
+
     if (asChild) {
       return (
         <Slot
@@ -146,7 +152,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
           glow && 'hover:shadow-lg',
           className
         )}
-        disabled={isLoading || disabled}
+        disabled={isLoading || disabled || (props.type === 'submit' && !isHydrated)}
         {...props}
       >
         {/* Loading overlay */}
